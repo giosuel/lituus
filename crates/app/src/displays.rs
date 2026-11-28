@@ -126,11 +126,42 @@ impl State {
         }
     }
 
-    /// The file's text for these rules.
+    /// The file's text for these rules, as Lituus writes it (see `written`).
     fn text(&self, rules: &[MonitorRule]) -> String {
+        self.text_with(rules, &[])
+    }
+
+    /// The file's text for these rules; `switched_off` are monitors just switched off in Lituus.
+    fn text_with(&self, rules: &[MonitorRule], switched_off: &[String]) -> String {
         let profile = self.store.active(rules).map(|i| self.store.profiles[i].name.clone());
         let ws = self.named_workspaces(&self.store.workspaces);
-        lituus_hypr::file(self.lua(), profile.as_deref(), &self.named_rules(rules), &ws)
+        let written = self.written(rules, switched_off);
+        lituus_hypr::file(self.lua(), profile.as_deref(), &self.named_rules(&written), &ws)
+    }
+
+    /// The rules Lituus's file gets. A monitor that's off is written off only when it was switched
+    /// off in Lituus: in `switched_off`, or off in the file Lituus wrote before. One Hyprland
+    /// switched off by itself (one that dropped out and came back at login) is left out, so the
+    /// rest of the config decides: written off, it stayed off at every start (2026-11-28).
+    fn written(&self, rules: &[MonitorRule], switched_off: &[String]) -> Vec<MonitorRule> {
+        let was_off: Vec<String> = self
+            .saved
+            .as_deref()
+            .map(lituus_hypr::unreported)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|u| u.off)
+            .map(|u| u.output)
+            .collect();
+        rules
+            .iter()
+            .filter(|r| {
+                !r.disabled
+                    || switched_off.contains(&r.output)
+                    || was_off.iter().any(|o| *o == r.output || *o == self.named(&r.output))
+            })
+            .cloned()
+            .collect()
     }
 
     /// How the written and applied rules name a monitor that the page knows by its selector:
@@ -276,7 +307,9 @@ fn auto_switch(weak: &slint::Weak<MainWindow>, state: &mut State) {
     save_store(state);
     send(weak, state, changed, send_ws, unbind);
     if let Some(file) = &state.file {
-        let text = state.text(&rules);
+        // The monitors the profile has off are off by choice.
+        let off: Vec<String> = rules.iter().filter(|r| r.disabled).map(|r| r.output.clone()).collect();
+        let text = state.text_with(&rules, &off);
         if file.write_section(SECTION, &text).is_ok() {
             state.saved = Some(text);
         }
@@ -575,13 +608,19 @@ pub fn act(weak: &slint::Weak<MainWindow>, state: &mut State, verb: &str, arg: &
         }
         "apply" => apply(weak, state),
         "keep" => {
-            state.keep = None;
+            let before = state.keep.take().map(|(_, before)| before).unwrap_or_default();
             state.ws_before = None;
             state.store.workspaces = state.ws_edit.clone();
             save_store(state);
             // What was applied, also when Hyprland's monitors haven't been read again yet.
             let rules = state.applied.clone().unwrap_or_else(|| state.live.clone());
-            save_rules(state, &rules);
+            // The monitors this Apply switched off; others that are off weren't, here.
+            let off: Vec<String> = rules
+                .iter()
+                .filter(|r| r.disabled && before.iter().any(|b| b.output == r.output && !b.disabled))
+                .map(|r| r.output.clone())
+                .collect();
+            save_rules(state, &rules, &off);
             if workspaces_changed(&state.ws_applied, &state.ws_edit) > 0 {
                 let safe = state.loaded && state.saved.is_some();
                 reload_for_workspaces(weak, state, safe);
@@ -848,13 +887,14 @@ pub fn revert_on_quit(state: &mut State) {
 
 fn save(state: &mut State) {
     let rules = state.live.clone();
-    save_rules(state, &rules);
+    save_rules(state, &rules, &[]);
 }
 
-/// Writes the page's part of Lituus's file for these rules.
-fn save_rules(state: &mut State, rules: &[MonitorRule]) {
+/// Writes the page's part of Lituus's file for these rules; `switched_off` are the monitors just
+/// switched off in Lituus.
+fn save_rules(state: &mut State, rules: &[MonitorRule], switched_off: &[String]) {
     let Some(file) = &state.file else { return };
-    let text = state.text(rules);
+    let text = state.text_with(rules, switched_off);
     match file.write_section(SECTION, &text) {
         Ok(()) => state.saved = Some(text),
         Err(e) => state.error = Some(format!("Couldn't write {}: {e}", file.path().display())),
@@ -2390,6 +2430,64 @@ mod tests {
         // A profile saved from them gives each its own rule back.
         let profile = Profile { monitors: st.live.iter().map(StoredMonitor::from).collect(), ..Profile::default() };
         assert_eq!(profile_rules(&st, &profile), st.live);
+    }
+
+    /// A monitor Hyprland switched off by itself (DP-4 on the owner's desk, off after it dropped
+    /// out at login) isn't saved off by a Keep of something else: written off, it stayed off at
+    /// every start (2026-11-28). One switched off in Lituus is saved off, and stays so.
+    #[test]
+    fn only_a_monitor_switched_off_in_lituus_is_saved_off() {
+        let (mut st, dir) = state_in("off-by-itself");
+        let w = weak();
+        let file = || std::fs::read_to_string(dir.join("lituus.lua")).unwrap();
+        let rule = |serial: &str| {
+            let text = file();
+            text.lines().find(|l| l.contains(serial)).map(str::to_owned).unwrap_or_default()
+        };
+        let select = |st: &mut State, name: &str| {
+            let i = st.monitors.iter().position(|m| m.name == name).unwrap();
+            act(&w, st, "select", &i.to_string(), 0.0);
+        };
+        let mut off = fixture();
+        off[2].disabled = true; // DP-4 (HNAL600234)
+        reread(&mut st, &off);
+
+        // VRR on DP-5, kept: DP-4 isn't in the file, so the rest of the config decides.
+        select(&mut st, "DP-5");
+        act(&w, &mut st, "vrr", "2", 0.0);
+        act(&w, &mut st, "apply", "", 0.0);
+        act(&w, &mut st, "keep", "", 0.0);
+        reread(&mut st, &off);
+        assert_eq!(rule("HNAL600234"), "", "{}", file());
+        assert!(rule("HNAY500052").contains("vrr = 1"), "{}", file());
+        assert_eq!(view(&st).status, "Everything is applied and saved");
+
+        // DP-3 switched off in Lituus: saved off.
+        select(&mut st, "DP-3");
+        act(&w, &mut st, "enabled", "", 0.0);
+        act(&w, &mut st, "apply", "", 0.0);
+        act(&w, &mut st, "keep", "", 0.0);
+        assert!(rule("HNAL600836").contains("disabled = true"), "{}", file());
+        let mut both = off.clone();
+        both[0].disabled = true;
+        reread(&mut st, &both);
+
+        // And it stays off at the next Keep, which still leaves DP-4 out.
+        select(&mut st, "DP-5");
+        act(&w, &mut st, "vrr", "0", 0.0);
+        act(&w, &mut st, "apply", "", 0.0);
+        act(&w, &mut st, "keep", "", 0.0);
+        assert!(rule("HNAL600836").contains("disabled = true"), "{}", file());
+        assert_eq!(rule("HNAL600234"), "", "{}", file());
+
+        // DP-4 switched on in Lituus: saved on, as any change.
+        reread(&mut st, &both);
+        select(&mut st, "DP-4");
+        act(&w, &mut st, "enabled", "", 0.0);
+        act(&w, &mut st, "apply", "", 0.0);
+        act(&w, &mut st, "keep", "", 0.0);
+        assert!(rule("HNAL600234").contains("disabled = false"), "{}", file());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Keep answered before Hyprland's monitors were read again saves what was applied, not the
