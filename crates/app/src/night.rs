@@ -787,4 +787,45 @@ mod tests {
         assert_eq!(view(&state).state, "missing");
         assert!(!quick(&state).0);
     }
+
+    /// The hero's circle is grey when its line is a warning (hyprsunset missing), and the
+    /// accent's when it's on or off (D-75): drawn by the software renderer and looked at.
+    #[test]
+    fn the_heros_circle_is_grey_only_when_something_is_off() {
+        use i_slint_backend_testing::{ElementHandle, TestingBackend, TestingBackendOptions};
+        use slint::ComponentHandle;
+        let options =
+            TestingBackendOptions { mock_time: true, renderer_name: Some("software".into()), ..Default::default() };
+        slint::platform::set_platform(Box::new(TestingBackend::new(options))).unwrap();
+        let window = MainWindow::new().unwrap();
+        window.set_page("night-light".into());
+        window.window().set_size(slint::LogicalSize::new(2000.0, 1070.0));
+        window.show().unwrap();
+        let theme = window.global::<crate::Theme>();
+        let (grey, accent) = (theme.get_ctrl_bg(), theme.get_accent_soft_bg());
+        let at = |x: f32, y: f32| {
+            let shot = window.window().take_snapshot().unwrap();
+            let p = shot.as_slice()[y as usize * shot.width() as usize + x as usize];
+            slint::Color::from_argb_u8(p.a, p.r, p.g, p.b)
+        };
+
+        let mut state = State { installed: false, ..State::default() };
+        render(&window, &state);
+        // The circle (88 px) is 20 px left of the name, its bottom 4 px below the line's.
+        let find = |label: &str| ElementHandle::find_by_accessible_label(&window, label).next().unwrap();
+        let (name, line) = (find("Not available"), find("hyprsunset isn't installed"));
+        let x = name.absolute_position().x - 20.0 - 44.0;
+        let y = line.absolute_position().y + line.size().height + 4.0 - 44.0;
+        // Left of the icon (42 px across), inside the circle.
+        let (x, y) = (x - 32.0, y);
+        assert_eq!(at(x, y), grey, "missing: a warning");
+
+        state = State { installed: true, enabled: true, temperature: 4000, always: true, ..State::default() };
+        render(&window, &state);
+        assert_eq!(at(x, y), accent, "on");
+        state.enabled = false;
+        render(&window, &state);
+        assert_eq!(view(&state).hero.tone, "muted");
+        assert_eq!(at(x, y), accent, "off: muted, not a warning");
+    }
 }

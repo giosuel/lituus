@@ -14,7 +14,8 @@ import { Button, IconButton, Switch, SectionLabel, Notice, Focusable, Scroll, Fo
 export struct NavItem { id: string, label: string, sub: string, spoken: string, icon: string, current: bool, open: bool, indent: bool, foldable: bool, folded: bool, stop: bool, place: int, parent: int, off: string }
 export struct NavGroup { title: string, items: [NavItem] }
 /// What a page's hero shows: a big icon, a name, a line under it and a monospaced line.
-/// tone: the colour of `meta` ("accent", "muted", "danger", "faint").
+/// tone: the colour of `meta` ("accent", "muted", "warn", "danger", "faint"); with "warn" or
+/// "danger" the circle goes grey too (D-75).
 export struct HeroInfo { icon: string, name: string, meta: string, tone: string, detail: string }
 
 // A sub-item is smaller and indented, under its item. An item with sub-items has a chevron that
@@ -362,6 +363,10 @@ export component HeroSubject inherits Rectangle {
     in property <string> edit-label: "Rename";
     in property <length> aside;
     in property <length> subject-height: compact ? 56px : 96px;
+    /// Something's off (a warning or an error in the line under the name): the circle and its
+    /// icon go grey, as the Printers mockups draw it (D-75). Not when the line is muted: muted
+    /// is also a normal state ("On battery", "No printers yet").
+    property <bool> off: root.info.tone == "warn" || root.info.tone == "danger";
     callback edit();
     // It fills the hero (an element outside a layout takes its parent's size) and places its
     // row in it; it asks for no size itself, so the hero's size doesn't depend on its row.
@@ -381,10 +386,10 @@ export component HeroSubject inherits Rectangle {
             height: root.circle;
             y: parent.height - self.height;
             border-radius: self.width / 2;
-            background: Theme.accent-soft-bg;
-            if root.logo.width == 0 && root.monogram == "": Icon { name: root.info.icon; tint: Theme.accent; size: root.circle * 0.48; stroke-width: 1.3px; }
+            background: root.off ? Theme.ctrl-bg : Theme.accent-soft-bg;
+            if root.logo.width == 0 && root.monogram == "": Icon { name: root.info.icon; tint: root.off ? Theme.icon-soft : Theme.accent; size: root.circle * 0.48; stroke-width: 1.3px; }
             if root.logo.width > 0: Image { width: parent.width * 0.55; height: self.width; source: root.logo; image-fit: contain; }
-            if root.logo.width == 0 && root.monogram != "": Text { text: root.monogram; color: Theme.accent; font-size: parent.width * 0.42; font-weight: 600; }
+            if root.logo.width == 0 && root.monogram != "": Text { text: root.monogram; color: root.off ? Theme.icon-soft : Theme.accent; font-size: parent.width * 0.42; font-weight: 600; }
         }
         VerticalLayout {
             alignment: end;
