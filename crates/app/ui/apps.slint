@@ -268,18 +268,22 @@ export component AppsPage inherits VerticalLayout {
                         clicked => { root.act("filter", f.id); }
                     }
                 }
+                // The first three take no room here, nor any spacing (each chip brings its own).
                 if root.narrow && root.view.filters.length > 3: HorizontalLayout {
-                    spacing: 6px;
+                    spacing: 0;
                     alignment: start;
-                    for f[i] in root.view.filters: Chip {
-                        visible: i >= 3;
+                    for f[i] in root.view.filters: HorizontalLayout {
                         width: i >= 3 ? self.preferred-width : 0;
-                        text: f.label;
-                        count: f.count;
-                        selected: f.selected;
-                        warn: f.warn;
-                        focus-key: "apps-filter:" + f.id + ":2";
-                        clicked => { root.act("filter", f.id); }
+                        padding-right: i >= 3 ? 6px : 0;
+                        Chip {
+                            visible: i >= 3;
+                            text: f.label;
+                            count: f.count;
+                            selected: f.selected;
+                            warn: f.warn;
+                            focus-key: "apps-filter:" + f.id + ":2";
+                            clicked => { root.act("filter", f.id); }
+                        }
                     }
                 }
                 Scroll {
