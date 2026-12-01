@@ -5,7 +5,7 @@
 import { Theme, Type, Size } from "theme.slint";
 import { Switch, CardTitle, CardFooter, Notice, Scroll } from "controls.slint";
 import { Select } from "dialogs.slint";
-import { Hero, HeroSubject, HeroInfo, Card, ScrollCard, SettingRow, EmptyState, LoadBanner, CommandBox } from "shell.slint";
+import { Hero, HeroSubject, HeroInfo, Card, ScrollCard, SettingRow, EmptyState, LoadBanner } from "shell.slint";
 import { Slider } from "sound.slint";
 
 /// state: "loading" or "list".
@@ -25,10 +25,9 @@ export struct AccessView {
     cursor-size: int,
     zoom: float,
     zoom-text: string,
-    /// Orca is installed, and runs; else the command that installs it.
+    /// Orca is installed, and runs. Without it the card is greyed out, with an alert (D-84).
     orca: bool,
     reader: bool,
-    install: string,
     not-loaded: bool,
 }
 
@@ -139,22 +138,22 @@ component ReaderCard inherits ScrollCard {
         spacing: 0;
         alignment: start;
         CardTitle { text: "Screen reader"; }
+        // Without Orca: greyed out, with an alert, and no install command (the owner,
+        // 2026-12-01, D-84).
+        if !root.page.orca: VerticalLayout {
+            padding-bottom: 8px;
+            Notice { tone: "warn"; text: "Orca isn't installed."; dismissible: false; }
+        }
         SettingRow {
             label: "Screen reader";
             description: "Orca reads out apps that support it: GTK, Qt, Firefox";
             first: true;
-            Switch { label: "Screen reader"; on: root.page.reader; toggled => { root.act("reader", 0); } }
+            Switch { label: "Screen reader"; on: root.page.reader; enabled: root.page.orca; toggled => { root.act("reader", 0); } }
         }
         SettingRow {
             label: "Turn on and off";
+            opacity: root.page.orca ? 1 : 0.5;
             Keys { keys: ["Super", "Alt", "S"]; }
-        }
-        if !root.page.orca: VerticalLayout {
-            spacing: 10px;
-            Rectangle { height: 10px; }
-            CardFooter { text: "Orca isn't installed. This installs it:"; }
-            if root.page.install != "": HorizontalLayout { alignment: start; CommandBox { command: root.page.install; copied => { root.act("copied", 0); } } }
-            Rectangle { height: 4px; }
         }
     }
 }

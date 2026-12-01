@@ -10,10 +10,9 @@ answer, the page says **systemd-timedated isn't running**.
 
 Everything on this page is the computer's, for every user, so every change asks for your password
 through polkit. That needs a [polkit agent](/guide/hyprland/#a-polkit-agent) running. Without one,
-the page starts with **No password prompt is running** and the command that installs Hyprland's,
-hyprpolkitagent (such as `sudo pacman -S hyprpolkitagent` on Arch or
-`sudo apt install hyprpolkitagent` on Debian and Ubuntu). Any polkit agent will do: polkit-gnome,
-KDE's, lxqt-policykit or soteria count too. When the password isn't given, the page says "The
+the page starts with **No password prompt is running** and everything on it is greyed out.
+Hyprland's agent is hyprpolkitagent; any other will do too, such as polkit-gnome, KDE's,
+lxqt-policykit, soteria or COSMIC's. When the password isn't given, the page says "The
 password wasn't given, so nothing changed."
 
 The top of the page shows the time, the date and the time zone, and whether the clock is

@@ -74,10 +74,11 @@ component IdleCard inherits Card {
             CardTitle { text: "When idle"; horizontal-stretch: 1; }
             Text { text: "hypridle"; color: Theme.muted; font-size: Type.note; font-family: "JetBrains Mono"; vertical-alignment: center; }
         }
+        // Without hypridle: greyed out, with an alert, and no install command (D-84, D-86).
         if !root.page.hypridle: Notice {
-            tone: "info";
+            tone: "warn";
             dismissible: false;
-            text: "hypridle isn't installed: these times take effect once it is (sudo pacman -S hypridle).";
+            text: "hypridle isn't installed.";
         }
         // Taken over in Set up… with the rest of the setup (the owner, 2026-11-25: "lets also put
         // that into the setup").
@@ -90,24 +91,24 @@ component IdleCard inherits Card {
         if root.page.backlight: SettingRow {
             label: "Dim the screens";
             first: true;
-            if root.page.idle-editable: Select { min-width: 140px; preferred-width: 170px; horizontal-stretch: 0; select-height: Size.field; label: "Dim the screens"; options: root.page.dim-choices; selected: root.page.dim; chosen(i) => { root.act("dim", i); } }
+            if root.page.idle-editable: Select { min-width: 140px; preferred-width: 170px; horizontal-stretch: 0; select-height: Size.field; enabled: root.page.hypridle; label: "Dim the screens"; options: root.page.dim-choices; selected: root.page.dim; chosen(i) => { root.act("dim", i); } }
             if !root.page.idle-editable: ReadValue { text: root.page.dim-text; }
         }
         SettingRow {
             label: "Lock";
             description: root.page.lockers.length > 0 ? "With " + root.page.lockers[max(0, root.page.locker)] : "No lock screen installed";
             first: !root.page.backlight;
-            if root.page.idle-editable: Select { min-width: 140px; preferred-width: 170px; horizontal-stretch: 0; select-height: Size.field; label: "Lock"; options: root.page.lock-choices; selected: root.page.lock; chosen(i) => { root.act("lock", i); } }
+            if root.page.idle-editable: Select { min-width: 140px; preferred-width: 170px; horizontal-stretch: 0; select-height: Size.field; enabled: root.page.hypridle; label: "Lock"; options: root.page.lock-choices; selected: root.page.lock; chosen(i) => { root.act("lock", i); } }
             if !root.page.idle-editable: ReadValue { text: root.page.lock-text; }
         }
         SettingRow {
             label: "Turn the screens off";
-            if root.page.idle-editable: Select { min-width: 140px; preferred-width: 170px; horizontal-stretch: 0; select-height: Size.field; label: "Turn the screens off"; options: root.page.screens-off-choices; selected: root.page.screens-off; chosen(i) => { root.act("screens-off", i); } }
+            if root.page.idle-editable: Select { min-width: 140px; preferred-width: 170px; horizontal-stretch: 0; select-height: Size.field; enabled: root.page.hypridle; label: "Turn the screens off"; options: root.page.screens-off-choices; selected: root.page.screens-off; chosen(i) => { root.act("screens-off", i); } }
             if !root.page.idle-editable: ReadValue { text: root.page.screens-off-text; }
         }
         SettingRow {
             label: "Suspend";
-            if root.page.idle-editable: Select { min-width: 140px; preferred-width: 170px; horizontal-stretch: 0; select-height: Size.field; label: "Suspend"; options: root.page.suspend-choices; selected: root.page.suspend; chosen(i) => { root.act("suspend", i); } }
+            if root.page.idle-editable: Select { min-width: 140px; preferred-width: 170px; horizontal-stretch: 0; select-height: Size.field; enabled: root.page.hypridle; label: "Suspend"; options: root.page.suspend-choices; selected: root.page.suspend; chosen(i) => { root.act("suspend", i); } }
             if !root.page.idle-editable: ReadValue { text: root.page.suspend-text; }
         }
     }
@@ -126,13 +127,13 @@ component LockCard inherits Card {
         SettingRow {
             label: "Lock before suspending";
             first: true;
-            Switch { on: root.page.lock-before-sleep; enabled: root.page.idle-editable; label: "Lock before suspending"; toggled => { root.act("lock-before-sleep", 0); } }
+            Switch { on: root.page.lock-before-sleep; enabled: root.page.idle-editable && root.page.hypridle; label: "Lock before suspending"; toggled => { root.act("lock-before-sleep", 0); } }
         }
         // Turned off with nothing else to choose, or while hypridle.conf isn't Lituus's.
         if root.page.lockers.length > 0: SettingRow {
             label: "Lock screen";
             description: root.page.lockers.length == 1 ? "The only one installed" : !root.page.idle-editable ? "Once Lituus manages hypridle.conf" : "The ones installed";
-            Select { min-width: 140px; preferred-width: 170px; horizontal-stretch: 0; select-height: Size.field; enabled: root.page.idle-editable && root.page.lockers.length > 1; label: "Lock screen"; options: root.page.lockers; selected: root.page.locker; chosen(i) => { root.act("locker", i); } }
+            Select { min-width: 140px; preferred-width: 170px; horizontal-stretch: 0; select-height: Size.field; enabled: root.page.idle-editable && root.page.hypridle && root.page.lockers.length > 1; label: "Lock screen"; options: root.page.lockers; selected: root.page.locker; chosen(i) => { root.act("locker", i); } }
         }
     }
 }

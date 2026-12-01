@@ -29,13 +29,11 @@ export struct PrintersView {
     working: bool,
     /// Apps print through another CUPS server, which Lituus doesn't manage.
     elsewhere: string,
-    /// No CUPS: whether it's installed, and the command that starts or installs it.
+    /// No CUPS: whether it's installed, and (when it is) the command that starts it.
     installed: bool,
     command: string,
     access: string,
     can-change: bool,
-    pk-command: string,
-    agent-command: string,
     printers: [PrinterRow],
     /// The selected printer.
     id: string,
@@ -388,8 +386,9 @@ export component PrintersPage inherits VerticalLayout {
         add-button := Button {
             x: parent.width - self.width - 18px;
             y: 18px;
-            width: root.page.state == "list" || root.page.state == "empty" ? self.preferred-width : 0;
-            visible: root.page.state == "list" || root.page.state == "empty";
+            // Without CUPS it's there, greyed out (D-84).
+            width: root.page.state == "list" || root.page.state == "empty" || root.page.state == "no-cups" ? self.preferred-width : 0;
+            visible: root.page.state == "list" || root.page.state == "empty" || root.page.state == "no-cups";
             label: "Add a printer…";
             kind: "primary";
             focus-key: "printer-add";
@@ -414,15 +413,13 @@ export component PrintersPage inherits VerticalLayout {
             title: "You can't change printers";
             text: "Only CUPS's administrators (the wheel or lpadmin group) can. cups-pk-helper lets you, with your password. You can still print, make a printer your default, and cancel your own jobs.";
             dismissible: false;
-            if root.page.pk-command != "": CommandBox { command: root.page.pk-command; copied => { root.act("copied", 0, ""); } }
         }
         if root.page.state == "list" && root.page.access == "no-agent": Notice {
             vertical-stretch: 0;
             tone: "warn";
             title: "No password prompt is running";
-            text: "Changing printers asks for your password, through a polkit agent. Hyprland's is hyprpolkitagent; start it with Hyprland.";
+            text: "Changing printers asks for your password through a polkit agent, and none is running. Hyprland's is hyprpolkitagent; start it with Hyprland.";
             dismissible: false;
-            if root.page.agent-command != "": CommandBox { command: root.page.agent-command; copied => { root.act("copied", 0, ""); } }
         }
         if root.page.state == "list" && body.two-columns: HorizontalLayout {
             spacing: 14px;
@@ -453,7 +450,7 @@ export component PrintersPage inherits VerticalLayout {
                 title: root.page.installed ? "CUPS isn't running" : "CUPS isn't installed";
                 text: root.page.installed
                     ? "Lituus manages printers through CUPS, the printing service. Start it with this command; it then starts by itself when something prints."
-                    : "Lituus manages printers through CUPS, the printing service. Install it with this command, then start it with sudo systemctl enable --now cups.socket.";
+                    : "Lituus manages printers through CUPS, the printing service.";
                 command: root.page.command;
                 copied => { root.act("copied", 0, ""); }
             }

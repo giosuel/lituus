@@ -9,7 +9,8 @@ working alongside it. It follows CUPS as things change: a job sent from an app s
 queue at once.
 
 When CUPS isn't running, the page says so and gives the command that starts it
-(`sudo systemctl enable --now cups.socket`); when it isn't installed, the command that installs it.
+(`sudo systemctl enable --now cups.socket`); when it isn't installed, it says so, and **Add a
+printer…** is greyed out.
 Lituus never installs drivers or services itself.
 
 ## The printers
@@ -55,5 +56,5 @@ Changing printers needs CUPS's administrator rights. Members of the `wheel` grou
 `lpadmin` (Debian, Ubuntu) have them, and Lituus asks for no password. Anyone else changes printers
 through [cups-pk-helper](https://www.freedesktop.org/software/cups-pk-helper/releases/), which asks
 for the password through your polkit agent (`hyprpolkitagent` on Hyprland). Without either, the
-page says what to install, and only the changes that need no rights stay available: printing a
+page says so, and only the changes that need no rights stay available: printing a
 test page, making a printer your default, and cancelling your own jobs.
