@@ -50,6 +50,8 @@ pub struct State {
     /// The list of apps to choose from, and whether it has every app.
     pub picker: Option<(Target, bool)>,
     pub sources_open: bool,
+    /// The media kind open, showing its file types (D-83): one at a time.
+    pub open_kind: Option<&'static str>,
     pub error: String,
     /// Icons, loaded on this thread (an Image can't cross threads).
     images: HashMap<String, Image>,
@@ -135,6 +137,12 @@ pub fn act(weak: &slint::Weak<MainWindow>, state: &mut State, verb: &str, arg: &
         "search" => state.query = arg.to_owned(),
         "sources-open" => state.sources_open = true,
         "sources-close" => state.sources_open = false,
+        "toggle-kind" => {
+            state.open_kind = match kinds::kind(arg) {
+                Some(k) if state.open_kind != Some(k.key) => Some(k.key),
+                _ => None,
+            };
+        }
         "choose-kind" => state.picker = kinds::kind(arg).map(|k| (Target::Kind(k.key), false)),
         "choose-type" => state.picker = Some((Target::Type(arg.to_owned()), false)),
         "picker-all" => {
@@ -353,6 +361,29 @@ fn kind_row(state: &mut State, kind: &Kind) -> KindRow {
         _ => String::new(),
     };
     let app = choice(state, st.app.as_deref(), false);
+    // A media kind of several file types opens to them, each with its app; one that another app
+    // opens says so (D-83).
+    let can_open = kind.group == kinds::Group::Media && st.types.len() > 1;
+    let open = can_open && state.open_kind == Some(kind.key);
+    let types: Vec<TypeRow> = if open {
+        st.types
+            .iter()
+            .map(|m| {
+                let mut row = type_row(state, m);
+                if st.app.as_deref().is_some_and(|a| row.app.id.as_str() != a) {
+                    row.differs = true;
+                    row.line = s(if row.app.id.is_empty() {
+                        "No app opens it".to_owned()
+                    } else {
+                        format!("Not {app_name_}: an exception")
+                    });
+                }
+                row
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     KindRow {
         key: s(kind.key),
         label: s(kind.label),
@@ -362,6 +393,9 @@ fn kind_row(state: &mut State, kind: &Kind) -> KindRow {
         mixed: s(mixed),
         fix: s(fix),
         note: s(note),
+        can_open,
+        open,
+        types: model(types),
     }
 }
 
@@ -373,7 +407,7 @@ fn type_row(state: &mut State, mime: &str) -> TypeRow {
         None => mime.to_owned(),
     };
     let app = mimeapps::resolve(&d.files, &d.apps, mime).app;
-    TypeRow { mime: s(mime), name: s(name), line: s(line), app: choice(state, app.as_deref(), false) }
+    TypeRow { mime: s(mime), name: s(name), line: s(line), app: choice(state, app.as_deref(), false), differs: false }
 }
 
 /// The file types that aren't their kind's app, and those set by the user that have no kind.
@@ -749,6 +783,27 @@ mod tests {
         act(&weak, &mut state, "fix", "images");
         let text = std::fs::read_to_string(root.join("home/.config/mimeapps.list")).unwrap();
         assert!(text.contains("image/gif=imv.desktop;") && text.contains("image/svg+xml=inkscape.desktop;"), "{text}");
+
+        // Images opens like an accordion to its four file types, SVG the exception (D-83); one
+        // kind at a time, and a second click closes it.
+        let images = view(&mut state).media.row_data(0).unwrap();
+        assert!(images.can_open && !images.open && images.types.row_count() == 0);
+        act(&weak, &mut state, "toggle-kind", "images");
+        let images = view(&mut state).media.row_data(0).unwrap();
+        let types: Vec<(String, String, String, bool)> = images
+            .types
+            .iter()
+            .map(|t| (t.name.to_string(), t.app.name.to_string(), t.line.to_string(), t.differs))
+            .collect();
+        assert_eq!(types.len(), 4, "{types:?}");
+        let svg = types.iter().find(|t| t.1 == "Inkscape").expect("SVG, Inkscape's");
+        assert_eq!((svg.2.as_str(), svg.3), ("Not imv: an exception", true));
+        assert!(types.iter().filter(|t| t.1 == "imv").all(|t| !t.3 && t.2.contains(" · .")), "{types:?}");
+        act(&weak, &mut state, "toggle-kind", "videos");
+        let v = view(&mut state);
+        assert!(!v.media.row_data(0).unwrap().open);
+        act(&weak, &mut state, "toggle-kind", "videos");
+        assert!(view(&mut state).media.iter().all(|k| !k.open));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
