@@ -383,7 +383,8 @@ export component MainWindow inherits Window {
     changed height => { root.window-height = root.height; }
     init => { root.window-height = root.height; root.window-width = root.width; Viewport.width = root.width; }
     // A short window: the heroes are smaller, so the lists keep their room.
-    property <bool> compact: root.window-height < 720px;
+    // Judged at the text size: larger text needs what a smaller window would.
+    property <bool> compact: root.window-height / Type.scale < 720px;
     // The same for the width (changed, not bound: a page's layout depends on it).
     property <length> window-width: 1200px;
     changed width => { root.window-width = root.width; Viewport.width = root.width; }
@@ -824,7 +825,7 @@ export component MainWindow inherits Window {
                     if root.page == "apps": AppsPage {
                         vertical-stretch: 1;
                         compact: root.compact;
-                        narrow: root.window-width < 1600px;
+                        narrow: root.window-width / Type.scale < 1600px;
                         view: root.apps;
                         query <=> root.apps-query;
                         act(verb, arg) => { root.apps-act(verb, arg); }
@@ -832,7 +833,7 @@ export component MainWindow inherits Window {
                     if root.page == "default-apps": DefaultAppsPage {
                         vertical-stretch: 1;
                         compact: root.compact;
-                        narrow: root.window-width < 1600px;
+                        narrow: root.window-width / Type.scale < 1600px;
                         view: root.default-apps;
                         query <=> root.default-apps-query;
                         act(verb, arg) => { root.default-apps-act(verb, arg); }
@@ -840,7 +841,7 @@ export component MainWindow inherits Window {
                     if root.page == "system": SystemPage {
                         vertical-stretch: 1;
                         compact: root.compact;
-                        narrow: root.window-width < 1600px;
+                        narrow: root.window-width / Type.scale < 1600px;
                         view: root.system;
                         rename => { root.hostname-clicked(); }
                         copied => { root.system-copied(); }
@@ -850,7 +851,7 @@ export component MainWindow inherits Window {
                     if root.page == "wallpaper": WallpaperPage {
                         vertical-stretch: 1;
                         compact: root.compact;
-                        narrow: root.window-width < 1600px;
+                        narrow: root.window-width / Type.scale < 1600px;
                         view: root.wallpaper;
                         search-requests: root.wallpaper-search-requests;
                         act(verb, arg, value) => { root.wallpaper-act(verb, arg, value); }

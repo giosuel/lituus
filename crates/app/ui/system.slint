@@ -78,7 +78,7 @@ component SoftwareRow inherits Rectangle {
     in property <SystemSoftware> entry;
     in property <bool> first;
     in property <bool> narrow;
-    height: 40px;
+    height: 40px + Type.grow;
     Rectangle { y: 0; height: 1px; background: root.first ? transparent : Theme.border; }
     HorizontalLayout {
         spacing: 12px;
@@ -101,7 +101,7 @@ component UpdateRow inherits Rectangle {
     in property <bool> first;
     in property <bool> narrow;
     callback update();
-    height: 46px;
+    height: 46px + Type.grow;
     Rectangle { y: 0; height: 1px; background: root.first ? transparent : Theme.border; }
     HorizontalLayout {
         spacing: 12px;
@@ -272,7 +272,7 @@ export component SystemPage inherits VerticalLayout {
                 CardTitle { text: "Software"; }
                 SectionLabel { text: "DISTRIBUTION"; height: 26px; vertical-alignment: center; }
                 HorizontalLayout {
-                    height: 40px;
+                    height: 40px + Type.grow;
                     spacing: 12px;
                     Text { text: "Name"; color: Theme.muted; font-size: Type.body; vertical-alignment: center; width: root.narrow ? 110px : 150px; }
                     HorizontalLayout {

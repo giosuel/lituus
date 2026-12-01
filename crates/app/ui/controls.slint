@@ -597,11 +597,11 @@ export component Chip inherits Focusable {
     in property <bool> mono;
     callback clicked();
     callback removed();
-    height: 28px;
+    height: 28px + Type.grow;
     preferred-width: chip-row.preferred-width;
     min-width: chip-row.min-width;
     horizontal-stretch: 0;
-    border-radius: 14px;
+    border-radius: self.height / 2;
     border-width: 1px;
     border-color: root.selected ? Theme.accent-soft-border : Theme.border2;
     background: root.selected ? Theme.accent-soft-bg : self.has-hover ? Theme.hover : transparent;
