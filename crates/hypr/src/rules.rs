@@ -50,7 +50,9 @@ impl MonitorRule {
         }
     }
 
-    /// `hl.monitor({ … })`, for the file.
+    /// `hl.monitor({ … })`, for the file. An enabled monitor says `disabled = false`: Hyprland
+    /// merges the rules for one output, so without it a rule loaded earlier that turns the
+    /// monitor off (another tool's monitors.lua) keeps it off.
     pub fn lua(&self) -> String {
         self.lua_rule(None)
     }
@@ -91,9 +93,7 @@ impl MonitorRule {
             None if live.is_some() => fields.push("mirror = \"\"".into()),
             None => {}
         }
-        if live.is_some() {
-            fields.push("disabled = false".into());
-        }
+        fields.push("disabled = false".into());
         if live.is_some() || self.reserved != [0; 4] {
             let [t, r, b, l] = self.reserved;
             fields.push(format!("reserved_area = {{ top = {t}, right = {r}, bottom = {b}, left = {l} }}"));
@@ -234,15 +234,17 @@ pub fn file(lua: bool, profile: Option<&str>, monitors: &[MonitorRule], workspac
     out
 }
 
-/// What a monitor rule in Lituus's file sets that Hyprland doesn't report back.
+/// What a monitor rule in Lituus's file sets that Hyprland doesn't report back, and whether it
+/// turns the monitor off.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unreported {
     pub output: String,
     pub vrr: Option<u8>,
     pub reserved: [i32; 4],
+    pub off: bool,
 }
 
-/// The VRR setting and reserved area of each monitor rule in a file `file` wrote.
+/// The VRR setting, reserved area and on or off of each monitor rule in a file `file` wrote.
 pub fn unreported(text: &str) -> Vec<Unreported> {
     let mut out: Vec<Unreported> = Vec::new();
     for line in text.lines() {
@@ -258,7 +260,8 @@ pub fn unreported(text: &str) -> Vec<Unreported> {
                     }
                 }
             }
-            out.push(Unreported { output, vrr, reserved });
+            let off = rule.contains("disabled = true");
+            out.push(Unreported { output, vrr, reserved, off });
         } else if let Some(rule) = line.strip_prefix("monitor = ") {
             let fields: Vec<&str> = rule.split(", ").collect();
             let Some(output) = fields.first().map(|o| o.to_string()) else { continue };
@@ -271,7 +274,8 @@ pub fn unreported(text: &str) -> Vec<Unreported> {
                 continue;
             }
             let vrr = fields.iter().position(|f| *f == "vrr").and_then(|i| fields.get(i + 1)?.parse().ok());
-            out.push(Unreported { output, vrr, reserved: [0; 4] });
+            let off = fields.get(1) == Some(&"disable");
+            out.push(Unreported { output, vrr, reserved: [0; 4], off });
         }
     }
     out
@@ -353,7 +357,7 @@ mod tests {
         let mut g8 = MonitorRule::from_monitor(&all[1], &all);
         assert_eq!(
             g8.lua(),
-            r#"hl.monitor({ output = "desc:Samsung Electric Company Odyssey G81SF HNAY500052", mode = "3840x2160@240", position = "3778x2393", scale = "1.5", transform = 0, bitdepth = 8, cm = "srgb" })"#
+            r#"hl.monitor({ output = "desc:Samsung Electric Company Odyssey G81SF HNAY500052", mode = "3840x2160@240", position = "3778x2393", scale = "1.5", transform = 0, bitdepth = 8, cm = "srgb", disabled = false })"#
         );
         g8.ten_bit = true;
         g8.cm = "hdr".into();
@@ -363,7 +367,7 @@ mod tests {
         g8.mirror = Some("DP-3".into());
         assert_eq!(
             g8.lua(),
-            r#"hl.monitor({ output = "desc:Samsung Electric Company Odyssey G81SF HNAY500052", mode = "3840x2160@240", position = "3778x2393", scale = "1.5", transform = 0, bitdepth = 10, cm = "hdr", sdrbrightness = 1.2, sdrsaturation = 0.98, vrr = 2, mirror = "DP-3" })"#
+            r#"hl.monitor({ output = "desc:Samsung Electric Company Odyssey G81SF HNAY500052", mode = "3840x2160@240", position = "3778x2393", scale = "1.5", transform = 0, bitdepth = 10, cm = "hdr", sdrbrightness = 1.2, sdrsaturation = 0.98, vrr = 2, mirror = "DP-3", disabled = false })"#
         );
         assert!(g8.lua_live(Some(-1)).contains(r#"mirror = "DP-3", disabled = false"#));
         g8.mirror = None;
@@ -465,12 +469,20 @@ mod tests {
         rules[1].vrr = Some(2);
         rules[1].reserved = [40, 0, 0, 12];
         rules[2].output = r#"a "quoted" \ name"#.into();
+        rules[3].disabled = true;
         for lua in [true, false] {
             let back = unreported(&file(lua, Some("Desk"), &rules, &[]));
             assert_eq!(back.len(), 4);
-            assert_eq!(back[0], Unreported { output: rules[0].output.clone(), vrr: None, reserved: [0; 4] });
-            assert_eq!(back[1], Unreported { output: rules[1].output.clone(), vrr: Some(2), reserved: [40, 0, 0, 12] });
+            assert_eq!(
+                back[0],
+                Unreported { output: rules[0].output.clone(), vrr: None, reserved: [0; 4], off: false }
+            );
+            assert_eq!(
+                back[1],
+                Unreported { output: rules[1].output.clone(), vrr: Some(2), reserved: [40, 0, 0, 12], off: false }
+            );
             assert_eq!(back[2].output, rules[2].output);
+            assert!(back[3].off && !back[2].off, "lua: {lua}");
         }
     }
 
