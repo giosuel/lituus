@@ -1,6 +1,6 @@
 ---
 title: Lituus
-description: The settings app for Hyprland and other desktops without one. Network, Bluetooth, displays, sound, input, wallpaper, apps and more, written in Rust.
+description: The settings app for Hyprland and other desktops without one. Network, Bluetooth, displays, sound, input, power, printers, appearance, wallpaper, apps and more, written in Rust.
 template: splash
 editUrl: false
 ---
@@ -12,7 +12,7 @@ import { Card, CardGrid, Aside } from '@astrojs/starlight/components';
 <div class="vc-hero">
   <img class="vc-hero__mark" src="/favicon.svg" alt="" />
   <h1>Your desktop's settings,<br /><span class="vc-gradient">one window.</span></h1>
-  <p class="vc-lead">Lituus is the settings app <strong>Hyprland</strong> doesn't come with: network, Bluetooth, displays, sound, input, wallpaper, apps and default apps, and your system, in one native app written in Rust. It drives NetworkManager, BlueZ, PipeWire and Hyprland, so their own tools keep working alongside it.</p>
+  <p class="vc-lead">Lituus is the settings app <strong>Hyprland</strong> doesn't come with: network, Bluetooth, displays, sound, input, power and printers, your apps' look, wallpaper and night light, apps and default apps, and your system, in one native app written in Rust. It drives NetworkManager, BlueZ, PipeWire, CUPS, systemd and Hyprland, so their own tools keep working alongside it.</p>
   <div class="vc-badges">
     <a href="https://github.com/giosuel/lituus/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/giosuel/lituus/ci.yml?branch=main&label=CI" alt="CI status" /></a>
     <img src="https://img.shields.io/badge/Linux-x64%20%7C%20arm64-5cc8b0" alt="Linux, x64 and arm64" />
@@ -53,14 +53,32 @@ Lituus is new and still at 0.x, so expect changes between releases. Network and 
   <Card title="Input" icon="seti:config">
     Keyboard layouts, Caps Lock and the Compose key, mice and touchpads, and Hyprland's shortcuts in words, changed in a dialog. [Input](/guide/input/)
   </Card>
+  <Card title="Power" icon="clock">
+    The power profile, the battery's health and charge limit, when the screens dim, lock and sleep with hypridle, the lid and the power button, and the batteries of your mice and headsets. [Power](/guide/power/)
+  </Card>
+  <Card title="Printers" icon="document">
+    The printers CUPS has, their queues and what they print by default; network and USB printers added in one click, driverless, with nothing to install. [Printers](/guide/printers/)
+  </Card>
+  <Card title="Appearance" icon="pencil">
+    Your apps' style, dark or light, their GTK theme, icons, cursor and fonts, written where GTK, libadwaita and Hyprland read them. [Appearance](/guide/appearance/)
+  </Card>
   <Card title="Wallpaper" icon="seti:image">
     Pictures from a folder on each monitor, with awww or hyprpaper: transitions, a slideshow, and a command after each change. [Wallpaper](/guide/wallpaper/)
+  </Card>
+  <Card title="Night light" icon="sun">
+    Warmer screens from sunset to sunrise where you are, at fixed times or all the time, through hyprsunset, with a switch in the quick popup. [Night light](/guide/night-light/)
   </Card>
   <Card title="Apps and default apps" icon="window">
     What your launcher shows and how each app starts, edited as your own copy; AppImages and websites as apps; which app opens links and files. [Apps](/guide/apps/) · [Default apps](/guide/default-apps/)
   </Card>
   <Card title="System" icon="information">
     Hardware, storage and distribution, package updates for pacman, the AUR, DNF, zypper, APT, XBPS, Flatpak and Snap, and renaming the computer. [System](/guide/system/)
+  </Card>
+  <Card title="Date & language" icon="translate">
+    The time zone, the time from the internet or by hand, and the language and formats, with a preview, for the whole system through systemd. [Date & language](/guide/date-language/)
+  </Card>
+  <Card title="Accessibility" icon="magnifier">
+    Larger text, high contrast and less motion, the cursor size, Hyprland's zoom with its keys, and the Orca screen reader. [Accessibility](/guide/accessibility/)
   </Card>
   <Card title="Your wallpaper's colours" icon="moon">
     Takes its accent from the colours matugen makes from your wallpaper, ML4W's included, and follows each change. Five built-in themes otherwise, dark and light. [Settings](/guide/settings/)

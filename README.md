@@ -25,9 +25,10 @@
 
 Running Hyprland, and reaching for `nmtui`, `bluetoothctl`, `pavucontrol` and a text editor for
 `monitor =` lines? Lituus is the settings window those desktops are missing: network, Bluetooth,
-displays, sound, input, wallpaper, apps and default apps, and your system, in one app. It drives
-the services you already have (NetworkManager, BlueZ, PipeWire, Hyprland), so their own tools keep
-working alongside it. The guide for each page is on the [website](https://lituus.giosuel.io/).
+displays, sound, input, power and printers, your apps' look, wallpaper and night light, apps and
+default apps, and your system, in one app. It drives the services you already have
+(NetworkManager, BlueZ, PipeWire, CUPS, systemd, Hyprland), so their own tools keep working
+alongside it. The guide for each page is on the [website](https://lituus.giosuel.io/).
 
 ## What it does
 
@@ -75,6 +76,26 @@ Pictures from a folder, on each monitor, through awww or hyprpaper: fill, transi
 <tr>
 <td valign="top">
 
+**Power**<br>
+The power profile, the battery's health and charge limit, when the screens dim, lock and sleep (hypridle), what the lid and the power button do, and the batteries of mice and headsets.
+
+</td>
+<td valign="top">
+
+**Printers**<br>
+The printers CUPS has, their queues and default options, a test page; network and USB printers found and added in one click, driverless ones with nothing to install.
+
+</td>
+<td valign="top">
+
+**Appearance**<br>
+Your apps' style, dark or light, their GTK theme, icons, cursor and fonts, written to gsettings, GTK's `settings.ini` and Hyprland.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
 **Apps**<br>
 What your launcher shows and how each app starts: edited as your own copy of its desktop file, hidden or restored, an AppImage or a website added as an app, icons chosen, problems found.
 
@@ -95,6 +116,26 @@ Hardware, storage and distribution; package updates for pacman, the AUR, DNF, zy
 <tr>
 <td valign="top">
 
+**Night light**<br>
+Warmer screens from sunset to sunrise where you are, at fixed times or all the time, through hyprsunset, with a switch in the quick popup.
+
+</td>
+<td valign="top">
+
+**Date & language**<br>
+The time zone, the time from the internet or set by hand, and the language and formats with a preview, for the whole system through systemd.
+
+</td>
+<td valign="top">
+
+**Accessibility**<br>
+Larger text, high contrast, less motion and the cursor size; Hyprland's zoom, 1× to 4×, with its keys; and the Orca screen reader with a shortcut.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
 **Your wallpaper's colours**<br>
 Takes its accent from the colours matugen makes from your wallpaper (ML4W's, or any `colors.json`) and follows each change. Built-in themes otherwise: Teal, Blue, Lavender, Coral and Mono, each dark and light.
 
@@ -102,7 +143,7 @@ Takes its accent from the colours matugen makes from your wallpaper (ML4W's, or 
 <td valign="top">
 
 **Your Hyprland config stays yours**<br>
-Displays, Input and Shortcuts write a file of Lituus's own. The one line that loads it, **Set up…** adds at the end of your config after asking, with a `.bak` copy first. Without Hyprland, those pages are greyed out.
+Displays, Input, Shortcuts, Power, Appearance and Accessibility write a file of Lituus's own. The one line that loads it, **Set up…** adds at the end of your config after asking, with a `.bak` copy first. Without Hyprland, those pages are greyed out.
 
 </td>
 <td valign="top">

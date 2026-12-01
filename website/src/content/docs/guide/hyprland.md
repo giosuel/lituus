@@ -10,7 +10,10 @@ the repository's [`extras/`](https://github.com/giosuel/lituus/tree/main/extras)
 ## Lituus's own file
 
 Displays, Keyboard, Mouse & touchpad and Shortcuts keep what you change in a file of Lituus's own,
-next to your config, and never edit your config:
+next to your config, and never edit your config. So do [Power](/guide/power/) (the lid and the
+power button), [Appearance](/guide/appearance/#where-the-cursor-goes) (the cursor) and
+[Accessibility](/guide/accessibility/#lituuss-own-file) (Qt's text size, animations, the zoom and
+its keys):
 
 - With `hyprland.lua` (Hyprland 0.55 and newer), the file is `~/.config/hypr/lituus.lua`, and the
   line that loads it is `require("lituus")`.
@@ -111,7 +114,8 @@ Running `lituus` (from the keybind) opens the window of the one that's already r
 ## A polkit agent
 
 NetworkManager asks polkit before changing connections that are shared with all users, and
-renaming the computer on the System page asks too. On Hyprland that needs a polkit agent running,
+renaming the computer on the System page asks too, as does every change on the
+[Date & language](/guide/date-language/) page. On Hyprland that needs a polkit agent running,
 for example:
 
 ```ini
