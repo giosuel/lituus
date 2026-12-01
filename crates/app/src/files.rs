@@ -24,6 +24,48 @@ pub enum Command {
         accept: bool,
         always: bool,
     },
+    /// The device was forgotten: its files are asked about again.
+    Forget {
+        address: String,
+    },
+}
+
+/// A device was forgotten: "Always accept files" from it ends too (the Fable review's S1-1).
+pub fn forget(state: &State, address: &str) {
+    if let Some(commands) = &state.commands {
+        let _ = commands.send(Command::Forget { address: address.to_owned() });
+    }
+}
+
+/// "Always accept" goes up to this size: a larger file is asked about all the same (S2-8).
+const ALWAYS_UP_TO: u64 = 1 << 30;
+
+/// What becomes of a file a device pushes.
+#[derive(Debug, PartialEq)]
+enum Decision {
+    /// Not from a paired device: refused, without bringing the window up.
+    Refuse,
+    /// From a device the user always accepts files from.
+    Take,
+    Ask,
+}
+
+/// Only a device paired with this computer, and not blocked, may send files (D-91; the Fable
+/// review's S1-2): from any other device nearby, a push is refused. An unknown (empty) address
+/// is never paired, and never always accepted (S1-3).
+fn decide(paired: bool, always: &[String], address: &str, size: u64) -> Decision {
+    if !paired || address.is_empty() {
+        Decision::Refuse
+    } else if size <= ALWAYS_UP_TO && always.iter().any(|a| a.eq_ignore_ascii_case(address)) {
+        Decision::Take
+    } else {
+        Decision::Ask
+    }
+}
+
+/// Keeps the always-accept list in config.toml.
+fn save_always(always: &[String]) {
+    let _ = crate::config::set_list(&crate::config::path(), "bluetooth", "accept_files_from", always);
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -152,7 +194,9 @@ pub fn spawn(weak: slint::Weak<MainWindow>, always: Vec<String>) {
             let Ok(mut events) = obex.follow().await else { return };
             // Without the agent (another app has one), files can still be sent.
             let _ = obex.register_agent().await;
-            let mut always = always;
+            // Who's paired, asked on each push; without BlueZ nothing is.
+            let bluez = lituus_bt::Client::system().await.ok();
+            let mut always: Vec<String> = always.into_iter().filter(|a| !a.is_empty()).collect();
             let mut waiting: Option<IncomingFile> = None;
             let mut receiving = Receiving::default();
             // What's being sent, and its obexd session.
@@ -167,12 +211,32 @@ pub fn spawn(weak: slint::Weak<MainWindow>, always: Vec<String>) {
                     biased;
                     Some(event) = events.recv() => match event {
                         ObexEvent::Push(file) => {
-                            if always.iter().any(|a| a.eq_ignore_ascii_case(&file.address)) {
-                                let name = file.name.clone();
-                                if let Some(note) = receiving.accept(file, &name) {
+                            let snapshot = match &bluez { Some(b) => b.snapshot().await.ok(), None => None };
+                            let sender = snapshot.as_ref().and_then(|s| s.devices.iter().find(|d| d.address.eq_ignore_ascii_case(&file.address)));
+                            let paired = sender.is_some_and(|d| d.paired && !d.blocked);
+                            let device = sender.map(|d| d.alias.clone()).filter(|a| !a.is_empty()).unwrap_or_else(|| file.address.clone());
+                            match decide(paired, &always, &file.address, file.size) {
+                                Decision::Refuse => {
+                                    // One no longer paired (or blocked) isn't always accepted either.
+                                    let before = always.len();
+                                    always.retain(|a| !a.eq_ignore_ascii_case(&file.address));
+                                    if always.len() != before {
+                                        save_always(&always);
+                                    }
+                                    file.reject();
+                                    let from = if device.is_empty() { "an unknown device".to_owned() } else { device };
+                                    let note = format!("Refused a file from {from}: only paired devices can send files");
                                     post(&weak, move |s| s.note = Some(note));
+                                    continue;
                                 }
-                                continue;
+                                Decision::Take => {
+                                    let name = file.name.clone();
+                                    if let Some(note) = receiving.accept(file, &name) {
+                                        post(&weak, move |s| s.note = Some(note));
+                                    }
+                                    continue;
+                                }
+                                Decision::Ask => {}
                             }
                             let incoming = Incoming { device: String::new(), address: file.address.clone(), name: file.name.clone(), size: file.size, kind: file.kind.clone(), folder: shorten(&downloads()) };
                             if let Some(old) = waiting.replace(file) {
@@ -203,9 +267,9 @@ pub fn spawn(weak: slint::Weak<MainWindow>, always: Vec<String>) {
                         Command::Answer { accept, always: keep } => {
                             if let Some(file) = waiting.take() {
                                 if accept {
-                                    if keep && !always.contains(&file.address) {
+                                    if keep && !file.address.is_empty() && !always.iter().any(|a| a.eq_ignore_ascii_case(&file.address)) {
                                         always.push(file.address.clone());
-                                        let _ = crate::config::set_list(&crate::config::path(), "bluetooth", "accept_files_from", &always);
+                                        save_always(&always);
                                     }
                                     let name = file.name.clone();
                                     if let Some(note) = receiving.accept(file, &name) {
@@ -243,6 +307,13 @@ pub fn spawn(weak: slint::Weak<MainWindow>, always: Vec<String>) {
                                 post(&weak, move |s| s.note = Some(note));
                             }
                         },
+                        Command::Forget { address } => {
+                            let before = always.len();
+                            always.retain(|a| !a.eq_ignore_ascii_case(&address));
+                            if always.len() != before {
+                                save_always(&always);
+                            }
+                        }
                         Command::Cancel => {
                             for t in sending.iter().filter(|t| !t.done()) {
                                 let _ = obex.cancel(&t.path).await;
@@ -422,11 +493,17 @@ impl Receiving {
     }
 }
 
-/// Moves a file into `dir`, under a free name; gives where it went.
+/// Moves a file into `dir`, under a free name; gives where it went. The name is taken first (an
+/// empty file made only if none has it), so a file that appears meanwhile under that name is
+/// never replaced (the Fable review's S1-6).
 fn move_to(from: &Path, name: &str, dir: &Path) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(dir)?;
-    let to = lituus_bt::obex::free_path(dir, &safe_name(name));
-    std::fs::rename(from, &to).or_else(|_| std::fs::copy(from, &to).and_then(|_| std::fs::remove_file(from)))?;
+    let to = lituus_bt::obex::reserve(dir, &safe_name(name))?;
+    let moved =
+        std::fs::rename(from, &to).or_else(|_| std::fs::copy(from, &to).and_then(|_| std::fs::remove_file(from)));
+    if let Err(e) = moved {
+        let _ = std::fs::remove_file(&to);
+        return Err(e);
+    }
     Ok(to)
 }
 
@@ -482,24 +559,36 @@ fn size(bytes: u64) -> String {
     }
 }
 
-/// "JPEG image", from a MIME type or the name.
+/// "JPEG image": from the name's extension, which is what the file opens as here; the sender's
+/// MIME type only for a name without one. A "photo.jpg.desktop" sent as image/jpeg is a DESKTOP
+/// file (the Fable review's S1-4).
 fn kind(mime: &str, name: &str) -> String {
     let ext = std::path::Path::new(name).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let known = match (mime, ext.as_str()) {
-        (m, _) if m.starts_with("image/jpeg") => "JPEG image",
-        (_, "jpg" | "jpeg") => "JPEG image",
-        (m, _) if m.starts_with("image/png") => "PNG image",
-        (_, "png") => "PNG image",
-        (m, _) if m.starts_with("image/") => "Image",
-        (m, _) if m.starts_with("video/") => "Video",
-        (_, "mp4" | "mkv" | "mov" | "webm") => "Video",
-        (m, _) if m.starts_with("audio/") => "Audio",
-        (_, "pdf") => "PDF document",
-        (m, _) if m.contains("vcard") => "Contact card",
-        (_, "vcf") => "Contact card",
-        _ => "",
+    let by_name = match ext.as_str() {
+        "jpg" | "jpeg" => "JPEG image",
+        "png" => "PNG image",
+        "gif" | "webp" | "heic" | "heif" | "avif" | "bmp" => "Image",
+        "mp4" | "mkv" | "mov" | "webm" => "Video",
+        "mp3" | "m4a" | "ogg" | "opus" | "flac" | "wav" => "Audio",
+        "pdf" => "PDF document",
+        "vcf" => "Contact card",
+        "" => "",
+        _ => return ext.to_uppercase() + " file",
     };
-    if known.is_empty() { ext.to_uppercase() + " file" } else { known.to_owned() }
+    if !by_name.is_empty() {
+        return by_name.to_owned();
+    }
+    match mime {
+        m if m.starts_with("image/jpeg") => "JPEG image",
+        m if m.starts_with("image/png") => "PNG image",
+        m if m.starts_with("image/") => "Image",
+        m if m.starts_with("video/") => "Video",
+        m if m.starts_with("audio/") => "Audio",
+        m if m.starts_with("application/pdf") => "PDF document",
+        m if m.contains("vcard") => "Contact card",
+        _ => "File",
+    }
+    .to_owned()
 }
 
 pub fn view(state: &State) -> FilesView {
@@ -561,6 +650,43 @@ pub fn render(window: &MainWindow, state: &State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a paired device's files are asked about or taken; "Always accept" stops at 1 GB, and
+    /// an unknown address is never anyone's (D-91; the Fable review's S1-1 to S1-3, S2-8).
+    #[test]
+    fn only_paired_devices_send_files() {
+        let always = vec!["AA:BB:CC:DD:EE:FF".to_owned()];
+        assert_eq!(decide(false, &always, "AA:BB:CC:DD:EE:FF", 10), Decision::Refuse);
+        assert_eq!(decide(true, &always, "aa:bb:cc:dd:ee:ff", 10), Decision::Take);
+        assert_eq!(decide(true, &always, "AA:BB:CC:DD:EE:FF", 2 << 30), Decision::Ask);
+        assert_eq!(decide(true, &always, "11:22:33:44:55:66", 10), Decision::Ask);
+        assert_eq!(decide(true, &["".to_owned()], "", 10), Decision::Refuse);
+    }
+
+    /// A file is described by its name, the sender's MIME type only without an extension (S1-4).
+    #[test]
+    fn a_file_is_described_by_its_name() {
+        assert_eq!(kind("image/jpeg", "photo.jpg.desktop"), "DESKTOP file");
+        assert_eq!(kind("application/octet-stream", "photo.JPG"), "JPEG image");
+        assert_eq!(kind("image/png", "screenshot"), "PNG image");
+        assert_eq!(kind("", "notes"), "File");
+    }
+
+    /// Moving a received file never replaces one that has its name in Downloads (S1-6).
+    #[test]
+    fn a_received_file_never_replaces_another() {
+        let d = std::env::temp_dir().join(format!("lituus-files-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("in")).unwrap();
+        std::fs::create_dir_all(d.join("Downloads")).unwrap();
+        std::fs::write(d.join("Downloads/a.jpg"), "theirs").unwrap();
+        std::fs::write(d.join("in/a.jpg"), "sent").unwrap();
+        let to = move_to(&d.join("in/a.jpg"), "a.jpg", &d.join("Downloads")).unwrap();
+        assert_eq!(to, d.join("Downloads/a (2).jpg"));
+        assert_eq!(std::fs::read_to_string(d.join("Downloads/a.jpg")).unwrap(), "theirs");
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "sent");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
     use slint::{ComponentHandle, Model};
 
     fn t(name: &str, size: u64, transferred: u64, status: &str) -> Transfer {

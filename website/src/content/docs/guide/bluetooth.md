@@ -26,10 +26,11 @@ PulseAudio service (`pipewire-pulse`). Volumes and outputs are on the [Sound](/g
 
 ## Files
 
-**Send files…** on a device that takes files sends them, with their progress. When a device sends
-you a file, Lituus asks whether to accept it, and saves it in your Downloads folder.
-**Always accept files from** that device skips the question next time. Files go through BlueZ's
-`obexd` (part of `bluez` on Arch, `bluez-obexd` on Debian and Ubuntu).
+**Send files…** on a device that takes files sends them, with their progress. When a paired device
+sends you a file, Lituus asks whether to accept it, and saves it in your Downloads folder. Files from
+devices that aren't paired with this computer are refused. **Always accept files from** that device
+skips the question next time, for files up to 1 GB, until you forget the device. Files go through
+BlueZ's `obexd` (part of `bluez` on Arch, `bluez-obexd` on Debian and Ubuntu).
 
 ## A phone's internet
 

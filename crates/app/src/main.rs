@@ -1385,7 +1385,15 @@ fn connect_callbacks(window: &MainWindow) {
     window.on_confirm_accepted(move || {
         update(&weak, |app| match app.confirm.take().map(|c| c.then) {
             Some(Confirmed::Network(command)) => send(app, command),
-            Some(Confirmed::Bluetooth(command)) => app.bt.send(command),
+            Some(Confirmed::Bluetooth(command)) => {
+                // A forgotten device's files are asked about again (the Fable review's S1-1).
+                if let bluetooth::Command::Forget { device, .. } = &command
+                    && let Some(d) = app.bt.snapshot.as_ref().and_then(|s| s.device(device))
+                {
+                    files::forget(&app.files, &d.address);
+                }
+                app.bt.send(command)
+            }
             Some(Confirmed::Displays(verb, name)) => displays::confirmed(&mut app.displays, verb, &name),
             Some(Confirmed::Printer(name)) => printers::remove(&weak, &mut app.printers, name),
             None => {}
