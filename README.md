@@ -175,7 +175,7 @@ chmod +x Lituus-*-x86_64.AppImage && ./Lituus-*-x86_64.AppImage
 flatpak install --user ./Lituus-*-linux-x64.flatpak && flatpak run ch.giosuel.Lituus
 ```
 
-The sandbox covers Network, Bluetooth and Sound; it can't reach Hyprland, your config files or
+The sandbox covers Network, Bluetooth, Sound and Printers; it can't reach Hyprland, your config files or
 your package managers, so the other pages need another package. Details are in
 [`packaging/flatpak/`](packaging/flatpak/README.md).
 
@@ -190,9 +190,17 @@ rest depends on the pages you use, and most pages say when something is missing:
 - **Bluetooth**: BlueZ (`bluez`, with its service running); its `obexd` for files.
 - **Sound** and headset audio: PipeWire's PulseAudio service (`pipewire-pulse`).
 - **Displays, Keyboard, Mouse & touchpad, Shortcuts**: Hyprland.
-- **Wallpaper**: awww (0.12 or newer) or hyprpaper (0.8 or newer).
+- **Power**: power-profiles-daemon for the profile, UPower for batteries, hypridle for the idle
+  times (and `brightnessctl` to dim), and hyprlock, swaylock or gtklock to lock.
+- **Printers**: CUPS; Avahi for printers on the network; cups-pk-helper for users who aren't
+  CUPS's admins.
+- **Appearance**: gsettings (GLib's) for GTK 4 and the apps' style.
+- **Wallpaper**: awww (0.12 or newer) or hyprpaper (0.8 or newer). **Night light**: hyprsunset.
 - **The default terminal**: `xdg-terminal-exec`. **Websites as apps**: a Chromium-based browser.
-- **Renaming the computer**, and connections for all users: systemd-hostnamed and a polkit agent.
+- **Renaming the computer**, **Date & language**, and connections for all users: systemd
+  (hostnamed, timedated, localed; timesyncd for the time from the internet) and a polkit agent.
+- **Accessibility**: gsettings for the text size and contrast, Hyprland for the zoom, Orca for the
+  screen reader.
 - **Choosing files** (certificates, VPN files, files to send): an XDG desktop portal with a file
   dialog (`xdg-desktop-portal-gtk`, say).
 - **Passwords "for me only"**: a keyring (GNOME Keyring, KWallet, or another Secret Service).

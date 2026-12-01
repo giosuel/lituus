@@ -28,6 +28,9 @@ The release workflow builds the bundle on every packaging PR (as a dry run) and 
 | `--talk-name=org.kde.StatusNotifierWatcher` | Registering the tray icon with the bar (Waybar, KDE, …) |
 | `--filesystem=xdg-config/ml4w/colors:ro`, `--filesystem=xdg-config/lituus:ro` | The colours to follow: what ML4W's matugen writes, and your own `colors.json`. Read-only |
 | `--filesystem=xdg-data/lituus:create` | `~/.local/share/lituus/certificates`, where imported VPN files' certificates and keys go, so NetworkManager (outside the sandbox) can read them |
+| `--socket=cups`, `--filesystem=~/.cups:create` | The Printers page: CUPS's socket, and your own default printer in `~/.cups/lpoptions` |
+| `--system-talk-name=org.freedesktop.Avahi` | Printers on the network, for Add a printer |
+| `--system-talk-name=org.opensuse.CupsPkHelper.Mechanism` | Changing printers as a user who isn't CUPS's admin, through cups-pk-helper and polkit |
 
 The app owns its own bus name (`ch.giosuel.Lituus`, for the single instance), which needs no
 permission. It needs no network access of its own and can't read your home folder beyond the
