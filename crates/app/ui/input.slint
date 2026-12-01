@@ -235,7 +235,7 @@ component LayoutItem inherits Focusable {
 component LayoutsCard inherits ScrollCard {
     in property <KeyboardView> view;
     callback act(string, string, float);
-    property <length> row-height: 52px;
+    property <length> row-height: Size.row;
     // The row being dragged by its handle, and how far.
     property <int> dragging: -1;
     property <length> drag-offset;
@@ -482,7 +482,7 @@ export component KeyboardPage inherits VerticalLayout {
 component PointerRow inherits Focusable {
     in property <InputRow> entry;
     callback chosen();
-    height: 52px;
+    height: Size.row;
     border-radius: 9px;
     ring-gap: -2px;
     focus-key: "pointer-row:" + entry.id;

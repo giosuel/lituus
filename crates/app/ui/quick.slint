@@ -18,7 +18,7 @@ component Row inherits Rectangle {
     in property <QuickRow> entry;
     callback button-clicked();
     callback opened();
-    height: 48px;
+    height: 48px + Type.grow * 2;
     border-radius: 8px;
     background: touch.has-hover ? Theme.hover : transparent;
     accessible-role: list-item;
@@ -174,7 +174,7 @@ export component QuickWindow inherits Window {
                 if root.bt-available: Heading {
                     text: "Bluetooth";
                     padding-top: 10px;
-                    height: 44px;
+                    height: Size.row-one;
                     VerticalLayout {
                         alignment: center;
                         Switch { on: root.bt-on; label: "Bluetooth"; switch-width: 40px; toggled => { root.bt-switched(); } }
@@ -225,7 +225,7 @@ export component QuickWindow inherits Window {
                     padding-left: 2px;
                     padding-right: 4px;
                     spacing: 10px;
-                    height: 44px;
+                    height: Size.row-one;
                     AppButton {
                         picture: a.icon;
                         has-picture: a.has-icon;
@@ -279,7 +279,7 @@ export component QuickWindow inherits Window {
             }
             if root.night-available: HorizontalLayout {
                 padding-left: 2px;
-                height: 44px;
+                height: Size.row-one;
                 spacing: 10px;
                 VerticalLayout {
                     alignment: center;
@@ -292,7 +292,7 @@ export component QuickWindow inherits Window {
             }
             HorizontalLayout {
                 padding-left: 2px;
-                height: 44px;
+                height: Size.row-one;
                 spacing: 10px;
                 VerticalLayout {
                     alignment: center;

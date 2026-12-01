@@ -207,7 +207,7 @@ export component DefaultAppsPage inherits VerticalLayout {
                     edited => { root.act("search", self.text); }
                 }
                 HorizontalLayout {
-                    height: 44px;
+                    height: Size.row-one;
                     padding-top: 10px;
                     SectionLabel { text: root.view.types-title; vertical-alignment: center; horizontal-stretch: 1; }
                     Text { text: root.view.types-right; color: Theme.faint; font-size: Type.note; vertical-alignment: center; }
@@ -228,7 +228,7 @@ export component DefaultAppsPage inherits VerticalLayout {
 component PickerRow inherits Focusable {
     in property <AppChoice> app;
     callback chosen();
-    height: 44px;
+    height: Size.row-one;
     border-radius: 9px;
     // Each render builds the picker's rows again: the new one takes the focus back.
     focus-key: "picker:" + root.app.id;

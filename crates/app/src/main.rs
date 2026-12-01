@@ -369,6 +369,7 @@ fn main() -> Result<(), slint::PlatformError> {
     connect_palette(&window);
     apply_theme(&window);
     render(&window);
+    accessibility::follow_text_size(window.as_weak());
     let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
     let (traffic, shown) = tokio::sync::watch::channel(None);
     APP.with(|app| {
@@ -3437,9 +3438,12 @@ fn apply_theme(window: &MainWindow) {
     let p = palette.unwrap_or_else(|| theme::Palette::builtin(builtin, mode.dark(window.get_prefers_dark())));
     set_theme(window.global::<Theme>(), &p);
     window.global::<Theme>().set_gradient(gradient);
+    let scale = accessibility::TEXT_SCALE.get();
+    window.global::<Type>().set_scale(scale);
     QUICK.with(|q| {
         if let Some(q) = q.borrow().as_ref() {
             set_theme(q.global::<Theme>(), &p);
+            q.global::<Type>().set_scale(scale);
         }
     });
     render(window);

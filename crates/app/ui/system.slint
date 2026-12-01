@@ -285,7 +285,7 @@ export component SystemPage inherits VerticalLayout {
                 }
                 for r in root.view.distro: SoftwareRow { entry: r; narrow: root.narrow; }
                 HorizontalLayout {
-                    height: 44px;
+                    height: Size.row-one;
                     padding-top: 10px;
                     spacing: 8px;
                     SectionLabel { text: root.view.updates-title; vertical-alignment: center; horizontal-stretch: 1; }

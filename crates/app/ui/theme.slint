@@ -63,31 +63,41 @@ export global Theme {
 /// The type scale (the One UI library, D-46): one size per role. ui_tokens.rs fails on a raw
 /// font size anywhere else.
 export global Type {
+    /// The desktop's text size (GNOME's text-scaling-factor, which Accessibility sets): 1 is
+    /// 100 %. Lituus's text follows it, as GTK apps' does.
+    in property <float> scale: 1;
+    /// How much taller a line of body text is than at 100 %: what controls with text in them
+    /// grow by (Size), so the text still fits.
+    out property <length> grow: 16px * (scale - 1);
     /// A page's title in its hero.
-    out property <length> page-title: 30px;
+    out property <length> page-title: 30px * scale;
     /// The hero's subject: the network, the device, the computer.
-    out property <length> subject: 22px;
+    out property <length> subject: 22px * scale;
     /// Big keys and digits (a PIN, a shortcut being recorded).
-    out property <length> display: 26px;
-    out property <length> dialog-title: 17px;
-    out property <length> card-title: 15px;
+    out property <length> display: 26px * scale;
+    out property <length> dialog-title: 17px * scale;
+    out property <length> card-title: 15px * scale;
     /// A row's name, text, fields and buttons.
-    out property <length> body: 13px;
+    out property <length> body: 13px * scale;
     /// Hints, footers, a row's second line (faint).
-    out property <length> note: 12px;
+    out property <length> note: 12px * scale;
     /// Section labels (caps) and badges.
-    out property <length> label: 11px;
+    out property <length> label: 11px * scale;
 }
 
 /// One size per role (D-46).
 export global Size {
-    out property <length> button: 34px;
+    // Those with text grow with it (Type.grow); icon buttons don't.
+    out property <length> button: 34px + Type.grow;
     /// Inside rows and notices.
-    out property <length> button-row: 28px;
+    out property <length> button-row: 28px + Type.grow;
     /// Dialog footers.
-    out property <length> button-dialog: 36px;
-    out property <length> field: 34px;
-    out property <length> field-dialog: 38px;
+    out property <length> button-dialog: 36px + Type.grow;
+    out property <length> field: 34px + Type.grow;
+    out property <length> field-dialog: 38px + Type.grow;
+    /// A list's row of two lines (a name and a line under it), and of one (a heading, a short row).
+    out property <length> row: 52px + Type.grow * 2;
+    out property <length> row-one: 44px + Type.grow;
     out property <length> icon-button-row: 24px;
     out property <length> icon-button: 32px;
     out property <length> icon-button-hero: 34px;

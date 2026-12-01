@@ -392,7 +392,7 @@ export component DisplaysPage inherits VerticalLayout {
                         Rectangle { horizontal-stretch: 1; }
                     }
                     for w[i] in root.view.workspaces: HorizontalLayout {
-                        height: 44px;
+                        height: Size.row-one;
                         spacing: 14px;
                         Text { text: w.name; color: Theme.text; font-size: Type.body; font-weight: 600; font-family: "JetBrains Mono"; width: 72px; vertical-alignment: center; }
                         VerticalLayout {

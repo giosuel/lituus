@@ -94,7 +94,7 @@ export struct AppsView {
 component AppItem inherits Focusable {
     in property <AppRow> entry;
     callback act(string, string);
-    height: 52px;
+    height: Size.row;
     border-radius: 9px;
     ring-gap: -2px;
     background: entry.selected || entry.checked ? Theme.accent-soft-bg : self.has-hover ? Theme.hover : transparent;
