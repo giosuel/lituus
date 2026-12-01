@@ -14,7 +14,8 @@ import { Hero, HeroSubject, Card, ScrollCard, EmptyState, DividerRow } from "she
 /// its icon (or its first letter on a tile when it has none).
 export struct AppChoice { id: string, name: string, detail: string, icon: image, letter: string, selected: bool }
 /// A kind: its app, and a line under its name (hint); mixed: some of its types open elsewhere
-/// ("11 of 12 file types · GIF opens in Firefox"), with `fix` ("Use imv for all"); note: where its
+/// ("11 of 12 file types · GIF opens in Firefox"), with `fix` ("Use imv for all", "Use imv for
+/// GIF"; empty when its app opens none of them); note: where its
 /// app comes from when that's worth saying ("EndeavourOS's default").
 export struct KindRow { key: string, label: string, hint: string, icon: string, app: AppChoice, mixed: string, fix: string, note: string }
 /// A file type: "PNG image", "image/png · .png", its app.
@@ -84,7 +85,7 @@ component KindLine inherits DividerRow {
                 alignment: start;
                 Rectangle { width: 6px; height: 6px; y: (parent.height - 6px) / 2; border-radius: 3px; background: Theme.warn-text; }
                 Text { text: root.kind.mixed; color: Theme.warn-text; font-size: Type.note; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
-                VerticalLayout {
+                if root.kind.fix != "": VerticalLayout {
                     alignment: center;
                     Link { text: root.kind.fix; font-size: Type.note; focus-key: "fix:" + root.kind.key; clicked => { root.act("fix", root.kind.key); } }
                 }
@@ -234,6 +235,7 @@ component PickerRow inherits Focusable {
     background: self.has-hover || self.has-focus ? Theme.accent-soft-bg : transparent;
     accessible-role: list-item;
     accessible-label: root.app.name;
+    accessible-description: root.app.detail;
     accessible-item-selected: root.app.selected;
     accessible-action-default => { chosen(); }
     activated => { root.chosen(); }
