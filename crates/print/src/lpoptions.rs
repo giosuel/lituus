@@ -62,14 +62,14 @@ pub fn read_default() -> Option<String> {
     default_in(&std::fs::read_to_string(path()?).ok()?)
 }
 
-/// Makes `name` the user's default printer.
+/// Makes `name` the user's default printer. A file that's there but can't be read (or isn't
+/// text) is left as it is, rather than taken for an empty one and written over (the Fable
+/// review's C2-3).
 pub fn write_default(name: &str) -> std::io::Result<()> {
     let p = path().ok_or_else(|| std::io::Error::other("no home folder"))?;
-    let old = std::fs::read_to_string(&p).unwrap_or_default();
+    let old = lituus_fs::read_or_empty(&p)?;
     std::fs::create_dir_all(p.parent().expect("a file in .cups"))?;
-    let tmp = p.with_extension("lituus-new");
-    std::fs::write(&tmp, with_default(&old, name))?;
-    std::fs::rename(&tmp, &p)
+    lituus_fs::write_atomic(&p, with_default(&old, name))
 }
 
 #[cfg(test)]

@@ -223,15 +223,19 @@ fn has_queue(s: &Service, queues: &[Printer]) -> bool {
     let rp = s.txt.get("rp").map(String::as_str).unwrap_or("ipp/print");
     queues.iter().any(|q| {
         let uri = decoded(&q.device_uri);
-        uri.contains(&format!("{}.{}", s.name, s.kind))
-            || uri.contains(&format!("{}._ipp", s.name))
+        // The whole name, right after "dnssd://": "Office" isn't "Back Office" (the Fable
+        // review's S1-10), and a service without a name matches nothing.
+        (!s.name.is_empty()
+            && (uri.contains(&format!("//{}.{}", s.name, s.kind)) || uri.contains(&format!("//{}._ipp", s.name))))
             || (!s.host.is_empty() && uri.contains(&format!("{}/{rp}", s.host.trim_end_matches('.'))))
             || (!s.host.is_empty() && uri.contains(&format!("{}:{}/{rp}", s.host.trim_end_matches('.'), s.port)))
     })
 }
 
-/// The services as one row per printer (by UUID, else by name; `_ipps` preferred), without this
-/// computer's own shared queues. `loopback` is the loopback interface's index.
+/// The services as one row per printer (by UUID and host, else by name; `_ipps` preferred),
+/// without this computer's own shared queues. `loopback` is the loopback interface's index. A
+/// service on another host that repeats a printer's UUID gets its own row rather than taking
+/// over that printer's (the Fable review's S1-10, S2-7).
 pub fn printers(services: &[Service], queues: &[Printer], loopback: i32) -> Vec<Found> {
     let mut by_id: Vec<(String, &Service)> = Vec::new();
     for s in services {
@@ -239,7 +243,10 @@ pub fn printers(services: &[Service], queues: &[Printer], loopback: i32) -> Vec<
         if s.txt.contains_key("printer-type") {
             continue;
         }
-        let id = s.txt.get("uuid").filter(|u| !u.is_empty()).cloned().unwrap_or_else(|| s.name.clone());
+        let id = match s.txt.get("uuid").filter(|u| !u.is_empty()) {
+            Some(uuid) => format!("{uuid}@{}", s.host.trim_end_matches('.')),
+            None => s.name.clone(),
+        };
         match by_id.iter_mut().find(|(i, _)| *i == id) {
             Some(slot) if s.kind.starts_with("_ipps") => slot.1 = s,
             Some(_) => {}
@@ -320,6 +327,25 @@ mod tests {
         let q = Printer { device_uri: "ipps://Brother%20HL-L2350DW._ipps._tcp.local/".into(), ..Printer::default() };
         assert!(has_queue(&s, &[q]));
         assert!(!has_queue(&s, &[]));
+    }
+
+    /// A queue counts for a service by its whole name, and a service without a name counts for
+    /// none; a service on another host repeating a printer's UUID gets its own row (the Fable
+    /// review's S1-10, S2-7).
+    #[test]
+    fn found_printers_are_matched_by_whole_name_and_host() {
+        let q = Printer { device_uri: "ipp://Back%20Office._ipp._tcp.local/".into(), ..Printer::default() };
+        assert!(!has_queue(&svc("Office", "_ipp._tcp", &[], 2), std::slice::from_ref(&q)));
+        assert!(has_queue(&svc("Back Office", "_ipp._tcp", &[], 2), std::slice::from_ref(&q)));
+        let mut nameless = svc("x", "_ipp._tcp", &[], 2);
+        nameless.name.clear();
+        assert!(!has_queue(&nameless, &[q]));
+        let real = svc("Canon TS5300", "_ipp._tcp", &[("uuid", "u1")], 2);
+        let mut other = svc("Canon TS5300", "_ipps._tcp", &[("uuid", "u1")], 2);
+        other.host = "elsewhere.local.".into();
+        let found = printers(&[real, other], &[], 1);
+        let hosts: Vec<&str> = found.iter().map(|f| f.uri.as_str()).collect();
+        assert_eq!(found.len(), 2, "{hosts:?}");
     }
 
     #[test]

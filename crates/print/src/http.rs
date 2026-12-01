@@ -59,6 +59,9 @@ fn head(buf: &[u8]) -> Option<Result<Head, Error>> {
     Some(Ok((status, headers, end)))
 }
 
+/// The largest chunk read: cupsd's answers (lists, PPDs) are far smaller.
+const MAX_CHUNK: usize = 64 << 20;
+
 /// A chunked body, when it's complete in `buf`.
 fn dechunk(buf: &[u8]) -> Option<Result<Vec<u8>, Error>> {
     let mut out = Vec::new();
@@ -74,11 +77,16 @@ fn dechunk(buf: &[u8]) -> Option<Result<Vec<u8>, Error>> {
         if size == 0 {
             return Some(Ok(out));
         }
-        if buf.len() < start + size + 2 {
+        // A size that overflows, or more than any answer of cupsd's, is refused rather than
+        // waited for (or panicking on the sum; the Fable review's C2-7).
+        let Some(end) = start.checked_add(size).filter(|_| size <= MAX_CHUNK) else {
+            return Some(Err(Error::Parse(format!("chunk too large ({size} bytes)"))));
+        };
+        if buf.len() < end + 2 {
             return None;
         }
-        out.extend_from_slice(&buf[start..start + size]);
-        at = start + size + 2;
+        out.extend_from_slice(&buf[start..end]);
+        at = end + 2;
     }
 }
 
@@ -155,6 +163,17 @@ pub(crate) async fn send(socket: &Path, request: &[u8], limit: Duration) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A chunk size that would overflow, or one far larger than any answer, is an error, not a
+    /// panic or a wait for ever (the Fable review's C2-7).
+    #[test]
+    fn a_huge_chunk_size_is_refused() {
+        for size in ["ffffffffffffffff", "10000001"] {
+            let buf = format!("{size}\r\nabc\r\n0\r\n\r\n");
+            assert!(matches!(dechunk(buf.as_bytes()), Some(Err(_))), "{size}");
+        }
+        assert_eq!(dechunk(b"3\r\nabc\r\n0\r\n\r\n").unwrap().unwrap(), b"abc");
+    }
 
     #[test]
     fn a_request_has_its_length_and_the_authorization_when_given() {

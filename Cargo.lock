@@ -2814,6 +2814,7 @@ version = "0.0.0-dev"
 dependencies = [
  "futures-util",
  "ipp",
+ "lituus-fs",
  "serde",
  "thiserror 2.0.21",
  "tokio",
