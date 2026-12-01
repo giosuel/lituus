@@ -82,7 +82,7 @@ component SoftwareRow inherits Rectangle {
     Rectangle { y: 0; height: 1px; background: root.first ? transparent : Theme.border; }
     HorizontalLayout {
         spacing: 12px;
-        Text { text: root.entry.name; color: Theme.muted; font-size: Type.body; vertical-alignment: center; width: root.narrow ? 110px : 150px; overflow: elide; }
+        Text { text: root.entry.name; color: Theme.muted; font-size: Type.body; vertical-alignment: center; width: (root.narrow ? 110px : 150px) * Type.scale; overflow: elide; }
         Text {
             text: root.entry.version;
             color: root.entry.version == "Not installed" || root.entry.version == "Not running" ? Theme.faint : Theme.text;
@@ -106,7 +106,7 @@ component UpdateRow inherits Rectangle {
     HorizontalLayout {
         spacing: 12px;
         HorizontalLayout {
-            width: root.narrow ? 110px : 150px;
+            width: (root.narrow ? 110px : 150px) * Type.scale;
             spacing: 8px;
             Icon { name: "package"; tint: Theme.muted; size: 15px; y: (parent.height - 15px) / 2; }
             Text { text: root.entry.name; color: Theme.text; font-size: Type.body; vertical-alignment: center; overflow: elide; }
@@ -119,7 +119,7 @@ component UpdateRow inherits Rectangle {
             font-size: Type.body;
             font-weight: root.entry.state == "count" ? 600 : 400;
             vertical-alignment: center;
-            max-width: root.narrow ? 160px : 260px;
+            max-width: (root.narrow ? 160px : 260px) * Type.scale;
             overflow: elide;
         }
         if root.entry.state == "count": VerticalLayout {
@@ -179,7 +179,7 @@ export component SystemPage inherits VerticalLayout {
         if bug.has-hover || root.view.copied: Tooltip {
             x: parent.width - self.width - 18px;
             y: bug.y + bug.height + 8px;
-            width: 290px;
+            width: 290px * Type.scale;
             text: root.view.copied ? "Copied · paste it into an issue or a forum post"
                 : "Copy system info for a bug report\nThis page as plain text, without the computer's names and serial numbers";
         }
@@ -238,7 +238,7 @@ export component SystemPage inherits VerticalLayout {
                             spacing: 16px;
                             height: 40px;
                             VerticalLayout {
-                                width: root.narrow ? 110px : 180px;
+                                width: (root.narrow ? 110px : 180px) * Type.scale;
                                 alignment: center;
                                 Text { text: f.mounts; color: Theme.text; font-size: Type.body; font-family: "JetBrains Mono"; overflow: elide; }
                                 Text { text: f.kind; color: Theme.faint; font-size: Type.note; }
@@ -256,7 +256,7 @@ export component SystemPage inherits VerticalLayout {
                                     background: f.warn ? Theme.warn-text : Theme.accent;
                                 }
                             }
-                            Text { text: f.text; color: Theme.muted; font-size: Type.note; vertical-alignment: center; horizontal-alignment: right; width: root.narrow ? 150px : 200px; overflow: elide; }
+                            Text { text: f.text; color: Theme.muted; font-size: Type.note; vertical-alignment: center; horizontal-alignment: right; width: (root.narrow ? 150px : 200px) * Type.scale; overflow: elide; }
                         }
                     }
                 }
@@ -264,7 +264,7 @@ export component SystemPage inherits VerticalLayout {
         }
         // Software, the whole height: the distribution, updates, what runs, what the pages use.
         ScrollCard {
-            width: root.narrow ? 380px : 560px;
+            width: (root.narrow ? 380px : 560px) * Type.scale;
             VerticalLayout {
                 padding: 18px;
                 padding-top: 14px;
@@ -274,7 +274,7 @@ export component SystemPage inherits VerticalLayout {
                 HorizontalLayout {
                     height: 40px + Type.grow;
                     spacing: 12px;
-                    Text { text: "Name"; color: Theme.muted; font-size: Type.body; vertical-alignment: center; width: root.narrow ? 110px : 150px; }
+                    Text { text: "Name"; color: Theme.muted; font-size: Type.body; vertical-alignment: center; width: (root.narrow ? 110px : 150px) * Type.scale; }
                     HorizontalLayout {
                         spacing: 8px;
                         horizontal-stretch: 1;
@@ -324,6 +324,6 @@ export component SystemPage inherits VerticalLayout {
         spacing: 14px;
         vertical-stretch: 1;
         Card { horizontal-stretch: 1; EmptyState { loading: true; title: "Reading this computer…"; } }
-        Card { width: root.narrow ? 380px : 560px; EmptyState { loading: true; title: " "; } }
+        Card { width: (root.narrow ? 380px : 560px) * Type.scale; EmptyState { loading: true; title: " "; } }
     }
 }
