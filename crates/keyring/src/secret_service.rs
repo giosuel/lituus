@@ -12,6 +12,9 @@ use zbus::{Connection, MatchRule, MessageStream};
 use crate::{Entry, Error};
 
 pub(crate) const BUS_NAME: &str = "org.freedesktop.secrets";
+
+/// How long the keyring's unlock prompt is waited for.
+const PROMPT_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 const SERVICE: &str = "/org/freedesktop/secrets";
 const SERVICE_IFACE: &str = "org.freedesktop.Secret.Service";
 /// nm-applet's schema; its attributes are `connection-uuid`, `setting-name` and `setting-key`.
@@ -169,15 +172,27 @@ impl SecretService {
         if prompt.as_str() == "/" {
             return Ok(None);
         }
+        // Only the keyring's own Completed counts (anyone on the bus could send one), and not for
+        // ever: a prompt no one answers (no prompter running) gives up after two minutes, as
+        // NetworkManager's own request does (the Fable review's S1-9).
+        let owner = zbus::fdo::DBusProxy::new(&self.conn)
+            .await?
+            .get_name_owner(zbus::names::BusName::try_from(BUS_NAME).map_err(zbus::Error::from)?)
+            .await
+            .map_err(zbus::Error::from)?;
         let rule = MatchRule::builder()
             .msg_type(MessageType::Signal)
+            .sender(owner.as_str())?
             .interface("org.freedesktop.Secret.Prompt")?
             .member("Completed")?
             .path(prompt.clone())?
             .build();
         let mut completed = MessageStream::for_match_rule(rule, &self.conn, Some(4)).await?;
         call::<_, ()>(&self.conn, prompt.as_str(), "org.freedesktop.Secret.Prompt", "Prompt", &("",)).await?;
-        let Some(message) = completed.next().await else { return Err(Error::Locked) };
+        let Ok(Some(message)) = tokio::time::timeout(PROMPT_WAIT, completed.next()).await else {
+            let _ = call::<_, ()>(&self.conn, prompt.as_str(), "org.freedesktop.Secret.Prompt", "Dismiss", &()).await;
+            return Err(Error::Locked);
+        };
         let (dismissed, result): (bool, OwnedValue) = message?.body().deserialize()?;
         if dismissed { Err(Error::Locked) } else { Ok(Some(result)) }
     }

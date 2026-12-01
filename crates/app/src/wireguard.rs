@@ -169,16 +169,16 @@ pub fn public_key(private: &str) -> Option<String> {
     Some(B64.encode(PublicKey::from(&secret).as_bytes()))
 }
 
-/// A new private key, from the kernel's random numbers.
-pub fn generate() -> String {
+/// A new private key, from the kernel's random numbers; none when they can't be read, rather than
+/// a key everyone knows (all zeros; the Fable review's S1-5).
+pub fn generate() -> Option<String> {
     let mut bytes = [0u8; 32];
-    if let Ok(mut random) = std::fs::File::open("/dev/urandom") {
-        let _ = std::io::Read::read_exact(&mut random, &mut bytes);
-    }
+    let mut random = std::fs::File::open("/dev/urandom").ok()?;
+    std::io::Read::read_exact(&mut random, &mut bytes).ok()?;
     // Clamped the way `wg genkey` does it.
     bytes[0] &= 248;
     bytes[31] = (bytes[31] & 127) | 64;
-    B64.encode(bytes)
+    Some(B64.encode(bytes))
 }
 
 fn put(s: &mut Settings, setting: &str, key: &str, value: Value<'_>) {
@@ -412,9 +412,9 @@ PersistentKeepalive = 25
     #[test]
     fn public_keys_match_wg() {
         assert_eq!(public_key(KEY).as_deref(), Some(PUB));
-        let new = generate();
+        let new = generate().unwrap();
         assert!(is_key(&new) && public_key(&new).is_some());
-        assert_ne!(new, generate());
+        assert_ne!(Some(new), generate());
     }
 
     #[test]
@@ -469,7 +469,7 @@ PersistentKeepalive = 25
         let bare: Vec<Peer> =
             conf.peers.iter().map(|p| Peer { preshared_key: String::new(), keepalive: 10, ..p.clone() }).collect();
         let mut s: Settings = HashMap::new();
-        put(&mut s, "wireguard", "private-key", Value::from(generate()));
+        put(&mut s, "wireguard", "private-key", Value::from(generate().unwrap()));
         put(&mut s, "wireguard", "peers", peers_value(&bare));
         keep_preshared_keys(&mut s, &secrets);
         let mut secrets_after: Settings = HashMap::new();

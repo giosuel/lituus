@@ -625,10 +625,36 @@ impl LuaReader<'_> {
                 }
                 b'\\' => {
                     self.i += 1;
+                    // Every escape Lua 5.4 has (the Fable review's C2-10); one malformed leaves the
+                    // value unread, not misread.
                     match *self.s.get(self.i)? {
                         b'n' => out.push(b'\n'),
                         b'r' => out.push(b'\r'),
                         b't' => out.push(b'\t'),
+                        b'a' => out.push(7),
+                        b'b' => out.push(8),
+                        b'f' => out.push(12),
+                        b'v' => out.push(11),
+                        b'x' => {
+                            let hex = std::str::from_utf8(self.s.get(self.i + 1..self.i + 3)?).ok()?;
+                            out.push(u8::from_str_radix(hex, 16).ok()?);
+                            self.i += 2;
+                        }
+                        b'u' => {
+                            if self.s.get(self.i + 1) != Some(&b'{') {
+                                return None;
+                            }
+                            let end = self.s[self.i + 2..].iter().position(|c| *c == b'}')?;
+                            let hex = std::str::from_utf8(&self.s[self.i + 2..self.i + 2 + end]).ok()?;
+                            let c = char::from_u32(u32::from_str_radix(hex, 16).ok()?)?;
+                            out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+                            self.i += 2 + end;
+                        }
+                        b'z' => {
+                            while self.s.get(self.i + 1).is_some_and(u8::is_ascii_whitespace) {
+                                self.i += 1;
+                            }
+                        }
                         // \ddd: a byte by its number.
                         b'0'..=b'9' => {
                             let digits = self.s[self.i..].iter().take(3).take_while(|c| c.is_ascii_digit()).count();
@@ -771,6 +797,16 @@ fn parse_hyprlang(text: &str) -> Parsed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lua's escapes read as Lua reads them; a malformed one leaves the value unread (the Fable
+    /// review's C2-10).
+    #[test]
+    fn lua_escapes_in_input_settings() {
+        let read = |s: &[u8]| LuaReader { s, i: 0 }.string(b'"');
+        assert_eq!(read(br#""a\x41\u{e9}\z   b\tc""#).as_deref(), Some("aA\u{e9}b\tc"));
+        assert_eq!(read(br#""\xZZ""#), None);
+        assert_eq!(read(br#""\u41""#), None);
+    }
 
     /// Every field different from its default and from the others of its kind, so a swap shows.
     fn settings() -> InputSettings {

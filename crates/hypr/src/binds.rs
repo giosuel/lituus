@@ -478,15 +478,61 @@ fn tokens(text: &str) -> Vec<(Tok, usize)> {
             while i < chars.len() && chars[i] != c {
                 if chars[i] == '\\' && i + 1 < chars.len() {
                     i += 1;
+                    // Every escape Lua 5.4 has: one read as its letter would be written back as that
+                    // letter when the bind is changed (the Fable review's C2-10).
                     match chars[i] {
                         'n' => s.push('\n'),
                         'r' => s.push('\r'),
                         't' => s.push('\t'),
+                        'a' => s.push('\u{7}'),
+                        'b' => s.push('\u{8}'),
+                        'f' => s.push('\u{c}'),
+                        'v' => s.push('\u{b}'),
+                        '\n' => {
+                            s.push('\n');
+                            line += 1;
+                        }
                         // \ddd: a byte by its number.
                         '0'..='9' => {
                             let digits: String = chars[i..].iter().take(3).take_while(|c| c.is_ascii_digit()).collect();
                             s.extend(digits.parse::<u32>().ok().and_then(char::from_u32));
                             i += digits.len() - 1;
+                        }
+                        // \xXX: a byte by its two hex digits.
+                        'x' => {
+                            let hex: String = chars[i + 1..].iter().take(2).collect();
+                            match u32::from_str_radix(&hex, 16).ok().filter(|_| hex.len() == 2).and_then(char::from_u32)
+                            {
+                                Some(c) => {
+                                    s.push(c);
+                                    i += 2;
+                                }
+                                None => s.push('x'),
+                            }
+                        }
+                        // \u{XXX}: a character by its number.
+                        'u' if chars.get(i + 1) == Some(&'{') => {
+                            let end = chars[i + 2..].iter().position(|c| *c == '}');
+                            let found = end.and_then(|end| {
+                                let hex: String = chars[i + 2..i + 2 + end].iter().collect();
+                                u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32).map(|c| (c, end))
+                            });
+                            match found {
+                                Some((c, end)) => {
+                                    s.push(c);
+                                    i += 2 + end;
+                                }
+                                None => s.push('u'),
+                            }
+                        }
+                        // \z: the spaces and line breaks after it are left out.
+                        'z' => {
+                            while i + 1 < chars.len() && chars[i + 1].is_whitespace() {
+                                if chars[i + 1] == '\n' {
+                                    line += 1;
+                                }
+                                i += 1;
+                            }
                         }
                         other => s.push(other),
                     }
@@ -1502,6 +1548,15 @@ impl LiveBind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lua's escapes read as Lua reads them, so a changed bind is written back as it was (the
+    /// Fable review's C2-10).
+    #[test]
+    fn lua_escapes_read_as_lua_reads_them() {
+        let toks = tokens("\"a\\x41\\u{48}\\z\n   b\\65\\a\" 'x'");
+        assert_eq!(toks[0].0, Tok::Text("aAHbA\u{7}".into()));
+        assert_eq!(toks[1], (Tok::Text("x".into()), 2));
+    }
 
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("lituus-hypr-binds-{}-{name}", std::process::id()));

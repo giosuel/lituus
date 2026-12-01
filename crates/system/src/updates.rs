@@ -5,6 +5,7 @@
 //! System page's Update buttons run there.
 
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
@@ -357,7 +358,13 @@ fn reason(out: &Output) -> String {
         .unwrap_or_else(|| format!("It stopped with code {}", out.code))
 }
 
-/// Runs a program in the C locale, giving it two minutes.
+/// How long counting updates may take.
+const LIMIT: Duration = Duration::from_secs(120);
+
+/// Runs a program in the C locale, giving it two minutes, in a process group of its own: what it
+/// leaves running when it takes too long goes with it. Its output is what it wrote until it
+/// ended: something it started that keeps the pipes open (an AUR helper's `gpg-agent`) is waited
+/// for two seconds at most (the Fable review's C2-12).
 fn run(program: &str, args: &[&str]) -> Result<Output, String> {
     let mut child = Command::new(program)
         .args(args)
@@ -365,43 +372,71 @@ fn run(program: &str, args: &[&str]) -> Result<Output, String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .process_group(0)
         .spawn()
         .map_err(|e| format!("Couldn't start {program}: {e}"))?;
     // Read both pipes on threads, so a full one doesn't stop it.
-    let mut out = child.stdout.take().unwrap();
-    let mut err = child.stderr.take().unwrap();
-    let out = std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = out.read_to_string(&mut s);
-        s
-    });
-    let err = std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = err.read_to_string(&mut s);
-        s
-    });
+    let out = reader(child.stdout.take().expect("piped"));
+    let err = reader(child.stderr.take().expect("piped"));
     let start = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             break status;
         }
-        if start.elapsed() > Duration::from_secs(120) {
+        if start.elapsed() > LIMIT {
+            let _ = Command::new("kill").args(["-s", "KILL", "--", &format!("-{}", child.id())]).status();
             let _ = child.kill();
             let _ = child.wait();
             return Err(format!("{program} took longer than two minutes"));
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    Ok(Output {
-        code: status.code().unwrap_or(-1),
-        stdout: out.join().unwrap_or_default(),
-        stderr: err.join().unwrap_or_default(),
-    })
+    let until = Instant::now() + Duration::from_secs(2);
+    Ok(Output { code: status.code().unwrap_or(-1), stdout: out.until(until), stderr: err.until(until) })
+}
+
+/// A pipe read on a thread of its own, as it comes.
+struct Reader {
+    got: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    done: std::sync::mpsc::Receiver<()>,
+}
+
+fn reader(mut pipe: impl Read + Send + 'static) -> Reader {
+    let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (tx, done) = std::sync::mpsc::channel();
+    let g = got.clone();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        while let Ok(n @ 1..) = pipe.read(&mut buf) {
+            g.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend_from_slice(&buf[..n]);
+        }
+        let _ = tx.send(());
+    });
+    Reader { got, done }
+}
+
+impl Reader {
+    /// What was read when the pipe closed, or at `until`.
+    fn until(self, until: Instant) -> String {
+        let _ = self.done.recv_timeout(until.saturating_duration_since(Instant::now()));
+        let got = self.got.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        String::from_utf8_lossy(&got).into_owned()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A program that leaves something holding its output open is read up to its end, not
+    /// waited on for as long as that runs (the Fable review's C2-12).
+    #[test]
+    fn something_left_running_doesnt_hold_the_count() {
+        let start = Instant::now();
+        let out = run("sh", &["-c", "echo 3 updates; sleep 30 & exit 0"]).unwrap();
+        assert_eq!(out.stdout.trim(), "3 updates");
+        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+    }
 
     fn env(name: &str, programs: &[&str], files: &[(&str, &str)]) -> Env {
         use std::os::unix::fs::PermissionsExt;

@@ -197,26 +197,72 @@ fn is_appimage(path: &Path) -> bool {
         && start[8..] == *b"AI\x02"
 }
 
-/// An AppImage's own desktop file and icon, extracted into a folder: (name, comment, categories,
-/// icon file). The AppImage is made executable first (for its owner, as a download isn't).
-fn read_appimage(path: &Path, icons_dir: &Path) -> Option<(String, String, Vec<String>, Option<PathBuf>)> {
+/// What an AppImage says about itself: (name, comment, categories, icon file).
+type AppImageInfo = (String, String, Vec<String>, Option<PathBuf>);
+
+/// How reading an AppImage went.
+#[derive(Debug)]
+enum AppImageRead {
+    Read(AppImageInfo),
+    /// Not an AppImage Lituus can read (not type 2): left as it was, not made executable.
+    NotOne,
+    /// Made executable, but its desktop file couldn't be read.
+    Unread,
+}
+
+/// How long one `--appimage-extract` may take.
+const EXTRACT_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// An AppImage's own desktop file and icon, extracted into a folder. Only an AppImage is made
+/// executable (for its owner, as a download isn't): another file named .AppImage is left as it is
+/// (the Fable review's C1-4). Each extraction gets `EXTRACT_LIMIT`.
+fn read_appimage(path: &Path, icons_dir: &Path) -> AppImageRead {
     use std::os::unix::fs::PermissionsExt;
-    let mut perms = path.metadata().ok()?.permissions();
+    if !is_appimage(path) {
+        return AppImageRead::NotOne;
+    }
+    let Some(mut perms) = path.metadata().ok().map(|m| m.permissions()) else { return AppImageRead::NotOne };
     if perms.mode() & 0o100 == 0 {
         perms.set_mode(perms.mode() | 0o100);
-        std::fs::set_permissions(path, perms).ok()?;
+        if std::fs::set_permissions(path, perms).is_err() {
+            return AppImageRead::NotOne;
+        }
     }
-    if !is_appimage(path) {
-        return None;
+    match extract(path, icons_dir) {
+        Some(found) => AppImageRead::Read(found),
+        None => AppImageRead::Unread,
     }
+}
+
+/// Runs the AppImage's `--appimage-extract` for `pattern` in `dir`, for `EXTRACT_LIMIT` at most.
+fn extract_part(path: &Path, pattern: &str, dir: &Path) {
+    use std::os::unix::process::CommandExt;
+    let Ok(mut child) = std::process::Command::new(path)
+        .args(["--appimage-extract", pattern])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+    else {
+        return;
+    };
+    let start = std::time::Instant::now();
+    while matches!(child.try_wait(), Ok(None)) {
+        if start.elapsed() > EXTRACT_LIMIT {
+            let _ = child.kill();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = child.wait();
+}
+
+fn extract(path: &Path, icons_dir: &Path) -> Option<AppImageInfo> {
     let tmp = private_dir("appimage")?;
     for pattern in ["*.desktop", ".DirIcon"] {
-        let _ = std::process::Command::new(path)
-            .args(["--appimage-extract", pattern])
-            .current_dir(&tmp)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
+        extract_part(path, pattern, &tmp);
     }
     let root = tmp.join("squashfs-root");
     let desktop = std::fs::read_dir(&root)
@@ -699,14 +745,17 @@ fn add_or_icon(weak: &slint::Weak<MainWindow>, state: &mut State, verb: &str, ar
                 f.program_note = "Reading the AppImage…".into();
                 let icons_dir = state.data.as_ref().map(|d| d.dirs.data_home.join("icons")).unwrap_or_default();
                 let weak = weak.clone();
+                let typed = f.program.clone();
                 std::thread::spawn(move || {
                     let found = read_appimage(&path, &icons_dir);
                     let w = weak.clone();
                     let _ = weak.upgrade_in_event_loop(move |_| {
                         update(&w, move |app| {
-                            let Some(f) = &mut app.apps.add else { return };
+                            // Only into the form it was read for: not one with another program
+                            // by now, or a new one (the Fable review's C1-4).
+                            let Some(f) = app.apps.add.as_mut().filter(|f| f.program == typed) else { return };
                             match found {
-                                Some((name, comment, cats, icon)) => {
+                                AppImageRead::Read((name, comment, cats, icon)) => {
                                     f.name = name;
                                     f.comment = comment;
                                     if let Some(i) = ADD_CATEGORIES.iter().position(|(k, _)| cats.iter().any(|c| c == k)) {
@@ -717,7 +766,8 @@ fn add_or_icon(weak: &slint::Weak<MainWindow>, state: &mut State, verb: &str, ar
                                     }
                                     f.program_note = "Lituus made it executable; name, description and icon are from its own desktop file.".into();
                                 }
-                                None => f.program_note = "Lituus made it executable, but couldn't read its desktop file.".into(),
+                                AppImageRead::Unread => f.program_note = "Lituus made it executable, but couldn't read its desktop file.".into(),
+                                AppImageRead::NotOne => f.program_note = "It isn't an AppImage Lituus can read: the name, description and icon are yours to fill in.".into(),
                             }
                         })
                     });
@@ -2276,9 +2326,9 @@ mod tests {
         write(&root, "x.AppImage", &format!("#!/bin/sh\ntouch '{}'\n", ran.display()));
         let program = root.join("x.AppImage");
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(read_appimage(&program, &root.join("icons")).is_none());
-        // Executable for its owner, not readable by others; and not started.
-        assert_eq!(program.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(matches!(read_appimage(&program, &root.join("icons")), AppImageRead::NotOne));
+        // Not started, and not made executable either (the Fable review's C1-4).
+        assert_eq!(program.metadata().unwrap().permissions().mode() & 0o777, 0o600);
         assert!(!ran.exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
