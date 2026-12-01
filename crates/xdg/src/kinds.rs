@@ -1,6 +1,7 @@
 //! The kinds of things the Default apps page sets an app for: a web browser, images, … Each is a
-//! group of file types (and link schemes); choosing its app sets them all. The terminal is a
-//! kind without types: xdg-terminal-exec's list says it.
+//! group of file types (and link schemes); choosing its app sets the ones that app opens, and the
+//! others keep theirs (D-76). The terminal is a kind without types: xdg-terminal-exec's list says
+//! it.
 
 use std::collections::HashMap;
 
@@ -199,7 +200,7 @@ pub fn kind_of(mime: &str) -> Option<&'static Kind> {
 pub struct KindState {
     /// Its types this computer knows (shared-mime-info has them, or an app opens them).
     pub types: Vec<String>,
-    /// The app most of them open in.
+    /// The app its first type opens in (else the one most of them open in).
     pub app: Option<String>,
     /// How many of them an app opens.
     pub opened: usize,
@@ -224,7 +225,10 @@ pub fn state(kind: &Kind, files: &[ListFile], apps: &[App], db: &MimeDb) -> Kind
         .map(|t| (*t).to_owned())
         .collect();
     let resolved: Vec<mimeapps::Resolved> = types.iter().map(|t| mimeapps::resolve(files, apps, t)).collect();
-    // The most common app; on a tie, the first type's.
+    // The first type's app: an app is offered for the kind when it opens that one, and the app
+    // chosen for the kind sets only the types it opens (D-76), so it's the one shown even when
+    // most of the others open elsewhere. When no app opens the first type, the most common app;
+    // on a tie, the first type's.
     let mut counts: HashMap<&str, usize> = HashMap::new();
     for r in &resolved {
         if let Some(a) = &r.app {
@@ -232,8 +236,9 @@ pub fn state(kind: &Kind, files: &[ListFile], apps: &[App], db: &MimeDb) -> Kind
         }
     }
     let best = counts.values().copied().max().unwrap_or(0);
-    let app =
-        resolved.iter().filter_map(|r| r.app.as_deref()).find(|a| counts.get(a) == Some(&best)).map(str::to_owned);
+    let app = resolved.first().and_then(|r| r.app.clone()).or_else(|| {
+        resolved.iter().filter_map(|r| r.app.as_deref()).find(|a| counts.get(a) == Some(&best)).map(str::to_owned)
+    });
     let others = types
         .iter()
         .zip(&resolved)
@@ -245,6 +250,15 @@ pub fn state(kind: &Kind, files: &[ListFile], apps: &[App], db: &MimeDb) -> Kind
     let from = of_app.first().and_then(|r| r.from).filter(|f| of_app.iter().all(|r| r.from == Some(*f)));
     let set_somewhere = resolved.iter().any(|r| r.from.is_some());
     KindState { types, app, opened, others, from, set_somewhere }
+}
+
+/// Of a kind's `types`, those choosing `app` sets: the ones it opens, as its desktop file or an
+/// added association says (D-76). All of them when it says it opens none: an app chosen from
+/// every app, which the picker warns may not open them well.
+pub fn types_for(types: &[String], files: &[ListFile], apps: &[App], app: &str) -> Vec<String> {
+    let opens: Vec<String> =
+        types.iter().filter(|t| mimeapps::candidates(files, apps, t).iter().any(|a| a == app)).cloned().collect();
+    if opens.is_empty() { types.to_vec() } else { opens }
 }
 
 /// The apps to offer for a kind: those that open its first type (or any of them), the kind's
@@ -297,5 +311,41 @@ mod tests {
         assert_eq!(s.from, Some(0));
         assert_eq!(offered(images, &apps), ["imv.desktop", "firefox.desktop"]);
         assert_eq!(kind_of("image/gif").map(|k| k.key), Some("images"));
+    }
+
+    #[test]
+    fn choosing_sets_only_the_types_the_app_opens() {
+        let types: Vec<String> = ["image/png", "image/jpeg", "image/gif", "image/svg+xml"].map(String::from).to_vec();
+        let files = vec![ListFile {
+            own: true,
+            exists: true,
+            added: vec![("image/gif".into(), vec!["imv.desktop".into()])],
+            ..Default::default()
+        }];
+        let apps = vec![app("imv.desktop", &["image/png", "image/jpeg"]), app("mpv.desktop", &["video/mp4"])];
+        // Its desktop file and an added association; not SVG.
+        assert_eq!(types_for(&types, &files, &apps, "imv.desktop"), ["image/png", "image/jpeg", "image/gif"]);
+        // One that says it opens none of them, chosen from every app: all of them.
+        assert_eq!(types_for(&types, &files, &apps, "mpv.desktop"), types);
+    }
+
+    #[test]
+    fn the_kinds_app_is_its_first_types() {
+        let files = vec![ListFile {
+            own: true,
+            exists: true,
+            defaults: vec![
+                ("image/png".into(), vec!["imv.desktop".into()]),
+                ("image/gif".into(), vec!["firefox.desktop".into()]),
+                ("image/webp".into(), vec!["firefox.desktop".into()]),
+            ],
+            ..Default::default()
+        }];
+        let apps =
+            vec![app("imv.desktop", &["image/png"]), app("firefox.desktop", &["image/gif", "image/webp", "text/html"])];
+        let s = state(kind("images").unwrap(), &files, &apps, &MimeDb::default());
+        // imv was chosen for Images: it opens PNG only, and Firefox has two others.
+        assert_eq!(s.app.as_deref(), Some("imv.desktop"));
+        assert_eq!(s.others.len(), 2);
     }
 }

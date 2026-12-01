@@ -1,6 +1,7 @@
 //! Desktop › Default apps (D-37, D-39): which app opens links, each kind of file and a terminal.
 //! Lituus reads every mimeapps.list the XDG spec names, in its order (lituus-xdg), so each row
-//! shows what really opens; a choice is saved to the user's first own file. The terminal is
+//! shows what really opens; a choice is saved to the user's first own file. An app chosen for a
+//! kind is set for the kind's file types it opens, and the picker says which (D-76). The terminal is
 //! xdg-terminal-exec's (xdg-terminals.list), and choosing it doesn't change Super+Enter (D-40).
 //! The apps and files are read on a thread when the page opens; icons are loaded here.
 
@@ -165,7 +166,7 @@ fn choose(_weak: &slint::Weak<MainWindow>, state: &mut State, target: &Target, a
         Target::Kind("terminal") => lituus_system::terminal::set_terminal(&d.terminal_list, app),
         Target::Kind(key) => {
             let kind = kinds::kind(key).expect("a kind");
-            let types = kind_types(d, kind);
+            let types = kinds::types_for(&kind_types(d, kind), &d.files, &d.apps, app);
             mimeapps::set_defaults(&mimeapps::save_target(&d.files, &d.dirs), &types, app)
         }
         Target::Type(mime) => {
@@ -220,7 +221,7 @@ fn choice(state: &mut State, id: Option<&str>, selected: bool) -> AppChoice {
 
 /// "MP4, MKV, WebM and 14 more".
 fn extensions_text(d: &Data, types: &[String]) -> String {
-    let exts: Vec<String> = types.iter().filter_map(|t| d.db.extensions(t).first()).map(|e| e.to_uppercase()).collect();
+    let exts: Vec<String> = types.iter().filter_map(|t| extension(d, t)).map(|e| e.to_uppercase()).collect();
     match exts.len() {
         0 => String::new(),
         1..=3 => exts.join(", "),
@@ -228,9 +229,43 @@ fn extensions_text(d: &Data, types: &[String]) -> String {
     }
 }
 
-/// "GIF" for image/gif: its first extension, else its name.
+/// "PNG, JPEG and GIF"; "PNG, JPEG, GIF and 4 more".
+fn names_text(d: &Data, types: &[String]) -> String {
+    let names: Vec<String> = types.iter().map(|t| short_name(d, t)).collect();
+    match names.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] if names.len() <= 3 => format!("{} and {last}", first.join(", ")),
+        _ => format!("{} and {} more", names[..3].join(", "), names.len() - 3),
+    }
+}
+
+/// Under an app in a kind's picker: the file types choosing it sets (D-76), "PNG and JPEG (2 of
+/// 12 file types)" or "All 12 file types"; nothing for a kind of one type.
+fn sets_text(d: &Data, kind: &Kind, app: &str) -> String {
+    let types = kind_types(d, kind);
+    if types.len() < 2 {
+        return String::new();
+    }
+    let set = kinds::types_for(&types, &d.files, &d.apps, app);
+    if set.len() == types.len() {
+        format!("All {} file types", types.len())
+    } else {
+        format!("{} ({} of {} file types)", names_text(d, &set), set.len(), types.len())
+    }
+}
+
+/// The extension that stands for a type: the one named like it ("jpeg" for image/jpeg, not
+/// "jfif"), else its first. globs2 lists them in no useful order.
+fn extension<'a>(d: &'a Data, mime: &str) -> Option<&'a String> {
+    let exts = d.db.extensions(mime);
+    let sub = mime.rsplit('/').next().unwrap_or_default();
+    exts.iter().find(|e| *e == sub).or(exts.first())
+}
+
+/// "GIF" for image/gif: its extension, else its name.
 fn short_name(d: &Data, mime: &str) -> String {
-    d.db.extensions(mime).first().map(|e| e.to_uppercase()).unwrap_or_else(|| type_name(d, mime))
+    extension(d, mime).map(|e| e.to_uppercase()).unwrap_or_else(|| type_name(d, mime))
 }
 
 fn type_name(d: &Data, mime: &str) -> String {
@@ -279,27 +314,37 @@ fn kind_row(state: &mut State, kind: &Kind) -> KindRow {
     let st = kinds::state(kind, &d.files, &d.apps, &d.db);
     let hint = if kind.hint.is_empty() { extensions_text(d, &st.types) } else { kind.hint.to_owned() };
     let app_name_ = st.app.as_deref().map(|a| app_name(d, a)).unwrap_or_default();
-    let (mixed, fix) = match (&st.app, st.others.as_slice()) {
-        (Some(_), [(mime, Some(other))]) => (
-            format!(
-                "{} of {} file types · {} opens in {}",
-                st.opened - 1,
-                st.opened,
-                short_name(d, mime),
-                app_name(d, other)
-            ),
-            format!("Use {app_name_} for all"),
+    // The fix sets the kind's app for the others it opens; none when it opens none of them.
+    let fixable: Vec<String> = match &st.app {
+        Some(app) => st
+            .others
+            .iter()
+            .map(|(m, _)| m.clone())
+            .filter(|m| mimeapps::candidates(&d.files, &d.apps, m).contains(app))
+            .collect(),
+        None => Vec::new(),
+    };
+    let fix = match fixable.len() {
+        0 => String::new(),
+        n if n == st.others.len() => format!("Use {app_name_} for all"),
+        1 | 2 => format!("Use {app_name_} for {}", names_text(d, &fixable)),
+        n => format!("Use {app_name_} for the {n} it opens"),
+    };
+    let mixed = match (&st.app, st.others.as_slice()) {
+        (Some(_), [(mime, Some(other))]) => format!(
+            "{} of {} file types · {} opens in {}",
+            st.opened - 1,
+            st.opened,
+            short_name(d, mime),
+            app_name(d, other)
         ),
-        (Some(_), [_, ..]) => (
-            format!(
-                "{} of {} file types · {} open in other apps",
-                st.opened - st.others.len(),
-                st.opened,
-                st.others.len()
-            ),
-            format!("Use {app_name_} for all"),
+        (Some(_), [_, ..]) => format!(
+            "{} of {} file types · {} open in other apps",
+            st.opened - st.others.len(),
+            st.opened,
+            st.others.len()
         ),
-        _ => (String::new(), String::new()),
+        _ => String::new(),
     };
     let note = match st.from {
         _ if st.app.is_none() => "No app opens them".to_owned(),
@@ -323,7 +368,7 @@ fn kind_row(state: &mut State, kind: &Kind) -> KindRow {
 fn type_row(state: &mut State, mime: &str) -> TypeRow {
     let Some(d) = &state.data else { return TypeRow::default() };
     let name = type_name(d, mime);
-    let line = match d.db.extensions(mime).first() {
+    let line = match extension(d, mime) {
         Some(e) => format!("{mime} · .{e}"),
         None => mime.to_owned(),
     };
@@ -492,12 +537,15 @@ pub fn view(state: &mut State) -> DefaultAppsView {
             ),
             Target::Kind(key) => {
                 let k = kinds::kind(key).expect("a kind");
-                (
-                    k.label.into(),
-                    picker_hint(k),
-                    kinds::state(k, &d.files, &d.apps, &d.db).app,
-                    kinds::offered(k, &d.apps),
-                )
+                let hint = if kind_types(d, k).len() > 1 {
+                    format!(
+                        "{} Each is set for the file types it opens, as listed under it; the others keep their app.",
+                        picker_hint(k)
+                    )
+                } else {
+                    picker_hint(k)
+                };
+                (k.label.into(), hint, kinds::state(k, &d.files, &d.apps, &d.db).app, kinds::offered(k, &d.apps))
             }
             Target::Type(mime) => (
                 type_name(d, mime),
@@ -521,8 +569,21 @@ pub fn view(state: &mut State) -> DefaultAppsView {
             hint
         });
         v.picker_all = all;
-        v.picker_apps =
-            model(ids.iter().map(|id| choice(state, Some(id), current.as_deref() == Some(id.as_str()))).collect());
+        let mut rows: Vec<AppChoice> =
+            ids.iter().map(|id| choice(state, Some(id), current.as_deref() == Some(id.as_str()))).collect();
+        // A kind's: what choosing each one sets, before its id.
+        if let Target::Kind(key) = &target
+            && let Some(k) = kinds::kind(key).filter(|k| !k.types.is_empty())
+        {
+            let d = state.data.as_ref().expect("loaded");
+            for row in &mut rows {
+                let sets = sets_text(d, k, &row.id);
+                if !sets.is_empty() {
+                    row.detail = s(format!("{sets} · {}", row.detail));
+                }
+            }
+        }
+        v.picker_apps = model(rows);
     }
     v
 }
@@ -621,6 +682,73 @@ mod tests {
         let v = view(&mut state);
         assert_eq!(v.media.row_data(0).unwrap().mixed, "");
         assert_eq!(v.types_title, "EXCEPTIONS · 0");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// D-76: a kind's app is set for the types it opens, the picker says which, and the user's
+    /// own choice for a type the app doesn't open stays.
+    #[test]
+    fn a_kinds_app_is_set_for_the_types_it_opens() {
+        use slint::Model;
+        let root = std::env::temp_dir().join(format!("lituus-defaultapps-types-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = |id: &str, name: &str, mimes: &str| {
+            write(
+                &root,
+                &format!("usr/share/applications/{id}"),
+                &format!("[Desktop Entry]\nType=Application\nName={name}\nMimeType={mimes}\n"),
+            )
+        };
+        app("imv.desktop", "imv", "image/png;image/jpeg;image/gif;");
+        app("loupe.desktop", "Loupe", "image/png;image/jpeg;image/gif;image/svg+xml;");
+        app("inkscape.desktop", "Inkscape", "image/svg+xml;");
+        app("firefox.desktop", "Firefox", "image/gif;");
+        write(
+            &root,
+            "usr/share/mime/globs2",
+            "50:image/png:*.png\n50:image/jpeg:*.jfif\n50:image/jpeg:*.jpeg\n50:image/gif:*.gif\n50:image/svg+xml:*.svg\n",
+        );
+        write(&root, "home/.config/mimeapps.list", "[Default Applications]\nimage/svg+xml=inkscape.desktop;\n");
+        let mut state = State { data: Some(data(&root)), ..Default::default() };
+        let weak = slint::Weak::default();
+
+        // The picker says that choosing sets several types, and which.
+        act(&weak, &mut state, "choose-kind", "images");
+        let v = view(&mut state);
+        assert!(
+            v.picker_hint
+                .ends_with("Each is set for the file types it opens, as listed under it; the others keep their app."),
+            "{}",
+            v.picker_hint
+        );
+        let detail =
+            |id: &str| v.picker_apps.iter().find(|a| a.id == id).map(|a| a.detail.to_string()).unwrap_or_default();
+        // JPEG by the extension named like it, not the first one globs2 lists.
+        assert_eq!(detail("imv.desktop"), "PNG, JPEG and GIF (3 of 4 file types) · imv.desktop");
+        assert_eq!(detail("loupe.desktop"), "All 4 file types · loupe.desktop");
+
+        // imv: PNG, JPEG and GIF; the SVG the user gave Inkscape stays Inkscape's.
+        act(&weak, &mut state, "pick", "imv.desktop");
+        let text = std::fs::read_to_string(root.join("home/.config/mimeapps.list")).unwrap();
+        assert!(text.contains("image/png=imv.desktop;") && text.contains("image/gif=imv.desktop;"), "{text}");
+        assert!(text.contains("image/svg+xml=inkscape.desktop;") && !text.contains("image/svg+xml=imv"), "{text}");
+        let v = view(&mut state);
+        let images = v.media.row_data(0).unwrap();
+        assert_eq!(images.app.name, "imv");
+        assert_eq!(images.mixed, "3 of 4 file types · SVG opens in Inkscape");
+        // imv doesn't open SVG: nothing to fix.
+        assert_eq!(images.fix, "");
+        assert_eq!(v.types_title, "EXCEPTIONS · 1");
+
+        // GIF to Firefox by hand: imv opens it, so the fix offers it back, and only it.
+        state.picker = Some((Target::Type("image/gif".into()), false));
+        act(&weak, &mut state, "pick", "firefox.desktop");
+        let images = view(&mut state).media.row_data(0).unwrap();
+        assert_eq!(images.mixed, "2 of 4 file types · 2 open in other apps");
+        assert_eq!(images.fix, "Use imv for GIF");
+        act(&weak, &mut state, "fix", "images");
+        let text = std::fs::read_to_string(root.join("home/.config/mimeapps.list")).unwrap();
+        assert!(text.contains("image/gif=imv.desktop;") && text.contains("image/svg+xml=inkscape.desktop;"), "{text}");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
