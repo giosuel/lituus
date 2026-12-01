@@ -51,7 +51,6 @@ The bar at the bottom of the window shows the keys that work on the page you're 
 | <kbd>↑</kbd> <kbd>↓</kbd> | Select a row |
 | <kbd>Enter</kbd> | Connect to the selected network |
 | <kbd>E</kbd> | Edit the selected connection |
-| <kbd>S</kbd> | Look for Bluetooth devices |
 | <kbd>F2</kbd> | Rename the computer (System) |
 | <kbd>Esc</kbd> | Clear the search, close a dialog, leave the editor |
 
