@@ -247,6 +247,7 @@ impl Value {
     fn hyprlang(&self) -> String {
         match self {
             Self::Bool(b) => b.to_string(),
+            Self::Text(t) => crate::rules::hyprlang_text(t),
             other => other.text(),
         }
     }
@@ -370,7 +371,7 @@ impl InputSettings {
             }
             out += "    }\n}\n";
             for d in &self.devices {
-                out += &format!("\ndevice {{\n    name = {}\n", d.name);
+                out += &format!("\ndevice {{\n    name = {}\n", crate::rules::hyprlang_text(&d.name));
                 for (k, v) in device_fields(&d.settings) {
                     out += &format!("    {} = {}\n", hyprlang_name(k), v.hyprlang());
                 }
@@ -414,11 +415,9 @@ impl InputSettings {
         let mut out: Vec<(String, String)> = input.iter().map(|(k, v)| (format!("input:{k}"), v.hyprlang())).collect();
         out.extend(touchpad.iter().map(|(k, v)| (format!("input:touchpad:{}", hyprlang_name(k)), v.hyprlang())));
         for d in &self.devices {
-            out.extend(
-                device_fields(&d.settings)
-                    .iter()
-                    .map(|(k, v)| (format!("device[{}]:{}", d.name, hyprlang_name(k)), v.hyprlang())),
-            );
+            out.extend(device_fields(&d.settings).iter().map(|(k, v)| {
+                (format!("device[{}]:{}", crate::rules::hyprlang_text(&d.name), hyprlang_name(k)), v.hyprlang())
+            }));
         }
         out
     }

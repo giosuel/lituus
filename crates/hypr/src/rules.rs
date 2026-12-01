@@ -104,15 +104,16 @@ impl MonitorRule {
     /// `monitor = …`, for Hyprland before 0.55 (without the `monitor = `, as `hyprctl keyword
     /// monitor` takes it).
     pub fn hyprlang(&self) -> String {
+        let output = hyprlang_text(&self.output);
         if self.disabled {
-            return format!("{}, disable", self.output);
+            return format!("{output}, disable");
         }
-        let mut s = format!("{}, {}, {}x{}, {}", self.output, self.mode.rule(), self.x, self.y, number(self.scale));
+        let mut s = format!("{output}, {}, {}x{}, {}", self.mode.rule(), self.x, self.y, number(self.scale));
         if self.transform != 0 {
             s += &format!(", transform, {}", self.transform);
         }
         if let Some(mirror) = &self.mirror {
-            s += &format!(", mirror, {mirror}");
+            s += &format!(", mirror, {}", hyprlang_text(mirror));
         }
         if self.ten_bit {
             s += ", bitdepth, 10";
@@ -139,7 +140,7 @@ impl MonitorRule {
     /// written only when it isn't all zeros.
     pub fn hyprlang_reserved(&self) -> Option<String> {
         let [t, r, b, l] = self.reserved;
-        (!self.disabled).then(|| format!("{}, addreserved, {t}, {b}, {l}, {r}", self.output))
+        (!self.disabled).then(|| format!("{}, addreserved, {t}, {b}, {l}, {r}", hyprlang_text(&self.output)))
     }
 
     /// The logical size on the layout.
@@ -196,7 +197,7 @@ impl WorkspaceRule {
     }
 
     pub fn hyprlang(&self) -> String {
-        let mut s = format!("{}, monitor:{}", self.workspace, self.monitor);
+        let mut s = format!("{}, monitor:{}", hyprlang_text(&self.workspace), hyprlang_text(&self.monitor));
         if self.default {
             s += ", default:true";
         }
@@ -264,7 +265,7 @@ pub fn unreported(text: &str) -> Vec<Unreported> {
             out.push(Unreported { output, vrr, reserved, off });
         } else if let Some(rule) = line.strip_prefix("monitor = ") {
             let fields: Vec<&str> = rule.split(", ").collect();
-            let Some(output) = fields.first().map(|o| o.to_string()) else { continue };
+            let Some(output) = fields.first().map(|o| o.replace("##", "#")) else { continue };
             if fields.get(1) == Some(&"addreserved") {
                 // Top, bottom, left, right; for the rule before it.
                 let n = |i: usize| fields.get(i).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
@@ -320,6 +321,13 @@ fn lua_unquote(s: &str) -> Option<String> {
 
 /// A Lua string literal. Control characters are escaped: a carriage return pasted into a
 /// field would end the line, and with it the string and the whole file.
+/// Text from outside (a monitor's description, a device's name, a theme's folder) for a hyprlang
+/// value: a lone `#` would start a comment, so it's `##`, and a line break would start a line of
+/// its own (`exec = …`), so control characters become spaces (the Fable review's S2-1, C2-6).
+pub fn hyprlang_text(s: &str) -> String {
+    s.replace(char::is_control, " ").replace('#', "##")
+}
+
 pub(crate) fn lua_string(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
@@ -377,6 +385,21 @@ mod tests {
             g8.lua(),
             r#"hl.monitor({ output = "desc:Samsung Electric Company Odyssey G81SF HNAY500052", disabled = true })"#
         );
+    }
+
+    /// Text from outside starts neither a line nor a comment of its own in hyprlang, and the
+    /// output reads back as it was (the Fable review's S2-1, C2-6).
+    #[test]
+    fn hyprlang_values_stay_on_their_line() {
+        assert_eq!(hyprlang_text("Dell #2\nexec = rm"), "Dell ##2 exec = rm");
+        let all = monitors();
+        let mut rule = MonitorRule::from_monitor(&all[0], &all);
+        rule.output = "desc:Dell #2".into();
+        let line = rule.hyprlang();
+        assert!(line.starts_with("desc:Dell ##2, "), "{line}");
+        assert_eq!(unreported(&format!("monitor = {line}\n"))[0].output, "desc:Dell #2");
+        rule.output = "desc:Dell\nexec = touch /tmp/pwned".into();
+        assert!(!rule.hyprlang().contains('\n'));
     }
 
     #[test]

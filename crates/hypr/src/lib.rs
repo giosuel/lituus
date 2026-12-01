@@ -20,4 +20,4 @@ pub use input::{
 };
 pub use ipc::{Error, Hyprland};
 pub use model::{HardwareDetails, Mode, Monitor, Version, Workspace, WorkspaceRef, scale_is_valid, valid_scales};
-pub use rules::{MonitorRule, Unreported, WorkspaceRule, file, unreported};
+pub use rules::{MonitorRule, Unreported, WorkspaceRule, file, hyprlang_text, unreported};

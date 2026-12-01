@@ -43,6 +43,19 @@ pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     write(path, contents.as_ref(), None)
 }
 
+/// A name for a copy of `path` kept before it's written over, that no file (or link) has yet:
+/// `<name>.bak`, else `<name>.bak.1`, `.bak.2`, …: an earlier copy is never written over.
+pub fn backup_name(path: &Path) -> PathBuf {
+    (0u32..)
+        .map(|n| {
+            let mut name = path.file_name().unwrap_or_default().to_os_string();
+            name.push(if n == 0 { ".bak".to_owned() } else { format!(".bak.{n}") });
+            path.with_file_name(name)
+        })
+        .find(|p| p.symlink_metadata().is_err())
+        .expect("a free name")
+}
+
 /// `write_atomic` for a file only the user may read (private keys, certificates): mode 0600,
 /// whatever the file had before. Its folder is made too, only the user's (0700), if it isn't there.
 pub fn write_private(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
@@ -272,6 +285,17 @@ mod tests {
         }
         assert!(std::fs::read_to_string(&path).unwrap().ends_with(" 49\n"));
         assert_eq!(others(&d, &["lituus.lua"]), Vec::<String>::new());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_backup_name_is_one_no_file_has() {
+        let d = dir("backup");
+        let conf = d.join("hypridle.conf");
+        assert_eq!(backup_name(&conf), d.join("hypridle.conf.bak"));
+        std::fs::write(d.join("hypridle.conf.bak"), "").unwrap();
+        std::os::unix::fs::symlink(d.join("nowhere"), d.join("hypridle.conf.bak.1")).unwrap();
+        assert_eq!(backup_name(&conf), d.join("hypridle.conf.bak.2"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

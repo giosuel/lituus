@@ -254,11 +254,7 @@ pub fn idle_needs_takeover() -> Option<bool> {
 /// Where the user's hypridle.conf is kept when Lituus takes it over: hypridle.conf.bak, or .bak.1
 /// and on when that's taken (as Set up… does with Hyprland's config).
 pub fn idle_backup() -> PathBuf {
-    let path = idle_path();
-    (0u32..)
-        .map(|n| path.with_extension(if n == 0 { "conf.bak".to_owned() } else { format!("conf.bak.{n}") }))
-        .find(|p| !p.exists())
-        .expect("a free name")
+    lituus_fs::backup_name(&idle_path())
 }
 
 /// Takes over the user's hypridle.conf (Set up…): kept as `idle_backup`, then written as
@@ -291,7 +287,9 @@ fn write_idle(state: &mut State, idle: Idle) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    match std::fs::write(&path, &text) {
+    // Whole or not at all: a half-written file would start hypridle with no listeners, and the
+    // screen would no longer lock when idle (the Fable review's S2-5).
+    match lituus_fs::write_atomic(&path, &text) {
         Ok(()) => {
             state.idle = hypridle::parse(&text);
             state.idle_file = true;

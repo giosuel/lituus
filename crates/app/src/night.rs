@@ -268,10 +268,17 @@ fn apply(weak: &slint::Weak<MainWindow>, state: &mut State, preview: bool) {
         return;
     }
     let path = path();
-    if let Ok(old) = std::fs::read_to_string(&path)
-        && old.lines().next() != Some(HEADER)
+    // Someone else's file (any bytes, not only UTF-8 text) is kept under a name no file has, and
+    // when it can't be kept nothing is written (the Fable review's S2-5).
+    if let Ok(old) = std::fs::read(&path)
+        && old.split(|&b| b == b'\n').next().map(|l| l.strip_suffix(b"\r").unwrap_or(l)) != Some(HEADER.as_bytes())
     {
-        let _ = std::fs::copy(&path, path.with_extension("conf.bak"));
+        let backup = lituus_fs::backup_name(&path);
+        if let Err(e) = std::fs::copy(&path, &backup) {
+            let name = backup.file_name().unwrap_or_default().display().to_string();
+            state.error = Some(format!("Couldn't keep your hyprsunset.conf as {name}: {e}"));
+            return;
+        }
     }
     let _ = std::fs::create_dir_all(lituus_hypr::config_dir());
     let text = conf(state);

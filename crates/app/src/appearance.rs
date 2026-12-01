@@ -164,6 +164,11 @@ fn ini_get(text: &str, key: &str) -> Option<String> {
     None
 }
 
+/// A value on one line: a control character (a line break among them) becomes a space.
+fn one_line(value: &str) -> String {
+    value.replace(char::is_control, " ")
+}
+
 /// `text` (a settings.ini) with these keys set under [Settings], everything else kept.
 fn ini_set(text: &str, values: &[(&str, String)]) -> String {
     let mut out: Vec<String> = Vec::new();
@@ -173,7 +178,7 @@ fn ini_set(text: &str, values: &[(&str, String)]) -> String {
     let flush = |out: &mut Vec<String>, done: &mut Vec<bool>| {
         for (i, (k, v)) in values.iter().enumerate() {
             if !done[i] {
-                out.push(format!("{k}={v}"));
+                out.push(format!("{k}={}", one_line(v)));
                 done[i] = true;
             }
         }
@@ -193,7 +198,7 @@ fn ini_set(text: &str, values: &[(&str, String)]) -> String {
             && let Some((k, _)) = t.split_once('=')
             && let Some(i) = values.iter().position(|(key, _)| *key == k.trim())
         {
-            out.push(format!("{}={}", values[i].0, values[i].1));
+            out.push(format!("{}={}", values[i].0, one_line(&values[i].1)));
             done[i] = true;
             continue;
         }
@@ -221,7 +226,9 @@ pub fn read_installed(dirs: &Dirs, home: &Path) -> Installed {
             .flatten()
             .filter(|e| keep(&e.path()))
             .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| n != "default" && n != "hicolor")
+            // A folder name with a line break would end up in settings.ini, index.theme and
+            // lituus.conf as a line of its own (`exec = …`; the Fable review's S2-1).
+            .filter(|n| n != "default" && n != "hicolor" && !n.contains(char::is_control))
             .collect();
         out.sort_by_key(|n| n.to_lowercase());
         out.dedup();
@@ -335,7 +342,9 @@ fn apply(look: &Look, gsettings: bool, cursor: bool) -> Result<(), String> {
     ];
     for version in ["gtk-3.0", "gtk-4.0"] {
         let path = home().join(".config").join(version).join("settings.ini");
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        // A file that's there but can't be read (or isn't UTF-8) is left as it is, not written over
+        // as if it were empty (the Fable review's S2-6).
+        let text = lituus_fs::read_or_empty(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
         // GTK 4 reads only some of them; the theme it takes from the style.
         let keep: Vec<(&str, String)> =
             values.iter().filter(|(k, _)| version == "gtk-3.0" || *k != "gtk-theme-name").cloned().collect();
@@ -346,15 +355,16 @@ fn apply(look: &Look, gsettings: bool, cursor: bool) -> Result<(), String> {
     if cursor {
         // X apps (XWayland) take the default cursor theme's Inherits.
         let path = home().join(".icons/default/index.theme");
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
-        let _ = lituus_fs::write_atomic(&path, inherits(&text, &look.cursor));
+        if let Ok(text) = lituus_fs::read_or_empty(&path) {
+            let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
+            let _ = lituus_fs::write_atomic(&path, inherits(&text, &look.cursor));
+        }
         let file = crate::setup::file();
         if let Err(e) = file.write_section(SECTION, &cursor_part(look, file.lua)) {
             return Err(format!("Couldn't save the cursor for Hyprland: {e}."));
         }
         if let Ok(hypr) = lituus_hypr::Hyprland::from_env() {
-            let _ = hypr.request(&format!("setcursor {} {}", look.cursor, look.cursor_size));
+            let _ = hypr.request(&format!("setcursor {} {}", one_line(&look.cursor), look.cursor_size));
         }
     }
     Ok(())
@@ -362,6 +372,7 @@ fn apply(look: &Look, gsettings: bool, cursor: bool) -> Result<(), String> {
 
 /// The default cursor theme's index.theme, inheriting `theme`.
 fn inherits(text: &str, theme: &str) -> String {
+    let theme = one_line(theme);
     if text.trim().is_empty() {
         return format!("[Icon Theme]\nInherits={theme}\n");
     }
@@ -397,7 +408,7 @@ pub fn cursor_part(look: &Look, lua: bool) -> String {
         lines.push(if lua {
             format!("hl.env({}, {})", lituus_hypr::lua_string(k), lituus_hypr::lua_string(&v))
         } else {
-            format!("env = {k},{v}")
+            format!("env = {k},{}", lituus_hypr::hyprlang_text(&v))
         });
     }
     lines.join("\n") + "\n"
@@ -544,6 +555,26 @@ mod tests {
             conf.contains("env = XCURSOR_THEME,Bibata-Modern-Ice") && conf.contains("env = HYPRCURSOR_SIZE,32"),
             "{conf}"
         );
+    }
+
+    /// A theme's name from outside stays on its line in every file it goes to (the Fable
+    /// review's S2-1).
+    #[test]
+    fn a_theme_name_stays_on_its_line() {
+        let look = Look { cursor: "Evil #1\nexec = touch /tmp/pwned".into(), cursor_size: 24, ..Look::default() };
+        let conf = cursor_part(&look, false);
+        assert!(!conf.lines().any(|l| l.starts_with("exec")), "{conf}");
+        assert!(conf.contains("env = XCURSOR_THEME,Evil ##1 exec = touch /tmp/pwned"), "{conf}");
+        assert_eq!(inherits("", &look.cursor).lines().count(), 2);
+        let ini = ini_set("[Settings]\n", &[("gtk-cursor-theme-name", look.cursor.clone())]);
+        assert_eq!(ini.lines().count(), 2, "{ini}");
+        let home = std::env::temp_dir().join(format!("lituus-themes-{}", std::process::id()));
+        for name in ["Fine", "Evil\nexec = x"] {
+            std::fs::create_dir_all(home.join(".icons").join(name).join("cursors")).unwrap();
+        }
+        let dirs = Dirs { data_home: home.join("data"), data_dirs: Vec::new(), ..Dirs::default() };
+        assert_eq!(read_installed(&dirs, &home).cursors, ["Fine"]);
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]
