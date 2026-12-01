@@ -4278,6 +4278,37 @@ mod tests {
         window.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Escape.into() });
         window.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Escape.into() });
         assert_eq!(*backs.borrow(), 1);
+
+        // With unapplied edits, Esc and the back arrow ask first (D-77): Keep editing stays,
+        // Discard goes back.
+        window.set_editor_unapplied(true);
+        let esc = || {
+            window.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Escape.into() });
+            window.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Escape.into() });
+            mock_elapsed_time(Duration::from_millis(50));
+        };
+        let asking = || ElementHandle::find_by_accessible_label(&window, "Discard your changes?").next().is_some();
+        esc();
+        assert!(asking());
+        assert_eq!(*backs.borrow(), 1);
+        press("Keep editing");
+        mock_elapsed_time(Duration::from_millis(50));
+        assert!(!asking());
+        assert_eq!(*backs.borrow(), 1);
+        // Esc in the question keeps editing too, and the editor has the keyboard again.
+        esc();
+        assert!(asking());
+        esc();
+        assert!(!asking());
+        esc();
+        assert!(asking(), "the editor has the keyboard back");
+        press("Keep editing");
+        mock_elapsed_time(Duration::from_millis(50));
+        press("Back");
+        mock_elapsed_time(Duration::from_millis(50));
+        assert!(asking());
+        press("Discard");
+        assert_eq!(*backs.borrow(), 2);
     }
 
     /// A wide window's width goes to the list, also when it shows an empty state (Wi-Fi off) and

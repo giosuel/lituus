@@ -254,6 +254,7 @@ export component MainWindow inherits Window {
     in property <EditorErrors> editor-errors;
     in property <EditorOptions> editor-options;
     in property <bool> editor-dirty;
+    in property <bool> editor-unapplied;
     in property <bool> editor-valid: true;
     in property <bool> editor-busy;
     in property <bool> editor-new;
@@ -1228,6 +1229,7 @@ export component MainWindow inherits Window {
         errors: root.editor-errors;
         options: root.editor-options;
         dirty: root.editor-dirty;
+        unapplied: root.editor-unapplied;
         valid: root.editor-valid;
         busy: root.editor-busy;
         new: root.editor-new;

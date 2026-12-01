@@ -50,6 +50,8 @@ pub struct EditorState {
     /// The form as read; `None` for a new connection.
     pub initial: Option<Form>,
     pub form: Form,
+    /// The form as it opened: a new connection's edits are the difference (D-77).
+    opened: Form,
     pub uuid: String,
     pub tab: Tab,
     /// Values behind the choices: "" first, for "Default", "None", "Any".
@@ -144,6 +146,7 @@ impl EditorState {
         if let Some(snap) = snap {
             state.fill_from(snap);
         }
+        state.opened = state.form.clone();
         state
     }
 
@@ -161,6 +164,7 @@ impl EditorState {
         if let Some(snap) = snap {
             state.fill_from(snap);
         }
+        state.opened = state.form.clone();
         state
     }
 
@@ -179,6 +183,7 @@ impl EditorState {
             kind,
             original,
             initial,
+            opened: form.clone(),
             form,
             uuid,
             // A new Wi-Fi connection starts with its network's name, a VLAN, bridge or bond with its own tab.
@@ -340,6 +345,15 @@ impl EditorState {
 
     pub fn dirty(&self) -> bool {
         self.initial.as_ref().is_none_or(|i| *i != self.form) || self.typed_dns != Default::default()
+    }
+
+    /// Edits that Esc or the back arrow would throw away, so they ask first (D-77): a saved
+    /// connection's unapplied changes; for a new one, anything changed since it opened.
+    pub fn unapplied(&self) -> bool {
+        match &self.initial {
+            Some(_) => self.dirty(),
+            None => self.form != self.opened || self.typed_dns != Default::default(),
+        }
     }
 
     fn name(&self) -> String {
@@ -906,6 +920,7 @@ pub fn render(window: &MainWindow, app: &mut App) {
     let total = errors.total(state.kind);
     let dirty = state.dirty();
     window.set_editor_dirty(dirty && state.path.is_some());
+    window.set_editor_unapplied(state.unapplied());
     window.set_editor_valid(total == 0);
     window.set_editor_busy(state.busy);
     window.set_editor_new(state.path.is_none());
@@ -1535,6 +1550,27 @@ mod tests {
         state.sent = false;
         state.path = Some("/c/9".into());
         assert_eq!(unsaved_import(&state), None, "saved");
+    }
+
+    /// Esc and the back arrow ask before throwing edits away (D-77): a saved connection's once it
+    /// differs from what was read, a new one's once something was typed into it.
+    #[test]
+    fn unapplied_edits_are_what_back_would_throw_away() {
+        let snap = home();
+        let mut new = EditorState::new(None, Settings::new(), Vec::new(), Some(&snap), Some(Kind::Ethernet));
+        assert!(new.dirty(), "a new connection can always be saved");
+        assert!(!new.unapplied(), "nothing typed yet");
+        new.form.name = "Dock".into();
+        assert!(new.unapplied());
+        new.form = new.opened.clone();
+        new.typed_dns = ("1.1.1.1".into(), String::new());
+        assert!(new.unapplied(), "a server still being typed");
+
+        let settings = editor::new_settings(Kind::Ethernet, "u-1");
+        let mut saved = EditorState::new(Some("/c/1".into()), settings, Vec::new(), Some(&snap), None);
+        assert!(!saved.unapplied());
+        saved.form.ip4.method = 4;
+        assert!(saved.unapplied());
     }
 
     /// A server typed in one editor isn't in the next one's field, nor saved with it.
