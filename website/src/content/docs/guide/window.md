@@ -29,7 +29,8 @@ palette over the page. It finds:
   update all packages.
 
 With nothing typed it shows the quick settings (Wi-Fi, Bluetooth, airplane mode) and what you used
-last.
+last. A page's whole name puts the page first, so **Wi-Fi** and <kbd>Enter</kbd> open the Wi-Fi page;
+**Wi** and <kbd>Enter</kbd> turn Wi-Fi off.
 
 | Key | In the palette |
 |---|---|
