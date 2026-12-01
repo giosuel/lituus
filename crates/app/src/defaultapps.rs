@@ -221,7 +221,7 @@ fn choice(state: &mut State, id: Option<&str>, selected: bool) -> AppChoice {
 
 /// "MP4, MKV, WebM and 14 more".
 fn extensions_text(d: &Data, types: &[String]) -> String {
-    let exts: Vec<String> = types.iter().filter_map(|t| d.db.extensions(t).first()).map(|e| e.to_uppercase()).collect();
+    let exts: Vec<String> = types.iter().filter_map(|t| extension(d, t)).map(|e| e.to_uppercase()).collect();
     match exts.len() {
         0 => String::new(),
         1..=3 => exts.join(", "),
@@ -255,9 +255,17 @@ fn sets_text(d: &Data, kind: &Kind, app: &str) -> String {
     }
 }
 
-/// "GIF" for image/gif: its first extension, else its name.
+/// The extension that stands for a type: the one named like it ("jpeg" for image/jpeg, not
+/// "jfif"), else its first. globs2 lists them in no useful order.
+fn extension<'a>(d: &'a Data, mime: &str) -> Option<&'a String> {
+    let exts = d.db.extensions(mime);
+    let sub = mime.rsplit('/').next().unwrap_or_default();
+    exts.iter().find(|e| *e == sub).or(exts.first())
+}
+
+/// "GIF" for image/gif: its extension, else its name.
 fn short_name(d: &Data, mime: &str) -> String {
-    d.db.extensions(mime).first().map(|e| e.to_uppercase()).unwrap_or_else(|| type_name(d, mime))
+    extension(d, mime).map(|e| e.to_uppercase()).unwrap_or_else(|| type_name(d, mime))
 }
 
 fn type_name(d: &Data, mime: &str) -> String {
@@ -360,7 +368,7 @@ fn kind_row(state: &mut State, kind: &Kind) -> KindRow {
 fn type_row(state: &mut State, mime: &str) -> TypeRow {
     let Some(d) = &state.data else { return TypeRow::default() };
     let name = type_name(d, mime);
-    let line = match d.db.extensions(mime).first() {
+    let line = match extension(d, mime) {
         Some(e) => format!("{mime} · .{e}"),
         None => mime.to_owned(),
     };
@@ -698,7 +706,7 @@ mod tests {
         write(
             &root,
             "usr/share/mime/globs2",
-            "50:image/png:*.png\n50:image/jpeg:*.jpg\n50:image/gif:*.gif\n50:image/svg+xml:*.svg\n",
+            "50:image/png:*.png\n50:image/jpeg:*.jfif\n50:image/jpeg:*.jpeg\n50:image/gif:*.gif\n50:image/svg+xml:*.svg\n",
         );
         write(&root, "home/.config/mimeapps.list", "[Default Applications]\nimage/svg+xml=inkscape.desktop;\n");
         let mut state = State { data: Some(data(&root)), ..Default::default() };
@@ -715,7 +723,8 @@ mod tests {
         );
         let detail =
             |id: &str| v.picker_apps.iter().find(|a| a.id == id).map(|a| a.detail.to_string()).unwrap_or_default();
-        assert_eq!(detail("imv.desktop"), "PNG, JPG and GIF (3 of 4 file types) · imv.desktop");
+        // JPEG by the extension named like it, not the first one globs2 lists.
+        assert_eq!(detail("imv.desktop"), "PNG, JPEG and GIF (3 of 4 file types) · imv.desktop");
         assert_eq!(detail("loupe.desktop"), "All 4 file types · loupe.desktop");
 
         // imv: PNG, JPEG and GIF; the SVG the user gave Inkscape stays Inkscape's.
