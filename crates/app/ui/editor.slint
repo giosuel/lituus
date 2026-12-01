@@ -597,6 +597,9 @@ export component Editor inherits Rectangle {
     in property <EditorErrors> errors;
     in property <EditorOptions> options;
     in property <bool> dirty;
+    /// Edits Esc or the back arrow would throw away (a new connection's too): they ask first
+    /// (D-77).
+    in property <bool> unapplied;
     in property <bool> valid: true;
     in property <bool> busy;
     in property <string> footer;
@@ -630,6 +633,12 @@ export component Editor inherits Rectangle {
     in property <float> slide;
     /// The keyboard goes to it, and Tab stays in it until it closes.
     public function take-focus() { keys.focus(); }
+    /// "Discard your changes?" is showing.
+    property <bool> asking;
+    /// Esc and the back arrow: back, after asking when that throws edits away (D-77).
+    function leave() {
+        if root.unapplied { root.asking = true; } else { root.back(); }
+    }
 
     changed form => { root.form-edited(); }
 
@@ -639,6 +648,9 @@ export component Editor inherits Rectangle {
     // it back here when they close.
     changed routes-open => { if root.routes-open == "" { keys.focus(); Focus.give-back(); } }
     changed ports-open => { if !root.ports-open { keys.focus(); Focus.give-back(); } }
+    changed asking => { if !root.asking { keys.focus(); Focus.give-back(); } }
+    // Closed without its answer (the connection went away): not asked again when it opens.
+    changed slide => { if root.slide >= 1 { root.asking = false; } }
     card := Rectangle {
         x: root.card-x;
         y: root.card-y;
@@ -656,7 +668,7 @@ export component Editor inherits Rectangle {
     keys := FocusScope {
         focus-gained => { Focus.held = true; }
         key-pressed(event) => {
-            if event.text == Key.Escape { root.back(); return accept; }
+            if event.text == Key.Escape { root.leave(); return accept; }
             reject
         }
     VerticalLayout {
@@ -666,7 +678,7 @@ export component Editor inherits Rectangle {
             padding-left: 24px;
             padding-bottom: 12px;
             spacing: 14px;
-            IconButton { icon: "back"; label: "Back"; size: 34px; y: 2px; clicked => { root.back(); } }
+            IconButton { icon: "back"; label: "Back"; size: 34px; y: 2px; clicked => { root.leave(); } }
             VerticalLayout {
                 spacing: 2px;
                 horizontal-stretch: 1;
@@ -1394,6 +1406,24 @@ export component Editor inherits Rectangle {
 
     }
     }
+    }
+
+    // Esc or the back arrow with unapplied edits (D-77). Esc or a click beside it keeps editing.
+    if root.asking: Modal {
+        card-width: 440px;
+        label: "Discard your changes?";
+        dismissed => { root.asking = false; }
+        DialogTitle { text: "Discard your changes?"; }
+        Text {
+            text: root.new ? "The new connection hasn't been saved." : "Your changes to " + root.title + " haven't been applied.";
+            color: Theme.muted;
+            font-size: Type.body;
+            wrap: word-wrap;
+        }
+        DialogButtons {
+            Button { label: "Keep editing"; button-height: Size.button-dialog; clicked => { root.asking = false; } }
+            Button { label: "Discard"; kind: "destructive"; button-height: Size.button-dialog; clicked => { root.asking = false; root.back(); } }
+        }
     }
 
     // Add-port dialog
