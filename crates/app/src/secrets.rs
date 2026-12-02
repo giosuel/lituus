@@ -428,7 +428,8 @@ mod tests {
 
         // NetworkManager stopped waiting before the sign-in finished: no answer, but a new attempt
         // that the session waits for.
-        assert!(answer(ALLOW_INTERACTION, Some(&ok), std::time::Duration::ZERO).is_err(), "nobody to answer");
+        let late = answer(ALLOW_INTERACTION, Some(&ok), std::time::Duration::ZERO);
+        assert!(late.is_err(), "nobody to answer: {late:?} {:?}", ui.take());
         assert_eq!(ui.take()[2], "reconnect /test");
         assert_eq!(sign_ins.take_ready("u-uzh").unwrap()["cookie"], "webvpn=abc");
         std::fs::remove_dir_all(&dir).unwrap();

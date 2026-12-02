@@ -1711,7 +1711,7 @@ mod tests {
         let saved = config::load(&state.config_path()).wallpaper;
         assert_eq!((saved.transition.as_str(), saved.subfolders), ("wipe", true));
         assert_eq!(view(&state).count, "3 pictures");
-        std::fs::remove_dir_all(&d).unwrap();
+        clean(&d);
     }
 
     /// With hyprpaper, hyprpaper.conf is written too; one that was there already is kept as
@@ -1745,7 +1745,7 @@ mod tests {
         assert!(view(&state).splash);
         act_with(None, &mut state, "set", "/w/rain.gif", 0.0);
         assert!(state.message.as_deref().is_some_and(|m| m.contains("GIF")));
-        std::fs::remove_dir_all(&d).unwrap();
+        clean(&d);
     }
 
     /// The grid says which monitors show a picture, and follows when that changes.
@@ -1767,10 +1767,24 @@ mod tests {
         render(&window, &state);
         assert!(has("fjord.png, On DP-3"));
         assert!(!has("alps.png, On DP-3"));
-        std::fs::remove_dir_all(&d).unwrap();
+        clean(&d);
     }
 
     /// A stand-in command in the test's folder, recording its calls.
+    /// Removes a test's folder. A stand-in daemon started in the background (hyprpaper after its
+    /// config is written) can still be writing its calls there: a few tries, a moment apart
+    /// (T-190: "Directory not empty" now and then under load).
+    fn clean(d: &Path) {
+        for _ in 0..50 {
+            match std::fs::remove_dir_all(d) {
+                Ok(()) => return,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
     fn stand_in(d: &Path, command: &str, body: &str) {
         let p = d.join("bin").join(command);
         let text = format!(
@@ -1830,7 +1844,7 @@ mod tests {
         render(&window, &state);
         assert!(kept(&THUMBS).is_empty() && kept(&HERO_THUMBS).is_empty());
         assert_eq!(window.get_wallpaper().tiles.row_count(), 0);
-        std::fs::remove_dir_all(&d).unwrap();
+        clean(&d);
     }
 
     /// A star makes a picture a favourite: the grid's first part, from any folder, kept in
@@ -1876,7 +1890,7 @@ mod tests {
         act_with(None, &mut state, "slideshow-folder", &dir.join("Nature").display().to_string(), 0.0);
         assert_eq!(config::load(&state.config_path()).wallpaper.slideshow_folder, "~/Pictures/Wallpapers/Nature");
         assert_eq!(next_picture(&mut job(&state)).unwrap(), Some(forest));
-        std::fs::remove_dir_all(&d).unwrap();
+        clean(&d);
     }
 
     /// With hyprpaper, the favourites' slideshow is Lituus's (no folder holds them): due while
@@ -1905,7 +1919,7 @@ mod tests {
         );
         let conf = std::fs::read_to_string(d.join("hypr/hyprpaper.conf")).unwrap();
         assert!(conf.contains("forest.png"), "{conf}");
-        std::fs::remove_dir_all(&d).unwrap();
+        clean(&d);
     }
 
     #[test]
@@ -1967,7 +1981,7 @@ mod tests {
         act_with(None, &mut state, "after", "false", 0.0);
         act_with(None, &mut state, "set", &alps.display().to_string(), 0.0);
         assert!(view(&state).message.starts_with("Set, but the command after it failed"), "{}", view(&state).message);
-        std::fs::remove_dir_all(&d).unwrap();
+        clean(&d);
     }
 
     /// hyprpaper has its own slideshow: the folder in hyprpaper.conf, and hyprpaper started again
@@ -2018,7 +2032,7 @@ mod tests {
         let c = calls(&d);
         assert!(c.contains(&"hyprctl hyprpaper wallpaper DP-3, /w/now.png, cover".to_owned()), "{c:?}");
         assert_eq!(view(&state).everys.row_count(), EVERY.len());
-        std::fs::remove_dir_all(&d).unwrap();
+        clean(&d);
     }
 
     /// A `#` is written as hyprlang reads it back; a path hyprpaper.conf can't hold at all isn't
@@ -2046,7 +2060,7 @@ mod tests {
         assert!(state.message.as_deref().is_some_and(|m| m.contains("two # in a row")), "{:?}", state.message);
         assert!(!state.settings.slideshow && !config::load(&state.config_path()).wallpaper.slideshow);
         assert_eq!(std::fs::read_to_string(&conf).unwrap(), text);
-        std::fs::remove_dir_all(&d).unwrap();
+        clean(&d);
     }
 
     /// Switching from awww to hyprpaper with the slideshow on: hyprpaper's own goes on with it.
@@ -2060,7 +2074,7 @@ mod tests {
         let entries = lituus_wallpaper::hyprpaper_entries(&text);
         assert_eq!(entries.len(), 2, "{text}");
         assert!(entries.iter().all(|e| e.timeout == 1800 && e.path == state.folder_path().display().to_string()));
-        std::fs::remove_dir_all(&d).unwrap();
+        clean(&d);
     }
 
     /// hyprpaper doesn't show GIFs: Random doesn't pick one, as a click on it is refused.
@@ -2086,7 +2100,7 @@ mod tests {
         act_with(None, &mut state, "random", "", 0.0);
         assert_eq!(calls(&d).len(), before);
         assert_eq!(state.message.as_deref(), Some("hyprpaper doesn't show GIFs: install awww for pictures that move."));
-        std::fs::remove_dir_all(&d).unwrap();
+        clean(&d);
     }
 
     /// A second takeover (the file put back without Lituus's mark) keeps the first copy.
@@ -2105,7 +2119,7 @@ mod tests {
             assert_eq!(std::fs::read_to_string(d.join("hypr").join(backup)).unwrap(), mine);
         }
         assert_eq!(std::fs::read_to_string(d.join("hypr/hyprpaper.conf.bak")).unwrap(), "# the first one\n");
-        std::fs::remove_dir_all(&d).unwrap();
+        clean(&d);
     }
 
     /// hyprpaper.conf is written through a file beside it: a link into the user's dotfiles stays
@@ -2133,7 +2147,7 @@ mod tests {
                 .collect();
             assert_eq!(names, ["hyprpaper.conf"], "{dir}");
         }
-        std::fs::remove_dir_all(&d).unwrap();
+        clean(&d);
     }
 
     #[test]
@@ -2141,6 +2155,6 @@ mod tests {
         let (state, d) = state_in("none", None);
         let v = view(&state);
         assert_eq!((v.state.as_str(), v.empty_title.as_str()), ("none-installed", "No wallpaper program"));
-        std::fs::remove_dir_all(&d).unwrap();
+        clean(&d);
     }
 }
