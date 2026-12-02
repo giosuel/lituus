@@ -12,6 +12,7 @@ publish.workspace = true
 futures-util.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["time"] }
 zbus.workspace = true
 
 [dev-dependencies]

@@ -268,17 +268,18 @@ pub fn join_key(key_mgmt: KeyMgmt) -> &'static str {
 
 /// The user's login name, for a connection only they may use.
 pub fn username() -> Option<String> {
-    if let Some(user) = std::env::var("USER").ok().filter(|u| !u.is_empty()) {
-        return Some(user);
-    }
-    // No $USER (started by a service manager, say): look the UID up.
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let uid = status.lines().find_map(|l| l.strip_prefix("Uid:"))?.split_whitespace().next()?.to_owned();
-    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
-    passwd.lines().find_map(|line| {
-        let fields: Vec<&str> = line.split(':').collect();
-        (fields.get(2) == Some(&uid.as_str())).then(|| fields[0].to_owned())
-    })
+    // The UID first, as the system knows it; $USER (anyone can set it, and `su` may keep it) only
+    // for a user /etc/passwd doesn't list, from LDAP, say (the Fable review's S1-7).
+    let from_uid = || {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let uid = status.lines().find_map(|l| l.strip_prefix("Uid:"))?.split_whitespace().next()?.to_owned();
+        let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+        passwd.lines().find_map(|line| {
+            let fields: Vec<&str> = line.split(':').collect();
+            (fields.get(2) == Some(&uid.as_str())).then(|| fields[0].to_owned())
+        })
+    };
+    from_uid().or_else(|| std::env::var("USER").ok().filter(|u| !u.is_empty()))
 }
 
 /// A random (version 4) UUID for a new connection.

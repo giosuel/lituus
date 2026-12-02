@@ -636,7 +636,8 @@ pub fn new_form(kind: Kind, name: &str) -> Form {
         ip6: IpForm { method: if kind == Kind::WireGuard { 4 } else { 0 }, stable_privacy: true, ..IpForm::default() },
         wg: WgForm {
             interface: "wg0".into(),
-            private_key: crate::wireguard::generate(),
+            // Without one (no random numbers), the form asks for a key.
+            private_key: crate::wireguard::generate().unwrap_or_default(),
             peer_routes: true,
             ..WgForm::default()
         },

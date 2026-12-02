@@ -1192,7 +1192,11 @@ pub fn connect(window: &MainWindow) {
     });
     let weak = window.as_weak();
     window.on_editor_wg_generate(move || {
-        edit_rows(&weak, |state| state.form.wg.private_key = crate::wireguard::generate());
+        edit_rows(&weak, |state| {
+            if let Some(key) = crate::wireguard::generate() {
+                state.form.wg.private_key = key;
+            }
+        });
     });
     let weak = window.as_weak();
     window.on_editor_wg_show_key(move || {

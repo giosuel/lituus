@@ -53,9 +53,11 @@ impl Hyprland {
         let mut socket = UnixStream::connect(self.dir.join(".socket.sock")).map_err(|_| Error::NotRunning)?;
         socket.set_read_timeout(Some(Duration::from_secs(5)))?;
         socket.write_all(request.as_bytes())?;
-        let mut answer = String::new();
-        socket.read_to_string(&mut answer)?;
-        Ok(answer)
+        // A window title cut in the middle of a character isn't UTF-8: the answer is read all the
+        // same (the Fable review's C2-8).
+        let mut answer = Vec::new();
+        socket.read_to_end(&mut answer)?;
+        Ok(String::from_utf8_lossy(&answer).into_owned())
     }
 
     fn json<T: serde::de::DeserializeOwned>(&self, request: &str) -> Result<T, Error> {
@@ -126,14 +128,22 @@ impl Hyprland {
     /// or Hyprland goes away.
     pub fn events(&self, mut event: impl FnMut(&str, &str) -> bool) -> Result<(), Error> {
         let socket = UnixStream::connect(self.dir.join(".socket2.sock")).map_err(|_| Error::NotRunning)?;
-        for line in BufReader::new(socket).lines() {
-            let line = line?;
-            let (name, data) = line.split_once(">>").unwrap_or((line.as_str(), ""));
+        let mut reader = BufReader::new(socket);
+        let mut raw = Vec::new();
+        loop {
+            raw.clear();
+            if reader.read_until(b'\n', &mut raw)? == 0 {
+                return Ok(());
+            }
+            // One title that isn't UTF-8 (an XWayland app's, or one cut in the middle of a
+            // character) no longer ends the stream (C2-8).
+            let line = String::from_utf8_lossy(&raw);
+            let line = line.trim_end_matches('\n');
+            let (name, data) = line.split_once(">>").unwrap_or((line, ""));
             if !event(name, data) {
-                break;
+                return Ok(());
             }
         }
-        Ok(())
     }
 }
 
@@ -171,6 +181,29 @@ mod tests {
             seen
         });
         (Hyprland::at(dir), handle)
+    }
+
+    /// A title that isn't UTF-8 doesn't end the event stream (the Fable review's C2-8).
+    #[test]
+    fn an_event_that_isnt_utf8_doesnt_end_the_stream() {
+        let dir = std::env::temp_dir().join(format!("lituus-hypr-{}-utf8", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = UnixListener::bind(dir.join(".socket2.sock")).unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = socket.accept() {
+                let _ = s.write_all(b"activewindow>>kitty,caf\xc3\nmonitoradded>>DP-1\n");
+            }
+        });
+        let mut seen = Vec::new();
+        Hyprland::at(&dir)
+            .events(|name, data| {
+                seen.push(format!("{name} {data}"));
+                true
+            })
+            .unwrap();
+        assert_eq!(seen, ["activewindow kitty,caf\u{fffd}", "monitoradded DP-1"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
