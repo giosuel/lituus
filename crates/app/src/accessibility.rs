@@ -57,6 +57,67 @@ pub struct State {
 
 // ---- reading -------------------------------------------------------------------------------------
 
+thread_local! {
+    /// The desktop's text size, which Lituus's own text follows (Type.scale): 1.0 is 100 %.
+    pub static TEXT_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+/// gsettings' text-scaling-factor as Lituus uses it: within what the Text size list offers, and
+/// a little around it.
+fn text_scale(value: &str) -> Option<f32> {
+    let f = value.trim().parse::<f32>().ok()?;
+    (f.is_finite() && f > 0.0).then(|| f.clamp(0.5, 3.0))
+}
+
+/// Reads the text size now, and again whenever it changes (here or anywhere else), and draws
+/// Lituus's text at it: Slint doesn't read GNOME's setting, so without this Lituus stayed at
+/// 100 % when the page made everything else larger (the owner, 2026-12-01). dconf says on the
+/// session bus when one of GNOME's interface settings changes; no process is left running when
+/// Lituus quits. Without gsettings, it stays 100 %.
+pub fn follow_text_size(weak: slint::Weak<MainWindow>) {
+    let show = move |scale: f32| {
+        let _ = weak.upgrade_in_event_loop(move |window| {
+            if TEXT_SCALE.get() != scale {
+                TEXT_SCALE.set(scale);
+                crate::apply_theme(&window);
+            }
+        });
+    };
+    std::thread::spawn(move || {
+        let read = || gsettings_get(INTERFACE, "text-scaling-factor").and_then(|v| text_scale(&v));
+        let mut last = read();
+        if let Some(scale) = last {
+            show(scale);
+        }
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+        runtime.block_on(async move {
+            let Ok(conn) = zbus::Connection::session().await else { return };
+            let Ok(rule) = zbus::MatchRule::builder()
+                .msg_type(zbus::message::Type::Signal)
+                .interface("ca.desrt.dconf.Writer")
+                .and_then(|r| r.member("Notify"))
+                .map(|r| r.build())
+            else {
+                return;
+            };
+            let Ok(mut changes) = zbus::MessageStream::for_match_rule(rule, &conn, Some(16)).await else { return };
+            while let Some(Ok(message)) = futures_util::StreamExt::next(&mut changes).await {
+                let Ok((prefix, _, _)) = message.body().deserialize::<(String, Vec<String>, String)>() else {
+                    continue;
+                };
+                if !prefix.starts_with("/org/gnome/desktop/interface/") {
+                    continue;
+                }
+                let now = read();
+                if now != last {
+                    last = now;
+                    show(now.unwrap_or(1.0));
+                }
+            }
+        });
+    });
+}
+
 /// Reads the page on a thread: gsettings's keys, the zoom Hyprland has now, Orca.
 pub fn spawn(weak: slint::Weak<MainWindow>) {
     std::thread::spawn(move || {
@@ -401,6 +462,34 @@ pub fn render(window: &MainWindow, state: &State, appearance: &crate::appearance
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// gsettings' value, as `get` prints it, becomes Lituus's text size; anything else is left
+    /// alone (the size stays as it is).
+    #[test]
+    fn the_text_size_is_read_as_gsettings_prints_it() {
+        assert_eq!(text_scale("1.25"), Some(1.25));
+        assert_eq!(text_scale("1.5\n"), Some(1.5));
+        assert_eq!(text_scale("10.0"), Some(3.0));
+        assert_eq!(text_scale("0.0"), None);
+        assert_eq!(text_scale("nan"), None);
+        assert_eq!(text_scale("No such key"), None);
+    }
+
+    /// Lituus's text and the controls with text in them grow with the text size; icon buttons
+    /// don't. Drawn again at once, in the popup too.
+    #[test]
+    fn lituus_text_follows_the_text_size() {
+        use slint::ComponentHandle;
+        i_slint_backend_testing::init_no_event_loop();
+        let window = MainWindow::new().unwrap();
+        let (ty, size) = (window.global::<crate::Type>(), window.global::<crate::Size>());
+        assert_eq!((ty.get_body(), size.get_button(), size.get_icon_button()), (13.0, 34.0, 32.0));
+        TEXT_SCALE.set(1.5);
+        crate::apply_theme(&window);
+        assert_eq!((ty.get_body(), ty.get_page_title(), size.get_button()), (19.5, 45.0, 42.0));
+        assert_eq!(size.get_icon_button(), 32.0);
+        TEXT_SCALE.set(1.0);
+    }
 
     #[test]
     fn lituus_file_part_in_both_languages() {

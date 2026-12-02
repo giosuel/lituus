@@ -80,7 +80,8 @@ export component TextField inherits Rectangle {
                 height: parent.height;
                 input-type: root.password && !root.shown ? InputType.password : InputType.text;
                 color: Theme.text;
-                font-size: root.mono ? 13px : 14px;
+                // With the text size too (Type.scale), as every other text.
+                font-size: (root.mono ? 13px : 14px) * Type.scale;
                 font-family: root.mono ? "JetBrains Mono" : "Inter";
                 vertical-alignment: center;
                 single-line: true;

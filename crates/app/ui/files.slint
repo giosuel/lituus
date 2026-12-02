@@ -75,7 +75,7 @@ export component IncomingFileDialog inherits Modal {
     dismissed => { root.decline(); }
     DialogTitle { text: root.view.in-title; }
     Rectangle {
-        height: 56px;
+        height: 56px + Type.grow * 2;
         border-radius: 10px;
         border-width: 1px;
         border-color: Theme.border2;

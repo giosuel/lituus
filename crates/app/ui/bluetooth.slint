@@ -72,7 +72,7 @@ component BtListRow inherits Focusable {
     callback button-clicked();
     /// Its place in the window, for the list to scroll to.
     callback reveal(length, length);
-    height: 52px;
+    height: Size.row;
     border-radius: 9px;
     // The list would cut off a ring outside it.
     ring-gap: -2px;
@@ -286,7 +286,7 @@ export component BtPairDialog inherits Modal {
         for digit[i] in root.pair.digits: Rectangle {
             // A gap in the middle, as phones show the code.
             width: i == 3 && root.pair.digits.length == 6 ? 58px : 42px;
-            height: 52px;
+            height: 52px + Type.grow * 2;
             Rectangle {
                 x: parent.width - 42px;
                 width: 42px;

@@ -72,7 +72,7 @@ export struct PrintersView {
 component PrinterListRow inherits Focusable {
     in property <PrinterRow> entry;
     callback clicked();
-    height: 52px;
+    height: Size.row;
     border-radius: 9px;
     ring-gap: -2px;
     focus-key: "printer:" + entry.id;
@@ -247,7 +247,7 @@ component FoundLine inherits Rectangle {
     in property <bool> first;
     in property <bool> busy;
     callback add();
-    height: 52px;
+    height: Size.row;
     accessible-role: list-item;
     accessible-label: root.found.name + ", " + root.found.meta;
     // A colour rather than an `if`: there's one per row.
@@ -301,7 +301,7 @@ export component AddPrinterDialog inherits Modal {
         for r[i] in root.page.add-rows: FoundLine { found: r; first: i == 0; busy: root.page.add-busy; add => { root.act("add-found", 0, r.id); } }
         if root.page.add-rows.length == 0 && root.page.add-searching: HorizontalLayout {
             spacing: 8px;
-            height: 44px;
+            height: Size.row-one;
             Spinner { y: (parent.height - 12px) / 2; }
             Text { text: "Looking for printers…"; color: Theme.muted; font-size: Type.body; vertical-alignment: center; }
         }
@@ -310,7 +310,7 @@ export component AddPrinterDialog inherits Modal {
             color: Theme.faint;
             font-size: Type.body;
             wrap: word-wrap;
-            height: 44px;
+            height: Size.row-one;
             vertical-alignment: center;
         }
         // D-68: without Avahi, printers on the network can't be found.

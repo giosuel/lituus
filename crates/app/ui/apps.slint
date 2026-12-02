@@ -94,7 +94,7 @@ export struct AppsView {
 component AppItem inherits Focusable {
     in property <AppRow> entry;
     callback act(string, string);
-    height: 52px;
+    height: Size.row;
     border-radius: 9px;
     ring-gap: -2px;
     background: entry.selected || entry.checked ? Theme.accent-soft-bg : self.has-hover ? Theme.hover : transparent;
@@ -235,7 +235,7 @@ export component AppsPage inherits VerticalLayout {
         vertical-stretch: 1;
         // The list.
         Card {
-            width: root.narrow ? 420px : 560px;
+            width: (root.narrow ? 420px : 560px) * Type.scale;
             VerticalLayout {
                 padding: 12px;
                 spacing: 8px;
@@ -379,7 +379,7 @@ export component AppsPage inherits VerticalLayout {
                         }
                         for c in root.view.changes: HorizontalLayout {
                             spacing: 14px;
-                            Text { text: c.label; color: Theme.muted; font-size: Type.note; width: 120px; }
+                            Text { text: c.label; color: Theme.muted; font-size: Type.note; width: 120px * Type.scale; }
                             VerticalLayout {
                                 horizontal-stretch: 1;
                                 Text { text: c.old == "" ? "(none)" : c.old; color: Theme.danger; font-size: Type.note; font-family: "JetBrains Mono"; overflow: elide; }
@@ -435,7 +435,7 @@ export component AppsPage inherits VerticalLayout {
                                     alignment: start;
                                     for c in line.items: Chip { text: c; removable: true; removed => { root.act("category-remove", c); } }
                                     if l == root.view.category-lines.length - 1: TextField {
-                                        width: 150px;
+                                        width: 150px * Type.scale;
                                         height: 28px;
                                         label: "Add a category";
                                         placeholder: "+ Add";
@@ -446,7 +446,7 @@ export component AppsPage inherits VerticalLayout {
                                 if root.view.category-lines.length == 0: HorizontalLayout {
                                     alignment: start;
                                     TextField {
-                                        width: 150px;
+                                        width: 150px * Type.scale;
                                         height: 28px;
                                         label: "Add a category";
                                         placeholder: "+ Add";
@@ -465,7 +465,7 @@ export component AppsPage inherits VerticalLayout {
                             label: "Quick actions";
                             for a in root.view.actions: HorizontalLayout {
                                 spacing: 10px;
-                                Text { text: a.name; color: Theme.text; font-size: Type.body; width: 170px; vertical-alignment: center; overflow: elide; }
+                                Text { text: a.name; color: Theme.text; font-size: Type.body; width: 170px * Type.scale; vertical-alignment: center; overflow: elide; }
                                 TextField { value: a.exec; item: root.view.id; label: a.name; mono: true; height: 32px; committed => { root.act("action-exec", a.id + "\u{1f}" + self.text); } }
                             }
                             Text { text: "What a launcher offers on the app's menu."; color: Theme.faint; font-size: Type.note; }
@@ -491,7 +491,7 @@ export component AppsPage inherits VerticalLayout {
     if root.view.state != "list": HorizontalLayout {
         spacing: 14px;
         vertical-stretch: 1;
-        Card { width: root.narrow ? 420px : 560px; EmptyState { loading: true; title: "Reading your apps…"; } }
+        Card { width: (root.narrow ? 420px : 560px) * Type.scale; EmptyState { loading: true; title: "Reading your apps…"; } }
         Card { horizontal-stretch: 1; EmptyState { loading: true; title: " "; } }
     }
 }
@@ -507,7 +507,7 @@ export component AddAppDialog inherits Modal {
     property <string> name;
     property <string> comment;
     property <bool> pending: root.name != root.view.add-name || (root.view.add-website ? root.address != root.view.add-address : root.program != root.view.add-program || root.comment != root.view.add-comment);
-    card-width: 620px;
+    card-width: 620px * Type.scale;
     label: "Add an app";
     dismissed => { root.act("add-close", ""); }
     DialogTitle { text: "Add an app"; }
@@ -566,7 +566,7 @@ export component AddAppDialog inherits Modal {
         label: "Category";
         HorizontalLayout {
             alignment: start;
-            Select { width: 220px; select-height: Size.field; label: "Category"; options: root.view.add-categories; selected: root.view.add-category; chosen(i) => { root.act("add-category", "" + i); } }
+            Select { width: 220px * Type.scale; select-height: Size.field; label: "Category"; options: root.view.add-categories; selected: root.view.add-category; chosen(i) => { root.act("add-category", "" + i); } }
         }
         CheckBox { text: "Open in a terminal"; checked: root.view.add-terminal; toggled => { root.act("add-terminal", ""); } }
     }
@@ -574,7 +574,7 @@ export component AddAppDialog inherits Modal {
         label: "Opens in";
         HorizontalLayout {
             alignment: start;
-            Select { width: 220px; select-height: Size.field; label: "Opens in"; options: root.view.add-browsers; selected: root.view.add-browser; chosen(i) => { root.act("add-browser", "" + i); } }
+            Select { width: 220px * Type.scale; select-height: Size.field; label: "Opens in"; options: root.view.add-browsers; selected: root.view.add-browser; chosen(i) => { root.act("add-browser", "" + i); } }
         }
         Text { text: root.view.add-browser-note; color: Theme.faint; font-size: Type.note; wrap: word-wrap; }
     }
@@ -607,7 +607,7 @@ export component AddAppDialog inherits Modal {
 export component IconDialog inherits Modal {
     in property <AppsView> view;
     callback act(string, string);
-    card-width: 620px;
+    card-width: 620px * Type.scale;
     label: root.view.icon-title;
     dismissed => { root.act("icon-close", ""); }
     DialogTitle { text: root.view.icon-title; }
