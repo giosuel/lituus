@@ -190,6 +190,9 @@ struct App {
     share: Option<(String, String, String)>,
     hostname_open: bool,
     hostname_error: String,
+    /// Saving the names: the dialog stays open until hostnamed answers, and says why it refused.
+    hostname_saving: bool,
+    hostname_failure: String,
     /// The network name was typed, or chosen apart from the name before: editing the name leaves
     /// it alone.
     hostname_edited: bool,
@@ -910,6 +913,12 @@ fn connect_callbacks(window: &MainWindow) {
         update(&weak, |app| {
             let before = app.ui.page;
             go(app, &id);
+            // The message was about what was done there; it doesn't follow to the next page.
+            if before != app.ui.page {
+                app.message = None;
+                app.message_title.clear();
+                app.retry = None;
+            }
             // Revert is for the page just used: leaving it keeps the change.
             if before != app.ui.page && matches!(before, view::Page::Keyboard | view::Page::Mouse) {
                 input::left(&mut app.input);
@@ -969,11 +978,9 @@ fn connect_callbacks(window: &MainWindow) {
                 view::Page::Bluetooth => return bluetooth::move_selection(&mut app.bt, delta),
                 view::Page::Keyboard => return input::move_layout_selection(&mut app.input, delta),
                 view::Page::Mouse => return input::move_selection(&mut app.input, delta),
-                view::Page::Shortcuts
-                | view::Page::Wallpaper
-                | view::Page::Apps
-                | view::Page::DefaultApps
-                | view::Page::System => return,
+                view::Page::Printers => return printers::move_selection(&mut app.printers, delta),
+                view::Page::Apps => return apps::move_selection(&mut app.apps, delta),
+                view::Page::Shortcuts | view::Page::Wallpaper | view::Page::DefaultApps | view::Page::System => return,
                 _ => {}
             }
             let ids = &app.row_ids;
@@ -1045,9 +1052,10 @@ fn connect_callbacks(window: &MainWindow) {
                 _ => ("notifications", "enabled", &mut s.notifications),
             };
             *on = !*on;
-            let on = *on;
-            // The file watcher starts or stops the tray once it sees the change.
-            if let Err(error) = config::set(&config::path(), table, key, on) {
+            // The file watcher starts or stops the tray once it sees the change; one that couldn't
+            // be saved goes back, so the switch says what's saved.
+            if let Err(error) = config::set(&config::path(), table, key, *on) {
+                *on = !*on;
                 app.message_title.clear();
                 app.message = Some((format!("Couldn't save the setting: {error}."), "danger"));
             }
@@ -1197,6 +1205,8 @@ fn connect_callbacks(window: &MainWindow) {
             if let Some((table, key, on)) = sound::act(&mut app.sound, &verb, &id, value)
                 && let Err(error) = config::set(&config::path(), table, key, on)
             {
+                // Overamplify is the one saved: back as it was.
+                app.sound.overamplify = !on;
                 app.message_title.clear();
                 app.message = Some((format!("Couldn't save the setting: {error}."), "danger"));
             }
@@ -1206,6 +1216,7 @@ fn connect_callbacks(window: &MainWindow) {
     window.on_ap_act(move |what, i| {
         update(&weak, |app| {
             let i = i.max(0) as usize;
+            let before = (app.follow_wallpaper, app.palette, app.builtin, app.mode, app.gradient);
             let saved = match what.as_str() {
                 "follow" => {
                     app.follow_wallpaper = !app.follow_wallpaper;
@@ -1226,6 +1237,8 @@ fn connect_callbacks(window: &MainWindow) {
                 }
             };
             if let Err(error) = saved {
+                // The look stays as saved.
+                (app.follow_wallpaper, app.palette, app.builtin, app.mode, app.gradient) = before;
                 app.message_title.clear();
                 app.message = Some((format!("Couldn't save the setting: {error}."), "danger"));
             }
@@ -1333,6 +1346,8 @@ fn connect_callbacks(window: &MainWindow) {
         update(&weak, |app| {
             app.hostname_open = true;
             app.hostname_error.clear();
+            app.hostname_saving = false;
+            app.hostname_failure.clear();
             app.hostname_edited = chosen;
         });
     });
@@ -1352,7 +1367,12 @@ fn connect_callbacks(window: &MainWindow) {
         })
     });
     let weak = window.as_weak();
-    window.on_hostname_cancelled(move || update(&weak, |app| app.hostname_open = false));
+    window.on_hostname_cancelled(move || {
+        update(&weak, |app| {
+            app.hostname_open = false;
+            app.hostname_saving = false;
+        })
+    });
     let weak = window.as_weak();
     window.on_hostname_save(move || {
         let Some(window) = weak.upgrade() else { return };
@@ -1361,7 +1381,8 @@ fn connect_callbacks(window: &MainWindow) {
         update(&weak, |app| match hostnamed::network_name_problem(&network) {
             Some(problem) => app.hostname_error = problem.into(),
             None => {
-                app.hostname_open = false;
+                app.hostname_saving = true;
+                app.hostname_failure.clear();
                 send(app, view::Command::SaveNames { name, network });
             }
         });
@@ -1625,6 +1646,20 @@ fn act(app: &mut App, action: &str) {
             app.confirm = Some(Confirm { title, text, button, destructive: true, then: Confirmed::Network(command) });
         }
         None => {}
+    }
+}
+
+/// hostnamed's answer to Save in the rename dialog: the dialog closes when the names are saved
+/// and says why when they aren't. Closed meanwhile, the page says it.
+fn names_saved(app: &mut App, result: Result<(), String>) {
+    let waiting = std::mem::take(&mut app.hostname_saving) && app.hostname_open;
+    match result {
+        Ok(()) => app.hostname_open &= !waiting,
+        Err(e) if waiting => app.hostname_failure = e,
+        Err(e) => {
+            app.message_title = "Couldn't rename the computer".into();
+            app.message = Some((e, "danger"));
+        }
     }
 }
 
@@ -2155,6 +2190,8 @@ fn render(window: &MainWindow) {
         window.set_add_open(app.add_open);
         window.set_hostname_open(app.hostname_open);
         window.set_hostname_error(app.hostname_error.as_str().into());
+        window.set_hostname_failure(app.hostname_failure.as_str().into());
+        window.set_hostname_saving(app.hostname_saving);
         app.row_ids = v.row_ids;
         // A selection that went away (a profile forgotten) doesn't stick; a network the last scan
         // didn't find stays picked (see view::build).
@@ -2651,13 +2688,7 @@ async fn run(
             };
             let w = weak.clone();
             let _ = weak.upgrade_in_event_loop(move |window| {
-                APP.with(|app| {
-                    if let Err(e) = result {
-                        let mut app = app.borrow_mut();
-                        app.message_title = "Couldn't rename the computer".into();
-                        app.message = Some((e, "danger"));
-                    }
-                });
+                APP.with(|app| names_saved(&mut app.borrow_mut(), result));
                 render(&window);
                 // The System page shows the new name.
                 system::refresh(&w);
@@ -4975,6 +5006,27 @@ mod tests {
         assert!(in_view(&nav_label(&window, "wifi")));
     }
 
+    /// Save in the rename dialog waits for hostnamed: the dialog closes when the names are saved
+    /// and says why when they aren't, with the names still typed. Closed meanwhile, the page
+    /// says it.
+    #[test]
+    fn the_rename_dialog_waits_for_the_answer() {
+        let mut app = super::App { hostname_open: true, hostname_saving: true, ..Default::default() };
+        super::names_saved(&mut app, Err("The admin password wasn't given.".into()));
+        assert!(app.hostname_open && !app.hostname_saving);
+        assert_eq!(app.hostname_failure, "The admin password wasn't given.");
+        assert!(app.message.is_none());
+
+        app.hostname_saving = true;
+        super::names_saved(&mut app, Ok(()));
+        assert!(!app.hostname_open);
+
+        app.hostname_saving = true;
+        super::names_saved(&mut app, Err("No polkit agent".into()));
+        assert_eq!(app.message_title, "Couldn't rename the computer");
+        assert_eq!(app.message, Some(("No polkit agent".into(), "danger")));
+    }
+
     /// The bottom edge of the first element with this accessible label.
     fn bottom(window: &MainWindow, label: &str) -> f32 {
         let e = ElementHandle::find_by_accessible_label(window, label).next().expect(label);
@@ -4990,9 +5042,128 @@ mod tests {
                 icon: "bars".into(),
                 bars: 3,
                 selected: i == selected,
+                stop: i == selected,
                 ..Default::default()
             })
             .collect()
+    }
+
+    /// A list is one stop for Tab (↑↓ move in it): Tab goes from the selected row to the
+    /// details, past the other rows (U2-4: Forget was the 17th Tab with four networks).
+    #[test]
+    fn a_list_is_one_tab_stop() {
+        let window = window();
+        window.set_page("wifi".into());
+        let section = super::Section { title: "AVAILABLE".into(), rows: super::model(wifi_rows(6, 2)) };
+        window.set_sections(super::model(vec![section]));
+        let forget =
+            super::Action { id: "forget".into(), label: "Forget".into(), kind: "danger".into(), enabled: true };
+        window.set_has_details(true);
+        window.set_details(super::Details {
+            title: "Network 2".into(),
+            actions: super::model(vec![forget]),
+            ..Default::default()
+        });
+        mock_elapsed_time(Duration::from_millis(50));
+        let rows: Vec<String> = (0..6).map(|i| format!("Network {i}, WPA2 · 5 GHz")).collect();
+        let mut stops = Vec::new();
+        for _ in 0..40 {
+            press(&window, Key::Tab);
+            if let Some(i) = rows.iter().position(|r| ring_on(&window, r)) {
+                stops.push(i);
+            }
+            if ring_on(&window, "Forget") {
+                break;
+            }
+        }
+        assert!(ring_on(&window, "Forget"), "Tab never reached the details");
+        assert_eq!(stops, [2], "only the selected row is a stop");
+    }
+
+    /// A confirmation opens on a button, so Enter answers it at once (U2-2): on Cancel when the
+    /// action loses something, on the action otherwise.
+    #[test]
+    fn a_confirmation_opens_on_its_safe_button() {
+        let window = window();
+        let got = Rc::new(RefCell::new(Vec::new()));
+        let g = got.clone();
+        window.on_confirm_cancelled(move || g.borrow_mut().push("cancelled"));
+        let g = got.clone();
+        window.on_confirm_accepted(move || g.borrow_mut().push("accepted"));
+        for (button, destructive) in [("Forget", true), ("Update", false)] {
+            window.set_confirm_title(format!("{button}?").into());
+            window.set_confirm_button(button.into());
+            window.set_confirm_destructive(destructive);
+            window.set_confirm_open(true);
+            mock_elapsed_time(Duration::from_millis(20));
+            press(&window, Key::Return);
+            window.set_confirm_open(false);
+            mock_elapsed_time(Duration::from_millis(50));
+        }
+        assert_eq!(*got.borrow(), ["cancelled", "accepted"]);
+    }
+
+    /// The window's letter keys work alone, not with Ctrl or Alt (U2-8): Ctrl+E isn't Edit. And
+    /// Del removes a keyboard layout only from its row, not from a slider further down.
+    #[test]
+    fn letter_keys_and_delete_keep_to_themselves() {
+        let window = window();
+        let got = Rc::new(RefCell::new(Vec::new()));
+        let g = got.clone();
+        window.on_action(move |id| g.borrow_mut().push(id.to_string()));
+        let g = got.clone();
+        window.on_input_act(move |verb, _, _| g.borrow_mut().push(verb.to_string()));
+        window.set_page("wifi".into());
+        window.set_has_details(true);
+        for modifier in [Key::Control, Key::Alt] {
+            window.window().dispatch_event(WindowEvent::KeyPressed { text: modifier.into() });
+            press(&window, "e");
+            window.window().dispatch_event(WindowEvent::KeyReleased { text: modifier.into() });
+        }
+        assert!(got.borrow().is_empty(), "{:?}", got.borrow());
+        press(&window, "e");
+        assert_eq!(*got.borrow(), ["edit"]);
+        got.borrow_mut().clear();
+        window.set_page("keyboard".into());
+        press(&window, Key::Delete);
+        assert!(got.borrow().is_empty(), "{:?}", got.borrow());
+    }
+
+    /// What went wrong away from Network's pages shows on the page it was done from (U2-1):
+    /// renaming the computer on System, a setting on Settings.
+    #[test]
+    fn a_message_shows_on_any_page() {
+        let window = window();
+        let text = "The admin password wasn't given.";
+        window.set_message_tone("danger".into());
+        window.set_message_title("Couldn't rename the computer".into());
+        window.set_message(text.into());
+        for page in ["system", "settings", "bluetooth", "wifi"] {
+            window.set_page(page.into());
+            mock_elapsed_time(Duration::from_millis(50));
+            let label = format!("Couldn't rename the computer {text}");
+            assert_eq!(ElementHandle::find_by_accessible_label(&window, &label).count(), 1, "{page}");
+        }
+    }
+
+    /// F6 into a page with nothing to focus (Night light without hyprsunset) leaves the focus,
+    /// and its ring, on the sidebar's page instead of on nothing (U2-11).
+    #[test]
+    fn f6_into_a_greyed_out_page_stays_in_the_sidebar() {
+        let window = window();
+        let entries = super::nav_entries(&super::App::default());
+        window.set_nav_groups(super::model(super::nav::groups(&entries, "", "night-light", &[])));
+        window.set_page("night-light".into());
+        mock_elapsed_time(Duration::from_millis(50));
+        let label = nav_label(&window, "night-light");
+        press(&window, Key::F6);
+        assert!(ring_on(&window, &label));
+        press(&window, Key::F6);
+        mock_elapsed_time(Duration::from_millis(200));
+        assert!(ring_on(&window, &label), "the focus went nowhere");
+        // Tab still goes on from there as before.
+        press(&window, Key::Tab);
+        assert!(!ring_on(&window, &label));
     }
 
     /// In the smallest window, Wi-Fi keeps its hint bar, the button under the list and a

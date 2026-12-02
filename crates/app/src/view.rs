@@ -444,6 +444,8 @@ pub fn build(snapshot: Option<&Snapshot>, error: Option<&lituus_nm::Error>, stat
             && row_name(snapshot, id).is_none()
     });
     let selected = picked.or_else(|| view.row_ids.first().cloned().filter(|_| out_of_range.is_none()));
+    // The list's one stop for Tab (the arrows move inside it).
+    let stop = selected.clone().or_else(|| view.row_ids.first().cloned());
     view.sections = rows
         .into_iter()
         .filter(|(_, rows)| !rows.is_empty())
@@ -453,6 +455,7 @@ pub fn build(snapshot: Option<&Snapshot>, error: Option<&lituus_nm::Error>, stat
                 rows.into_iter()
                     .map(|r| Row {
                         selected: selected.as_deref() == Some(r.id.as_str()),
+                        stop: stop.as_deref() == Some(r.id.as_str()),
                         id: s(r.id),
                         name: s(r.name),
                         meta: s(r.meta),

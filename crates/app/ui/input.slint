@@ -189,9 +189,12 @@ component LayoutItem inherits Focusable {
     accessible-action-default => { chosen(); }
     // A click takes the focus too, so Alt+↑↓ and Del move the layout and not a slider.
     activated => { root.chosen(); root.focus(); }
+    // One stop for Tab: the arrows move inside the list.
+    tab-stop: entry.selected;
     key(event) => {
         // The window moves the selection or the layout; the focus goes with it.
         if event.text == Key.UpArrow || event.text == Key.DownArrow { Focus.key = "layouts:selected"; }
+        if event.text == Key.Delete { root.remove(); return accept; }
         reject
     }
     HorizontalLayout {
@@ -567,7 +570,8 @@ export component MousePage inherits VerticalLayout {
                     for section in root.view.sections: VerticalLayout {
                         spacing: 0;
                         SectionLabel { text: section.title; height: 30px; vertical-alignment: center; }
-                        for r in section.rows: PointerRow { entry: r; chosen => { root.act("select", r.id, 0); } }
+                        // One stop for Tab: the arrows move inside the list.
+                        for r in section.rows: PointerRow { entry: r; tab-stop: r.selected; chosen => { root.act("select", r.id, 0); } }
                     }
                     Rectangle { vertical-stretch: 1; min-height: 12px; }
                     HorizontalLayout {

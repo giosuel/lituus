@@ -1412,6 +1412,7 @@ export component Editor inherits Rectangle {
     if root.asking: Modal {
         card-width: 440px;
         label: "Discard your changes?";
+        description: root.new ? "The new connection hasn't been saved." : "Your changes to " + root.title + " haven't been applied.";
         dismissed => { root.asking = false; }
         DialogTitle { text: "Discard your changes?"; }
         Text {
@@ -1421,7 +1422,7 @@ export component Editor inherits Rectangle {
             wrap: word-wrap;
         }
         DialogButtons {
-            Button { label: "Keep editing"; button-height: Size.button-dialog; clicked => { root.asking = false; } }
+            Button { label: "Keep editing"; autofocus: true; button-height: Size.button-dialog; clicked => { root.asking = false; } }
             Button { label: "Discard"; kind: "destructive"; button-height: Size.button-dialog; clicked => { root.asking = false; root.back(); } }
         }
     }

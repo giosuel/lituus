@@ -686,11 +686,12 @@ export component ShortcutDeleteDialog inherits Modal {
     callback act(string, string);
     card-width: 440px;
     label: root.view.deleting;
+    description: root.view.deleting-text;
     dismissed => { root.act("delete-no", ""); }
     DialogTitle { text: root.view.deleting; }
     Text { text: root.view.deleting-text; color: Theme.muted; font-size: Type.body; wrap: word-wrap; }
     DialogButtons {
-        Button { label: "Cancel"; button-height: Size.button-dialog; clicked => { root.act("delete-no", ""); } }
+        Button { label: "Cancel"; autofocus: true; button-height: Size.button-dialog; clicked => { root.act("delete-no", ""); } }
         Button { label: "Delete"; kind: "destructive"; button-height: Size.button-dialog; clicked => { root.act("delete-yes", ""); } }
     }
 }

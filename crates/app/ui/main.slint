@@ -39,14 +39,16 @@ export { Theme, Type, Size, Focus, Setup, SetupStep, Highlight, ChipLine, Palett
 
 /// icon: "bars" (signal bars), or an icon name. tone: "accent", "danger", "muted", "faint".
 /// indent: a port under its bridge or bond, or a VLAN under its device.
-export struct Row { id: string, name: string, meta: string, tone: string, icon: string, bars: int, secure: bool, selected: bool, indent: bool }
+/// stop: the list's one stop for Tab (the selected row, or the first when none is).
+export struct Row { id: string, name: string, meta: string, tone: string, icon: string, bars: int, secure: bool, selected: bool, stop: bool, indent: bool }
 export struct Section { title: string, rows: [Row] }
 export struct HostRow { name: string, address: string, since: string }
 /// A part of the window, in its coordinates.
 struct Area { x: length, y: length, width: length, height: length }
 
 // Space selects it, Enter selects it and connects (the window's Enter, for the selection), and
-// the arrow keys move the selection, taking the focus along.
+// the arrow keys move the selection, taking the focus along. The list is one stop for Tab, so
+// Tab goes on to the details.
 component ListRow inherits Focusable {
     in property <Row> entry;
     /// Whether the selected row scrolls into view (after a move with the keyboard).
@@ -60,6 +62,7 @@ component ListRow inherits Focusable {
     ring-gap: -2px;
     focus-key: "row:" + entry.id;
     selected-key: entry.selected ? "list:selected" : "";
+    tab-stop: entry.stop;
     background: entry.selected ? Theme.accent-soft-bg : self.has-hover ? Theme.hover : transparent;
     accessible-role: list-item;
     accessible-label: entry.name + ", " + entry.meta;
@@ -271,6 +274,9 @@ export component MainWindow inherits Window {
     callback hostname-name-edited(string);
     callback hostname-network-edited();
     in property <string> hostname-error;
+    /// Why saving failed (the admin password wasn't given, say); the dialog stays open with it.
+    in property <string> hostname-failure;
+    in property <bool> hostname-saving;
     // The hotspot page.
     in property <bool> hotspot-available;
     in property <bool> hotspot-on;
@@ -447,10 +453,12 @@ export component MainWindow inherits Window {
             if event.modifiers.control && (event.text == "k" || event.text == "K") { root.palette-open(); return accept; }
             // From the page (or no control) to the sidebar's pages; the sidebar sends it back.
             if event.text == Key.F6 { root.nav-list-focus-requests += 1; return accept; }
-            // The Keyboard page: Alt+↑↓ moves the selected layout, Del removes it.
+            // The Keyboard page: Alt+↑↓ moves the selected layout. (Del removes one from its row
+            // only: on a slider it removed the selected layout.)
             if root.page == "keyboard" && event.modifiers.alt && event.text == Key.UpArrow { root.input-act("layout-up", "", 0); return accept; }
             if root.page == "keyboard" && event.modifiers.alt && event.text == Key.DownArrow { root.input-act("layout-down", "", 0); return accept; }
-            if root.page == "keyboard" && event.text == Key.Delete { root.input-act("layout-remove-selected", "", 0); return accept; }
+            // The letter keys only alone: Ctrl+E or Alt+P are someone else's.
+            if event.modifiers.control || event.modifiers.alt || event.modifiers.meta { return reject; }
             if event.text == "/" && root.page == "shortcuts" { root.shortcuts-search-requests += 1; return accept; }
             if event.text == "/" && root.page == "wallpaper" { root.wallpaper-search-requests += 1; return accept; }
             if event.text == Key.F2 && root.page == "system" { root.hostname-clicked(); return accept; }
@@ -472,8 +480,9 @@ export component MainWindow inherits Window {
                 // Enter or a click opens the page; the window's keys work there. (A keyboard user
                 // keeps the focus on the page's item: Focusable takes it back.)
                 navigate(id) => { root.navigate(id); keys.focus(); }
-                // F6: to the page's first control, as Tab from just before the page would.
-                leave => { page-start.focus(); Focus.keyboard = true; Focus.step(true); }
+                // F6: to the page's first control, as Tab from just before the page would. A page
+                // with nothing to focus (greyed out) sends it back here (page-end).
+                leave => { root.f6-stepping = true; f6-done.running = true; page-start.focus(); Focus.keyboard = true; Focus.step(true); }
                 fold(id) => { root.nav-fold(id); }
                 open-search => { root.palette-open(); }
                 airplane-toggled => { root.airplane-toggled(); }
@@ -494,6 +503,17 @@ export component MainWindow inherits Window {
                     padding-right: 22px;
                     spacing: 14px;
                     if root.banner != "": Notice { tone: "warn"; text: root.banner; dismissible: false; }
+                    // What went wrong with something done from here or from the sidebar, the
+                    // palette or a dialog: renaming the computer, Airplane mode, a setting that
+                    // couldn't be saved. Network's pages show it in their list instead.
+                    if root.message != "" && !root.network-page: Notice {
+                        tone: root.message-tone;
+                        title: root.message-title;
+                        text: root.message;
+                        action: root.message-action;
+                        action-clicked => { root.message-action-clicked(); }
+                        dismissed => { root.dismiss-message(); }
+                    }
                     // Network's pages: Wi-Fi, Wired, VPN and Hotspot, each with its hero.
                     if root.network-page: network-hero := Hero {
                         // With nothing on the page (Wi-Fi off, no VPN yet, no Wi-Fi card for a
@@ -822,6 +842,7 @@ export component MainWindow inherits Window {
                         narrow: root.window-width / Type.scale < 1600px;
                         view: root.apps;
                         query <=> root.apps-query;
+                        follow-selection <=> root.follow-selection;
                         act(verb, arg) => { root.apps-act(verb, arg); }
                     }
                     if root.page == "default-apps": DefaultAppsPage {
@@ -1030,6 +1051,15 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
+                // After the page's last control, and a stop only for F6's step: reached when the
+                // page has nothing to focus (a greyed-out page), it gives the focus back to the
+                // sidebar, ring and all, instead of to nothing.
+                page-end := FocusScope {
+                    height: 0;
+                    focus-on-tab-navigation: root.f6-stepping;
+                    focus-on-click: false;
+                    focus-gained => { root.f6-stepping = false; root.nav-list-focus-requests += 1; }
+                }
                 // Keyboard hints: only the keys that work on the page and in its state (Rust
                 // works them out).
                 Rectangle {
@@ -1107,17 +1137,28 @@ export component MainWindow inherits Window {
         triggered => { root.take-keys(); }
     }
 
+    // F6's step from the sidebar into the page is under way (see page-end).
+    property <bool> f6-stepping;
+    f6-done := Timer {
+        interval: 100ms;
+        running: false;
+        triggered => { self.running = false; root.f6-stepping = false; }
+    }
+
     // The confirmation dialog, over everything. Nothing is typed in it, so a click beside it
     // cancels it.
     if root.confirm-open: Modal {
         card-width: 420px;
         label: root.confirm-title;
+        description: root.confirm-text;
         dismissed => { root.confirm-cancelled(); keys.focus(); }
         DialogTitle { text: root.confirm-title; }
         Text { text: root.confirm-text; color: Theme.muted; font-size: Type.body; wrap: word-wrap; }
+        // Enter works at once: on Cancel when the action loses something (Forget, Delete), on the
+        // action otherwise.
         DialogButtons {
-            Button { label: "Cancel"; button-height: Size.button-dialog; clicked => { root.confirm-cancelled(); keys.focus(); } }
-            Button { label: root.confirm-button; kind: root.confirm-destructive ? "destructive" : "primary"; button-height: Size.button-dialog; clicked => { root.confirm-accepted(); keys.focus(); } }
+            Button { label: "Cancel"; autofocus: root.confirm-destructive; button-height: Size.button-dialog; clicked => { root.confirm-cancelled(); keys.focus(); } }
+            Button { label: root.confirm-button; autofocus: !root.confirm-destructive; kind: root.confirm-destructive ? "destructive" : "primary"; button-height: Size.button-dialog; clicked => { root.confirm-accepted(); keys.focus(); } }
         }
     }
 
@@ -1141,9 +1182,10 @@ export component MainWindow inherits Window {
         }
         if Setup.error != "": Notice { tone: "danger"; compact: true; text: Setup.error; dismissible: false; }
         DialogButtons {
-            Button { label: "Not now"; button-height: Size.button-dialog; clicked => { Setup.shown = false; keys.focus(); } }
+            Button { label: "Not now"; autofocus: !Setup.ready; button-height: Size.button-dialog; clicked => { Setup.shown = false; keys.focus(); } }
             Button {
                 label: Setup.working ? "Setting up…" : "Set up";
+                autofocus: Setup.ready;
                 kind: "primary";
                 enabled: !Setup.working && Setup.ready;
                 button-height: Size.button-dialog;
@@ -1325,7 +1367,7 @@ export component MainWindow inherits Window {
                 autofocus: true;
                 label: "Name";
                 edited => { root.hostname-name-edited(self.text); }
-                accepted => { if root.hostname-error == "" { root.hostname-save(); keys.focus(); } }
+                accepted => { if root.hostname-error == "" && !root.hostname-saving { root.hostname-save(); } }
             }
             Text { text: "What this page and Bluetooth devices show. Any words, such as Giosuel's desk."; color: Theme.muted; font-size: Type.note; wrap: word-wrap; }
         }
@@ -1337,7 +1379,7 @@ export component MainWindow inherits Window {
                 label: "Network name";
                 invalid: root.hostname-error != "";
                 edited => { root.hostname-network-edited(); }
-                accepted => { if root.hostname-error == "" { root.hostname-save(); keys.focus(); } }
+                accepted => { if root.hostname-error == "" && !root.hostname-saving { root.hostname-save(); } }
             }
             Text {
                 text: root.hostname-error != "" ? root.hostname-error : "What your router and other computers see: letters a–z, digits and hyphens.";
@@ -1346,12 +1388,15 @@ export component MainWindow inherits Window {
                 wrap: word-wrap;
             }
         }
+        if root.hostname-failure != "": Notice { tone: "danger"; compact: true; title: "Couldn't rename the computer"; text: root.hostname-failure; dismissible: false; }
         HorizontalLayout {
             padding-top: 6px;
             spacing: 8px;
             Text { text: "Saving asks for an admin password"; color: Theme.faint; font-size: Type.note; vertical-alignment: center; horizontal-stretch: 1; }
             Button { label: "Cancel"; button-height: Size.button-dialog; horizontal-stretch: 0; clicked => { root.hostname-cancelled(); keys.focus(); } }
-            Button { label: "Save"; kind: "primary"; button-height: Size.button-dialog; horizontal-stretch: 0; enabled: root.hostname-error == ""; clicked => { root.hostname-save(); keys.focus(); } }
+            // It stays open until the names are saved, so a refusal is said here, with the names
+            // still typed.
+            Button { label: root.hostname-saving ? "Saving…" : "Save"; kind: "primary"; button-height: Size.button-dialog; horizontal-stretch: 0; enabled: root.hostname-error == "" && !root.hostname-saving; clicked => { root.hostname-save(); } }
         }
     }
 

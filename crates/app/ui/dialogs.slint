@@ -87,6 +87,7 @@ export component TextField inherits Rectangle {
                 single-line: true;
                 enabled: root.enabled;
                 accessible-label: root.label;
+                accessible-placeholder-text: root.placeholder;
                 accepted => {
                     root.typed = false;
                     root.accepted();
@@ -546,6 +547,8 @@ export component Modal inherits Rectangle {
     /// 0 for a dialog that draws to its edges (a band at the top) and pads its own parts.
     in property <length> card-padding: 24px;
     in property <string> label;
+    /// What the dialog asks or says, read after its label when it opens.
+    in property <string> description;
     callback dismissed();
     // Its place among the dialogs opened: the window asks the one on top (the last opened) to take
     // the keyboard back when the focus fell out of it (Focus.to-dialog).
@@ -577,6 +580,7 @@ export component Modal inherits Rectangle {
         // Slint (1.18) has no dialog role; this is the nearest, and the one place to change.
         accessible-role: groupbox;
         accessible-label: root.label;
+        accessible-description: root.description;
         TouchArea {}
         // The dialog takes the keyboard (a field in it that asks for focus gets it after this),
         // so the page underneath gets no keys, and Esc from a field ends here: the window's own
@@ -586,6 +590,7 @@ export component Modal inherits Rectangle {
                 Focus.dialogs += 1;
                 root.order = Focus.dialogs;
                 self.focus();
+                Focus.dialogs-ready += 1;
             }
             // Not a stop for Tab of its own: Shift+Tab from the first control goes round.
             focus-on-tab-navigation: false;
@@ -625,6 +630,8 @@ export component JoinDialog inherits Modal {
     callback cancelled();
     // Open networks (a hidden one with "None") need no password.
     property <bool> needs-password: root.mode != "hidden" || root.security != 0;
+    // Enter was pressed on a password that doesn't fit yet: the field and its hint turn red.
+    property <bool> tried;
 
     label: root.title;
     card-spacing: 16px;
@@ -665,12 +672,14 @@ export component JoinDialog inherits Modal {
             password: true;
             autofocus: root.mode != "hidden";
             label: "Password";
-            accepted => { if root.valid { root.accepted(); } }
+            invalid: root.tried && !root.valid;
+            edited => { root.tried = false; }
+            accepted => { if root.valid { root.accepted(); } else { root.tried = true; } }
         }
         if root.error != "": Text { text: root.error; color: Theme.danger; font-size: Type.note; wrap: word-wrap; }
         if root.error == "" && root.password-hints[root.security] != "": Text {
             text: root.password-hints[root.security];
-            color: Theme.faint;
+            color: root.tried && !root.valid ? Theme.danger : Theme.faint;
             font-size: Type.note;
         }
     }

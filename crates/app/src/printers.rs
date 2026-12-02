@@ -379,6 +379,14 @@ pub fn remove_question(state: &State) -> Option<(String, String, String)> {
     ))
 }
 
+/// ↑↓ from the page: the next or previous printer.
+pub fn move_selection(state: &mut State, delta: i32) {
+    let printers = &state.read.snapshot.printers;
+    let Some(current) = selected(state).and_then(|p| printers.iter().position(|q| q.name == p.name)) else { return };
+    let next = (current as i64 + i64::from(delta)).clamp(0, printers.len() as i64 - 1) as usize;
+    state.selected = Some(printers[next].name.clone());
+}
+
 fn selected(state: &State) -> Option<&Printer> {
     let printers = &state.read.snapshot.printers;
     let by_name = |n: &str| printers.iter().find(|p| p.name == n);
@@ -1150,6 +1158,24 @@ pub(crate) mod tests {
         assert!(!v.color_enabled && v.color == 1 && v.color_note == "This printer prints in black only");
         assert!(v.is_default && v.can_test && v.can_change);
         assert_eq!(status(&sample()), "2");
+    }
+
+    /// ↑↓ go through the printers from the one shown (the default before one is picked), and stop
+    /// at the ends.
+    #[test]
+    fn the_arrows_go_through_the_printers() {
+        let mut state = sample();
+        let names: Vec<String> = state.read.snapshot.printers.iter().map(|p| p.name.clone()).collect();
+        move_selection(&mut state, -10);
+        assert_eq!(state.selected.as_deref(), Some(names[0].as_str()));
+        move_selection(&mut state, 1);
+        assert_eq!(state.selected.as_deref(), Some(names[1].as_str()));
+        move_selection(&mut state, 10);
+        assert_eq!(state.selected.as_ref(), names.last());
+        let v = view(&state);
+        let selected: Vec<_> =
+            slint::Model::iter(&v.printers).filter(|r| r.selected).map(|r| r.id.to_string()).collect();
+        assert_eq!(selected.as_slice(), &names[names.len() - 1..]);
     }
 
     #[test]
