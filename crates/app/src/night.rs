@@ -613,16 +613,19 @@ pub fn view(state: &State) -> NightView {
             lon.abs()
         )
     } else {
-        "The time zone has no place; type one".to_owned()
+        // There's nowhere to type until Manual is chosen (U1-10).
+        "The time zone has no place: choose Manual to enter one".to_owned()
     });
     v.latitude = s(format!("{lat:.2}"));
     v.longitude = s(format!("{lon:.2}"));
     v.refused = state.refused;
     v.from = s(&state.from);
     v.to = s(&state.to);
-    v.tonight = s(t
-        .map(|(on, off)| format!("{} to {}", time_text(on), time_text(off)))
-        .unwrap_or_else(|| "The sun doesn't set or rise today".into()));
+    let placed = state.manual.is_some() || state.zone_place.is_some();
+    v.tonight = s(t.map(|(on, off)| format!("{} to {}", time_text(on), time_text(off))).unwrap_or_else(|| {
+        // Without a place there are no times, which isn't the sun staying up (U1-10).
+        if placed { "The sun doesn't set or rise today" } else { "Needs a place" }.into()
+    }));
     // Without hyprsunset: the same cards, greyed out, under an alert (D-84).
     if !state.installed {
         v.state = s("missing");

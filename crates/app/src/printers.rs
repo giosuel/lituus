@@ -710,12 +710,14 @@ fn real(state: &State) -> usize {
     state.read.snapshot.printers.iter().filter(|p| p.driver != Driver::Pdf).count()
 }
 
-/// The sidebar's status: how many printers, "off" without CUPS.
+/// The sidebar's status: how many printers; without CUPS, the words the other pages use for a
+/// program that isn't there: "missing" (Night light) or "Not running" (Sound). "off" is for
+/// switches only.
 pub fn status(state: &State) -> String {
     if !state.loaded {
         String::new()
     } else if state.read.not_running {
-        "off".into()
+        if state.read.installed { "Not running" } else { "missing" }.into()
     } else {
         match real(state) {
             0 => String::new(),
@@ -933,7 +935,8 @@ pub fn view(state: &State) -> PrintersView {
         .unwrap_or_default());
     if read.not_running {
         v.state = s("no-cups");
-        v.sub = s("Not running");
+        // "Not running" said nothing true under "CUPS isn't installed".
+        v.sub = s(if read.installed { "Not running" } else { "Not installed" });
         v.installed = read.installed;
         // Not installed: what's missing, and no install command (the owner, 2026-12-01, D-84).
         v.command = s(if read.installed { "sudo systemctl enable --now cups.socket" } else { "" });
@@ -1208,11 +1211,12 @@ pub(crate) mod tests {
         state.read.installed = true;
         let v = view(&state);
         assert_eq!((v.state.as_str(), v.command.as_str()), ("no-cups", "sudo systemctl enable --now cups.socket"));
-        assert_eq!(status(&state), "off");
+        assert_eq!(status(&state), "Not running");
         // Not installed: no install command (D-84), and Add a printer is greyed out.
         state.read.installed = false;
         let v = view(&state);
         assert_eq!((v.state.as_str(), v.command.as_str(), v.can_change), ("no-cups", "", false));
+        assert_eq!(status(&state), "missing");
         assert_eq!(view(&State::default()).state, "loading");
     }
 

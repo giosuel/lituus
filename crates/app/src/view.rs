@@ -833,8 +833,8 @@ fn wired_hero(snap: &Snapshot) -> NetHero {
     let devices: Vec<&Device> = snap.devices.iter().filter(|d| d.kind == DeviceKind::Ethernet).collect();
     let profiles =
         match snap.connections.iter().filter(|c| c.kind == ConnectionKind::Ethernet && c.port.is_none()).count() {
-            0 => "no saved profiles".to_owned(),
-            n => count(n, "saved profile", "saved profiles"),
+            0 => "no saved connections".to_owned(),
+            n => count(n, "saved connection", "saved connections"),
         };
     if let Some((device, active)) = active_on(snap, DeviceKind::Ethernet) {
         let connected = active.state == ActiveState::Activated;
@@ -861,7 +861,7 @@ fn wired_hero(snap: &Snapshot) -> NetHero {
     let (sub, name, meta) = if unplugged {
         ("Cable unplugged", "Cable unplugged", "Plug in a cable to connect")
     } else {
-        ("Cable plugged in", "Not connected", "Pick a profile below to connect")
+        ("Cable plugged in", "Not connected", "Pick a connection below to connect")
     };
     NetHero {
         sub: format!("{sub} · {profiles}"),
@@ -1140,7 +1140,8 @@ fn icon_for(c: &SavedConnection) -> &'static str {
 fn wired_page(snap: &Snapshot, view: &mut View) -> Vec<(String, Vec<RowData>)> {
     view.show_add = true;
     view.show_search = false;
-    view.bottom_label = "Add a wired profile…".into();
+    // "connection", as its + and its details say (U1-10).
+    view.bottom_label = "Add a wired connection…".into();
     view.net_hero = wired_hero(snap);
     let devices = snap.devices.iter().filter(|d| d.kind == DeviceKind::Ethernet).count();
     if devices > 0 {
@@ -2680,10 +2681,13 @@ pub(crate) mod tests {
         );
         assert_eq!(view.sections[1].rows.row_data(0).unwrap().meta, "Saved · only on enx00e04c");
         assert_eq!(view.count, "1 wired device");
-        assert_eq!(view.bottom_label, "Add a wired profile…");
+        assert_eq!(view.bottom_label, "Add a wired connection…");
         assert!(!view.show_search);
         let hero = &view.net_hero;
-        assert_eq!((hero.sub.as_str(), hero.name.as_str()), ("Cable unplugged · 2 saved profiles", "Cable unplugged"));
+        assert_eq!(
+            (hero.sub.as_str(), hero.name.as_str()),
+            ("Cable unplugged · 2 saved connections", "Cable unplugged")
+        );
         assert_eq!(hero.detail, "enp3s0   54:E1:AD:7C:20:9B");
         // What to do is a hint, not a state, so it isn't in the accent.
         assert_eq!((hero.meta.as_str(), hero.tone), ("Plug in a cable to connect", "muted"));

@@ -477,6 +477,7 @@ export component MainWindow inherits Window {
                 settings-current: root.page == "settings";
                 airplane: root.airplane;
                 list-focus-requests: root.nav-list-focus-requests;
+                reveal-requests: root.sidebar-reveals;
                 // Enter or a click opens the page; the window's keys work there. (A keyboard user
                 // keeps the focus on the page's item: Focusable takes it back.)
                 navigate(id) => { root.navigate(id); keys.focus(); }
@@ -1137,6 +1138,11 @@ export component MainWindow inherits Window {
         triggered => { root.take-keys(); }
     }
 
+    // The sidebar shows the current page after each change of page (U1-3: Accessibility was
+    // below the fold at 2000 × 1070).
+    property <int> sidebar-reveals;
+    changed page => { self.sidebar-reveals += 1; }
+
     // F6's step from the sidebar into the page is under way (see page-end).
     property <bool> f6-stepping;
     f6-done := Timer {
@@ -1369,7 +1375,7 @@ export component MainWindow inherits Window {
                 edited => { root.hostname-name-edited(self.text); }
                 accepted => { if root.hostname-error == "" && !root.hostname-saving { root.hostname-save(); } }
             }
-            Text { text: "What this page and Bluetooth devices show. Any words, such as Giosuel's desk."; color: Theme.muted; font-size: Type.note; wrap: word-wrap; }
+            Text { text: "What this page and Bluetooth devices show. Any words, such as Kitchen laptop."; color: Theme.muted; font-size: Type.note; wrap: word-wrap; }
         }
         FormRow {
             label: "Network name";

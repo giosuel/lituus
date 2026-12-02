@@ -3,7 +3,7 @@
 // the cards below it.
 import { Theme, Type, Size } from "theme.slint";
 import { Icon, Logo, Spinner } from "icons.slint";
-import { Button, IconButton, Switch, SectionLabel, Notice, Focusable, Scroll, Focus, Badge } from "controls.slint";
+import { Button, IconButton, Switch, SectionLabel, Notice, Focusable, Scroll, Focus, Badge, Link } from "controls.slint";
 
 /// sub: a short status on the right ("Home", "2 on", "45%"), and `spoken`, the same as a screen
 /// reader says it ("2 connected"). open: an item showing its sub-items, on one of their pages.
@@ -28,8 +28,11 @@ component NavButton inherits Rectangle {
     /// and a count that goes up with each request.
     in property <int> want-place;
     in property <int> want-serial;
+    /// The page changed: the current one scrolls into the list's view (see Sidebar).
+    in property <bool> revealing;
     callback clicked();
     callback fold-clicked();
+    callback reveal(length, length);
     /// An arrow key: the page at this place is to take the focus.
     callback want(int);
     /// A page that can't be opened is pointed at, or reached with the keyboard (true), or no
@@ -54,6 +57,12 @@ component NavButton inherits Rectangle {
             Focus.keyboard = true;
             body.focus();
         }
+    }
+    // Once it's laid out (the sidebar is made anew after each change).
+    Timer {
+        interval: 1ms;
+        running: root.revealing && root.item.current;
+        triggered => { root.reveal(root.absolute-position.y, root.height); }
     }
     body := Focusable {
         x: root.item.indent ? 20px : 0;
@@ -143,6 +152,12 @@ export component Sidebar inherits Rectangle {
     in property <bool> airplane;
     /// Incremented to move it to the list of pages (F6 from the page).
     in property <int> list-focus-requests;
+    /// Incremented when the page changes (a click, Ctrl K, the tray): the list scrolls to the
+    /// current page once, so a page below the fold shows where you are; between changes, the
+    /// list stays where you scrolled it.
+    in property <int> reveal-requests;
+    property <bool> revealing;
+    changed reveal-requests => { root.revealing = true; }
     /// F6 in the sidebar: the page is to take the focus.
     callback leave();
     callback navigate(string);
@@ -225,6 +240,8 @@ export component Sidebar inherits Rectangle {
                         item: item;
                         want-place: root.want-place;
                         want-serial: root.want-serial;
+                        revealing: root.revealing;
+                        reveal(top, size) => { page-list.reveal(top, size); root.revealing = false; }
                         clicked => { root.navigate(item.id); }
                         fold-clicked => { root.fold(item.id); }
                         want(place) => { root.want-place = place; root.want-serial += 1; }
@@ -637,6 +654,7 @@ export component SetupButton inherits Button {
 export component SetupStepRow inherits Rectangle {
     in property <SetupStep> step;
     callback toggled();
+    property <bool> copied;
     border-radius: 10px;
     border-width: 1px;
     border-color: Theme.border2;
@@ -674,8 +692,23 @@ export component SetupStepRow inherits Rectangle {
                 padding-right: 12px;
                 spacing: 4px;
                 Text { text: root.step.comment; color: Theme.faint; font-size: Type.note; font-family: "JetBrains Mono"; wrap: word-wrap; }
-                Text { text: root.step.line; color: Theme.accent; font-size: Type.note; font-family: "JetBrains Mono"; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: root.step.line; color: Theme.accent; font-size: Type.note; font-family: "JetBrains Mono"; wrap: word-wrap; horizontal-stretch: 1; }
+                    // For a config Lituus can't add it to (elsewhere, or none yet): the line to
+                    // put there by hand, with its comment.
+                    Link {
+                        text: root.copied ? "Copied" : "Copy";
+                        font-size: Type.note;
+                        clicked => {
+                            line-field.select-all();
+                            line-field.copy();
+                            root.copied = true;
+                        }
+                    }
+                }
             }
+            line-field := TextInput { visible: false; width: 0; height: 0; text: root.step.comment + "\n" + root.step.line + "\n"; read-only: true; }
         }
     }
 }

@@ -1394,8 +1394,12 @@ pub fn mouse_view(state: &State, bt: &[lituus_bt::Device]) -> MouseView {
     match &state.selected {
         Selected::Mice => {
             v.title = s("Every mouse");
-            let total = state.of_kind(false).count();
-            v.status = s(match (total, users(false)) {
+            // Mice as the header counts them: a keyboard's own pointer isn't one, though these
+            // apply to it too ("1 mouse" above, "Used by 2 mice" here, U1-10).
+            let mice = || state.of_kind(false).filter(|p| p.kind() != Kind::KeyboardPart);
+            let total = mice().count();
+            let users = mice().filter(|p| state.own(&p.name).is_none()).count();
+            v.status = s(match (total, users) {
                 (0, _) => "No mouse connected. These apply to any mouse you connect.".to_owned(),
                 (_, 0) => "Every mouse here has its own settings; these apply to any other you connect.".to_owned(),
                 (_, n) => format!("Used by {}", plural(n, "mouse", "mice")),
@@ -1777,7 +1781,8 @@ B: PROP=5
         assert_eq!(v.sub, "1 mouse · no touchpad");
         assert_eq!(v.hero.name, "Logitech MX Master 3S");
         assert_eq!(v.hero.meta, "Connected · Bluetooth");
-        assert_eq!(v.status, "Used by 2 mice");
+        // The keyboard's own pointer is in the list but isn't counted as a mouse, as above.
+        assert_eq!(v.status, "Used by 1 mouse");
         act(&w, &mut st, "select", "dev:logitech-mx-master-3s", 0.0);
         assert_eq!(mouse_view(&st, &[]).action, "Give it its own settings");
         // A device on the defaults has nothing of its own to change.
