@@ -173,6 +173,9 @@ pub struct Found {
     /// The package with its driver, when none is installed ("splix").
     pub needs: Option<String>,
     pub make_and_model: String,
+    /// The host that announced it ("brother.local"), so two printers of one name are told apart
+    /// (S1-10); empty for a USB one.
+    pub host: String,
 }
 
 /// IPP Everywhere (pwg-raster) or AirPrint (URF): nothing to install.
@@ -265,6 +268,7 @@ pub fn printers(services: &[Service], queues: &[Printer], loopback: i32) -> Vec<
             ppd: None,
             needs: None,
             make_and_model: s.txt.get("ty").cloned().unwrap_or_default(),
+            host: if s.interface == loopback { String::new() } else { s.host.trim_end_matches('.').to_owned() },
         })
         .collect();
     out.sort_by_key(|f| (f.added, f.name.to_lowercase()));
