@@ -81,6 +81,9 @@ pub struct State {
     /// A read is on its way; another was asked for meanwhile; when the last one started.
     pub reading: bool,
     pub again: bool,
+    /// The read asked for again also probes (the page was opened during a read): kept, so the
+    /// probe isn't lost (C1-8).
+    pub again_probe: bool,
     pub last: Option<Instant>,
 }
 
@@ -100,6 +103,7 @@ pub fn spawn(weak: slint::Weak<MainWindow>) {
 pub fn refresh(weak: &slint::Weak<MainWindow>, state: &mut State, probe: bool) {
     if state.reading {
         state.again = true;
+        state.again_probe |= probe;
         return;
     }
     state.reading = true;
@@ -123,7 +127,8 @@ pub fn refresh(weak: &slint::Weak<MainWindow>, state: &mut State, probe: bool) {
                 state.loaded = true;
                 state.reading = false;
                 if std::mem::take(&mut state.again) {
-                    refresh(&w, state, false);
+                    let probe = std::mem::take(&mut state.again_probe);
+                    refresh(&w, state, probe);
                 }
             })
         });
@@ -588,6 +593,7 @@ fn found(state: &State) -> Vec<Found> {
             ppd: ppd.clone(),
             needs: if ppd.is_none() { package.map(String::from) } else { None },
             make_and_model: title,
+            host: String::new(),
         });
     }
     rows
@@ -875,7 +881,13 @@ fn add_view(state: &State, v: &mut PrintersView) {
     v.add_rows = model(
         rows.iter()
             .map(|f| {
-                let link = if f.link == Link::Usb { "USB" } else { "Network" };
+                // A network printer says where it is: two of one name on two hosts look alike
+                // otherwise (S1-10).
+                let link = match (&f.link, f.host.as_str()) {
+                    (Link::Usb, _) => "USB".to_owned(),
+                    (_, "") => "Network".to_owned(),
+                    (_, host) => format!("Network · {host}"),
+                };
                 let (meta, action, note) = if f.added {
                     (format!("{link} · already added"), "added", String::new())
                 } else if f.driverless {
@@ -1273,13 +1285,29 @@ pub(crate) mod tests {
         assert_eq!(
             rows,
             [
-                ("Canon TS5300 series".into(), "Network · driverless, nothing to install".into(), "add".into(), true),
-                ("Brother HL-L2350DW".into(), "Network · already added".into(), "added".into(), false),
+                (
+                    "Canon TS5300 series".into(),
+                    "Network · canon.local · driverless, nothing to install".into(),
+                    "add".into(),
+                    true
+                ),
+                ("Brother HL-L2350DW".into(), "Network · brother.local · already added".into(), "added".into(), false),
                 ("Samsung ML-2160 Series".into(), "USB · needs a driver: splix".into(), "install".into(), false),
             ]
         );
         assert_eq!(v.add_rows.row_data(2).unwrap().note, "Install splix first");
         assert_eq!(v.driver_link, lituus_print::drivers::OPENPRINTING);
+    }
+
+    /// The page opened while a read runs: the read after it still probes (C1-8).
+    #[test]
+    fn a_probe_asked_for_during_a_read_is_kept() {
+        let mut state = sample();
+        state.reading = true;
+        refresh(&slint::Weak::default(), &mut state, true);
+        assert!(state.again && state.again_probe);
+        refresh(&slint::Weak::default(), &mut state, false);
+        assert!(state.again_probe, "a plain read asked for after it doesn't drop the probe");
     }
 
     #[test]
