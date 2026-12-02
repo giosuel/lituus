@@ -3,11 +3,15 @@
 //! to start (PipeWire's error state) -3, where the crate knows only 0 to 2: one such device made
 //! the whole list unreadable, and the Sound page waited for PipeWire until it recovered. Lituus
 //! doesn't use the state, so any value is read and left at its default.
+//!
+//! The same for each one's formats: an HDMI output with TrueHD or DTS-HD passthrough lists
+//! encodings the crate doesn't know (it knows 0 to 6), and one such format failed the whole list
+//! too (the Fable review's C2-1). Lituus doesn't use the formats: they're read past.
 
 use pulseaudio::protocol::port_info::{PortAvailable, PortDirection, PortInfo, PortType};
 use pulseaudio::protocol::{
-    CommandReply, ProtocolError, SinkFlags, SinkInfo, SourceFlags, SourceInfo, TagStructRead, TagStructReader,
-    TagStructWrite, TagStructWriter,
+    CommandReply, Props, ProtocolError, SinkFlags, SinkInfo, SourceFlags, SourceInfo, Tag, TagStructRead,
+    TagStructReader, TagStructWrite, TagStructWriter,
 };
 
 /// The reply to `GetSinkInfoList`.
@@ -83,7 +87,7 @@ fn sink(ts: &mut TagStructReader<'_>, version: u16) -> Result<SinkInfo, Protocol
     }
     if version >= 21 {
         for _ in 0..ts.read_u8()? {
-            sink.formats.push(ts.read()?);
+            skip_format(ts)?;
         }
     }
     Ok(sink)
@@ -122,7 +126,7 @@ fn source(ts: &mut TagStructReader<'_>, version: u16) -> Result<SourceInfo, Prot
     }
     if version >= 21 {
         for _ in 0..ts.read_u8()? {
-            source.formats.push(ts.read()?);
+            skip_format(ts)?;
         }
     }
     Ok(source)
@@ -131,6 +135,16 @@ fn source(ts: &mut TagStructReader<'_>, version: u16) -> Result<SourceInfo, Prot
 /// The state, whatever it is.
 fn any_state(ts: &mut TagStructReader<'_>) -> Result<(), ProtocolError> {
     ts.read_u32().map(drop)
+}
+
+/// A format (its tag, encoding and properties), whatever its encoding.
+fn skip_format(ts: &mut TagStructReader<'_>) -> Result<(), ProtocolError> {
+    match ts.read_tag()? {
+        Tag::FormatInfo => {}
+        other => return Err(ProtocolError::Invalid(format!("expected a format, got {other:?}"))),
+    }
+    ts.read_u8()?;
+    ts.read::<Props>().map(drop)
 }
 
 /// A device's ports and the active one's place among them.
@@ -202,6 +216,33 @@ mod tests {
         write_reply_message(&mut buf, 7, &sinks, version).unwrap();
         let (_, ours): (u32, Sinks) = read_reply_message(&mut buf.as_slice(), version).unwrap();
         assert_eq!((ours.0[0].index, ours.0[0].name.as_c_str()), (9, c"speakers"));
+    }
+
+    /// An output that lists a passthrough format the crate doesn't know (TrueHD is 7, DTS-HD 8)
+    /// leaves the list readable (the Fable review's C2-1).
+    #[test]
+    fn a_passthrough_format_leaves_the_list_readable() {
+        use pulseaudio::protocol::{FormatEncoding, FormatInfo};
+        let version = pulseaudio::protocol::MAX_VERSION;
+        let hdmi = SinkInfo {
+            index: 9,
+            name: c"hdmi".into(),
+            formats: vec![FormatInfo { encoding: FormatEncoding::Pcm, props: Props::default() }],
+            ..Default::default()
+        };
+        let speakers = SinkInfo { index: 10, name: c"speakers".into(), ..Default::default() };
+        let mut buf = Vec::new();
+        write_reply_message(&mut buf, 7, &vec![hdmi, speakers], version).unwrap();
+        // The format: its tag, then the encoding as a u8 ('B'); PCM (1) becomes TrueHD (7).
+        let at = buf.windows(3).position(|w| w == [b'f', b'B', 1]).expect("the format");
+        buf[at + 2] = 7;
+        assert!(
+            read_reply_message::<Vec<SinkInfo>>(&mut buf.as_slice(), version).is_err(),
+            "the crate still can't read it: if it can, the formats can be read again"
+        );
+        let (_, ours): (u32, Sinks) = read_reply_message(&mut buf.as_slice(), version).unwrap();
+        let names: Vec<&std::ffi::CStr> = ours.0.iter().map(|s| s.name.as_c_str()).collect();
+        assert_eq!(names, [c"hdmi", c"speakers"]);
     }
 
     /// A device that failed (-3) or is still being created (-2) leaves the list readable.
