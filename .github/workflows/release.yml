@@ -225,8 +225,9 @@ jobs:
 
   # The AUR packages are built and tested in a job of their own, without the AUR key: makepkg
   # runs every crate's build script and the tests, and none of that may reach the key. The job
-  # after it only pushes the PKGBUILD tested here. Both packages are pushed only when both built,
-  # so the AUR never has them at different versions.
+  # after it only pushes the PKGBUILD tested here, as it was before the build started, and only
+  # when it's the repository's but for its version and checksums. Both packages are pushed only
+  # when both built, so the AUR never has them at different versions.
   aur-test:
     name: AUR test (${{ matrix.pkg }})
     # Stable releases only, after the GitHub release (and its tarballs) exists.
@@ -249,9 +250,8 @@ jobs:
           useradd -m builder
           echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # Checksums refreshed, dependencies installed, built, checked, linted and installed, as
-      # packaging/aur/test.sh does.
-      - name: Build, test and install
+      # The version and the checksums of the release's tarballs: nothing is built yet.
+      - name: Version and checksums
         env:
           PKG: ${{ matrix.pkg }}
         run: |
@@ -259,16 +259,24 @@ jobs:
           cp -r "packaging/aur/$PKG" "$dir"
           sed -i -e "s/^pkgver=.*/pkgver=${GITHUB_REF_NAME#v}/" -e "s/^pkgrel=.*/pkgrel=1/" "$dir/PKGBUILD"
           chown -R builder: "$dir"
-          cd "$dir"
-          su builder -c "updpkgsums && makepkg --clean --cleanbuild --syncdeps --noconfirm"
-          namcap PKGBUILD ./*.pkg.tar.zst
-          pacman -U --noconfirm ./"$PKG"-[0-9]*.pkg.tar.zst
-          lituus --version
+          su builder -c "cd '$dir' && updpkgsums"
+          mkdir /aur && cp "$dir/PKGBUILD" /aur/PKGBUILD
+      # Kept before makepkg runs any build script, which could change the PKGBUILD in its folder.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: aur-${{ matrix.pkg }}
-          path: /home/builder/${{ matrix.pkg }}/PKGBUILD
+          path: /aur/PKGBUILD
           if-no-files-found: error
+      # Dependencies installed, built, checked, linted and installed, as packaging/aur/test.sh does.
+      - name: Build, test and install
+        env:
+          PKG: ${{ matrix.pkg }}
+        run: |
+          cd "/home/builder/$PKG"
+          su builder -c "makepkg --clean --cleanbuild --syncdeps --noconfirm"
+          namcap PKGBUILD ./*.pkg.tar.zst
+          pacman -U --noconfirm ./"$PKG"-[0-9]*.pkg.tar.zst
+          lituus --version
 
   aur:
     name: AUR (${{ matrix.pkg }})
@@ -286,6 +294,28 @@ jobs:
         with:
           name: aur-${{ matrix.pkg }}
           path: aur
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          persist-credentials: false
+      # Pushed only as the repository has it, but for its version, release and checksums: anything
+      # else didn't come from us.
+      - name: Is it the repository's PKGBUILD?
+        shell: bash
+        env:
+          PKG: ${{ matrix.pkg }}
+        run: |
+          ours="repo/packaging/aur/$PKG/PKGBUILD" built=aur/PKGBUILD
+          rest() { grep -vE '^(pkgver|pkgrel|sha256sums(_x86_64|_aarch64)?)=' "$1"; }
+          sums() { grep -E '^sha256sums' "$1" | cut -d= -f1; }
+          diff <(rest "$ours") <(rest "$built")
+          diff <(sums "$ours") <(sums "$built")
+          grep -qx "pkgver=${GITHUB_REF_NAME#v}" "$built"
+          grep -qx "pkgrel=1" "$built"
+          if grep -E '^sha256sums' "$built" | grep -vxE "sha256sums(_x86_64|_aarch64)?=\('[0-9a-f]{64}'\)"; then
+            echo "::error::A checksum line that isn't one checksum"
+            exit 1
+          fi
       # Never over a newer version: runs of different tags aren't ordered, and an older tag's run
       # (or a re-run of its job) would otherwise push its version over the newer one.
       - name: Is the AUR's version older?
