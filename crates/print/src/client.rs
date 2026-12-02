@@ -342,10 +342,14 @@ impl Client {
 
     /// The printer's PPD (CUPS 2), if it has one: driverless queues have one cupsd made, raw ones none.
     pub async fn ppd(&self, name: &str) -> Result<Option<String>, Error> {
+        Ok(self.ppd_bytes(name).await?.map(|b| ppd_text(&b).0))
+    }
+
+    async fn ppd_bytes(&self, name: &str) -> Result<Option<Vec<u8>>, Error> {
         let path = format!("/printers/{}.ppd", encode_path(name));
         let resp = http::send(&self.socket, &http::encode("GET", &path, "", None, b""), READ).await?;
         match resp.status {
-            200 => Ok(Some(String::from_utf8_lossy(&resp.body).into_owned())),
+            200 => Ok(Some(resp.body)),
             404 => Ok(None),
             s => Err(Error::Http(s)),
         }
@@ -379,10 +383,21 @@ impl Client {
         if let Some(q) = d.quality.as_deref().and_then(quality_value) {
             req = req.printer("print-quality-default", IppValue::Enum(q));
         }
-        let (file, set) = self.ppd_choices(name, d).await?;
-        let document = match file {
-            Some(f) if !set.is_empty() => ppd::with_defaults(&f, &set).into_bytes(),
-            _ => Vec::new(),
+        // The PPD goes back in its own encoding: as text it's read as UTF-8 or, failing that,
+        // as ISO 8859-1, and written back the same way.
+        let document = match self.ppd_bytes(name).await? {
+            Some(bytes) => {
+                let (file, latin1) = ppd_text(&bytes);
+                let set = ppd::choices_for(
+                    &file,
+                    d.media.as_deref(),
+                    d.sides.as_deref(),
+                    d.color.as_deref(),
+                    d.quality.as_deref(),
+                );
+                if set.is_empty() { Vec::new() } else { ppd_bytes_of(&ppd::with_defaults(&file, &set), latin1) }
+            }
+            None => Vec::new(),
         };
         self.call("/admin/", &req, &document, READ).await.map(drop)
     }
@@ -567,9 +582,42 @@ pub fn elsewhere() -> Option<String> {
     (!named.starts_with('/') && !["localhost", "127.0.0.1", "::1", ""].contains(&host.as_str())).then_some(named)
 }
 
+/// A PPD's text, and whether it was ISO 8859-1. PPDs are ASCII or 8-bit (their
+/// LanguageEncoding); one read as lossy UTF-8 went back with U+FFFD in its texts for good (the
+/// Fable review's C2-4), so an 8-bit one is read byte for byte and written back the same way.
+fn ppd_text(bytes: &[u8]) -> (String, bool) {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => (text.to_owned(), false),
+        Err(_) => (bytes.iter().map(|&b| char::from(b)).collect(), true),
+    }
+}
+
+/// The PPD's text as bytes again, in the encoding it came in.
+fn ppd_bytes_of(text: &str, latin1: bool) -> Vec<u8> {
+    if latin1 {
+        text.chars().map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?')).collect()
+    } else {
+        text.as_bytes().to_vec()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An 8-bit PPD goes back with its bytes as they were (the Fable review's C2-4).
+    #[test]
+    fn an_8_bit_ppd_keeps_its_bytes() {
+        let bytes =
+            b"*PPD-Adobe: \"4.3\"\n*LanguageEncoding: ISOLatin1\n*ModelName: \"Imprimante \xe9t\xe9\"\n".to_vec();
+        let (text, latin1) = ppd_text(&bytes);
+        assert!(latin1 && text.contains("Imprimante \u{e9}t\u{e9}"), "{text}");
+        assert_eq!(ppd_bytes_of(&text, latin1), bytes);
+        let utf8 = "*ModelName: \"Drucker \u{fc}ber\"\n".as_bytes().to_vec();
+        let (text, latin1) = ppd_text(&utf8);
+        assert!(!latin1);
+        assert_eq!(ppd_bytes_of(&text, latin1), utf8);
+    }
     use crate::model::Driver;
 
     /// A request's head and the body its Content-Length gives have all come.
