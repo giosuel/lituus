@@ -363,6 +363,10 @@ pub async fn sign_in(
             let value = lines.next_line().await.ok().flatten().unwrap_or_default();
             out.insert(key, value);
         }
+        // What it writes after that is read to the end too: a pipe closed under it ends it with
+        // SIGPIPE, and the session it handed over then counted as a failure ("stopped
+        // unexpectedly"; T-190, seen in a test under load).
+        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
         out
     };
     let out = tokio::select! {
@@ -379,7 +383,9 @@ pub async fn sign_in(
     };
     if !status.success() {
         let words = tokio::time::timeout(QUIT_WAIT, last_words).await.ok().and_then(Result::ok).unwrap_or_default();
-        return Err(SignInError::Failed(failure(&words, status.code())));
+        use std::os::unix::process::ExitStatusExt as _;
+        let how = status.code().map(Ok).or(status.signal().map(Err));
+        return Err(SignInError::Failed(failure(&words, how)));
     }
     if out.get("cookie").is_none_or(String::is_empty) {
         return Err(SignInError::Closed);
@@ -404,7 +410,8 @@ async fn quit(
 
 /// Why the window failed, from its last line on standard error, without GLib's prefix:
 /// "(nm-openconnect-auth-dialog:7): Gtk-WARNING **: 12:00:00.000: cannot open display: :0".
-fn failure(last_words: &str, code: Option<i32>) -> String {
+/// `how`: its exit status, or the signal that ended it.
+fn failure(last_words: &str, how: Option<Result<i32, i32>>) -> String {
     let mut words = last_words.rsplit_once("**: ").map_or(last_words, |(_, w)| w).trim();
     if let Some((time, rest)) = words.split_once(": ")
         && !time.is_empty()
@@ -412,8 +419,9 @@ fn failure(last_words: &str, code: Option<i32>) -> String {
     {
         words = rest.trim();
     }
-    match (words, code) {
-        ("", Some(code)) => format!("The sign-in window stopped with an error (exit status {code})."),
+    match (words, how) {
+        ("", Some(Ok(code))) => format!("The sign-in window stopped with an error (exit status {code})."),
+        ("", Some(Err(signal))) => format!("The sign-in window stopped unexpectedly (signal {signal})."),
         ("", None) => "The sign-in window stopped unexpectedly.".into(),
         (words, _) => format!("The sign-in window stopped: {}.", words.trim_end_matches('.')),
     }
