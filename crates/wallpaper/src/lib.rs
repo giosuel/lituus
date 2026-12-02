@@ -12,9 +12,9 @@ mod pictures;
 use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, Once};
+use std::time::{Duration, Instant};
 
 pub use hyprpaper::{
     Entry as HyprpaperEntry, conf_text as hyprpaper_conf_text, entries as hyprpaper_entries,
@@ -403,6 +403,30 @@ pub fn after_command(template: &str) -> String {
 /// leaves running (`waybar &`), which keeps the shell's output open for as long as it runs. If it
 /// fails, the error is what it wrote to stderr.
 pub fn run_after(env: &Env, template: &str, file: &Path) -> Result<(), Error> {
+    run_after_within(env, template, file, AFTER_WAIT)
+}
+
+/// How long a change waits for "Run after a change" to end, for what it says if it fails.
+const AFTER_WAIT: Duration = Duration::from_secs(10);
+
+/// What "Run after a change" left running past the wait (a daemon started without `&`): one
+/// thread reaps them as they end, instead of a thread waiting on each for as long as Lituus runs.
+static LEFT_RUNNING: Mutex<Vec<Child>> = Mutex::new(Vec::new());
+static REAPER: Once = Once::new();
+
+fn reap_later(child: Child) {
+    LEFT_RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(child);
+    REAPER.call_once(|| {
+        std::thread::spawn(|| {
+            loop {
+                std::thread::sleep(Duration::from_secs(5));
+                LEFT_RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+            }
+        });
+    });
+}
+
+fn run_after_within(env: &Env, template: &str, file: &Path, wait: Duration) -> Result<(), Error> {
     let (mut reader, writer) = std::io::pipe()?;
     let mut child = {
         let mut shell = env.command("/bin/sh");
@@ -438,7 +462,19 @@ pub fn run_after(env: &Env, template: &str, file: &Path) -> Result<(), Error> {
         }
         let _ = ended.send(());
     });
-    if child.wait()?.success() {
+    // Not past `wait` (C1-10): a command that doesn't end is left running, not an error.
+    let until = Instant::now() + wait;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= until {
+            reap_later(child);
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    if status.success() {
         return Ok(());
     }
     // What the shell wrote is read at once, unless something it left running holds the pipe: a
@@ -591,6 +627,18 @@ mod tests {
         );
         assert!(matches!(&failed, Err(Error::Refused(text)) if text == "no such scheme"), "{failed:?}");
         assert!(start.elapsed() < std::time::Duration::from_secs(5), "waited {:?}", start.elapsed());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A command that doesn't end (a daemon started without `&`) isn't waited on past the limit,
+    /// and isn't a failure; one reaper ends what it left (C1-10).
+    #[test]
+    fn a_command_that_doesnt_end_isnt_waited_for() {
+        let (env, d) = stand_ins("forever", &[]);
+        let start = std::time::Instant::now();
+        run_after_within(&env, "exec /bin/sleep 3", Path::new("/w/a.jpg"), Duration::from_millis(300)).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(2), "waited {:?}", start.elapsed());
+        assert_eq!(LEFT_RUNNING.lock().unwrap().len(), 1);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

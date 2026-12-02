@@ -643,14 +643,22 @@ fn parse_clock(text: &str) -> Option<(u32, u32)> {
 
 /// A local date and time in the zone as microseconds since 1970 (`date -d`, which knows the zone's
 /// rules).
-fn local_usec(zone: &str, (y, mo, d): (i32, u32, u32), (h, mi): (u32, u32)) -> Option<i64> {
+fn local_usec(zone: &str, (y, mo, d): (i32, u32, u32), (h, mi, s): (u32, u32, u32)) -> Option<i64> {
     let out = Command::new("date")
         .env("TZ", zone)
-        .args(["-d", &format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}"), "+%s"])
+        .args(["-d", &format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}"), "+%s"])
         .output()
         .ok()?;
     let secs: i64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
     Some(secs * 1_000_000)
+}
+
+/// The time of day in the zone right now, seconds and all.
+fn clock_now(zone: &str) -> Option<(u32, u32, u32)> {
+    let out = Command::new("date").env("TZ", zone).arg("+%H %M %S").output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut parts = text.split_whitespace().map(|p| p.parse::<u32>().ok());
+    Some((parts.next()??, parts.next()??, parts.next()??))
 }
 
 /// What a click or an entry on the page does: (verb, number, text).
@@ -676,8 +684,14 @@ pub fn act(weak: &slint::Weak<MainWindow>, state: &mut State, verb: &str, value:
         }
         "date" | "time" => {
             let date = if verb == "date" { text } else { &state.read.now.iso_date };
-            let time = if verb == "time" { text } else { &state.read.now.iso_time };
-            match (parse_date(date), parse_clock(time)) {
+            let time = if verb == "time" {
+                parse_clock(text).map(|(h, m)| (h, m, 0))
+            } else {
+                // A new date keeps the time of day as it is now: the page's clock is up to 20 s
+                // old and has no seconds, so it set the clock back by up to a minute (C1-6).
+                clock_now(&zone).or_else(|| parse_clock(&state.read.now.iso_time).map(|(h, m)| (h, m, 0)))
+            };
+            match (parse_date(date), time) {
                 (Some(d), Some(t)) => match local_usec(&zone, d, t) {
                     Some(usec) => change(weak, state, Call::Time(usec)),
                     None => state.error = Some("That date and time don't exist in this time zone.".into()),
@@ -821,6 +835,16 @@ pub fn render(window: &MainWindow, state: &State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A new date keeps the seconds of the time of day (C1-6): they reach the timestamp, and the
+    /// time of day is read as it is now.
+    #[test]
+    fn a_new_date_keeps_the_seconds() {
+        let at = |s| local_usec("UTC", (2026, 11, 25), (14, 32, s)).unwrap();
+        assert_eq!(at(55) - at(0), 55_000_000);
+        let (h, m, s) = clock_now("UTC").expect("date reads the time");
+        assert!(h < 24 && m < 60 && s < 61);
+    }
 
     #[test]
     fn locale_names_and_settings() {

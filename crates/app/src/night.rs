@@ -491,18 +491,24 @@ pub fn spawn(weak: slint::Weak<MainWindow>) {
         let mut last = None;
         loop {
             std::thread::sleep(Duration::from_secs(20));
-            let now = (read_clock(), crate::power::installed("hyprsunset"));
+            // The time zone too: changed on Date & language, sunset and sunrise were for the old
+            // place until this page was opened again (C1-10).
+            let now = (read_clock(), crate::power::installed("hyprsunset"), zone());
             if last.as_ref() == Some(&now) {
                 continue;
             }
-            last = Some(now);
-            let (clock, installed) = now;
+            last = Some(now.clone());
+            let (clock, installed, zone) = now;
             let w = weak.clone();
             let posted = weak.upgrade_in_event_loop(move |_| {
                 update(&w.clone(), |app| {
                     let state = &mut app.night;
                     if let Some((day, offset, now)) = clock {
                         (state.day, state.offset, state.now) = (day, offset, now);
+                    }
+                    if zone != state.zone {
+                        state.zone_place = place(&zone);
+                        state.zone = zone;
                     }
                     if installed != state.installed {
                         state.installed = installed;

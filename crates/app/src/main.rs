@@ -200,6 +200,8 @@ struct App {
     settings: Settings,
     /// The tray icon, while a tray host shows it, and what it and the popup show.
     tray: Option<tray::Handle>,
+    /// The tray is being started (on a thread: it waits up to 5 s for a tray host).
+    tray_starting: bool,
     quick: quick::Quick,
     /// The popup was just made, and needs everything once.
     quick_new: bool,
@@ -544,10 +546,29 @@ fn apply_settings(window: &MainWindow, settings: Settings) {
     APP.with(|app| {
         let mut app = app.borrow_mut();
         app.settings = settings;
-        if settings.tray && app.tray.is_none() {
+        if settings.tray && app.tray.is_none() && !app.tray_starting {
+            // Started on a thread: it waits up to 5 s for the tray host to take it, and that
+            // was on the window's thread, again at each config change while the tray was
+            // missing (C1-10).
+            app.tray_starting = true;
             let quick = app.quick.clone();
-            app.tray = tray::spawn(quick, move |event| {
-                let _ = weak.upgrade_in_event_loop(move |window| on_tray(&window, event));
+            std::thread::spawn(move || {
+                let events = weak.clone();
+                let tray = tray::spawn(quick, move |event| {
+                    let _ = events.upgrade_in_event_loop(move |window| on_tray(&window, event));
+                });
+                let _ = weak.upgrade_in_event_loop(move |window| {
+                    APP.with(|app| {
+                        let mut app = app.borrow_mut();
+                        app.tray_starting = false;
+                        // Turned off meanwhile: dropping it ends it.
+                        if app.settings.tray {
+                            app.tray = tray;
+                        }
+                    });
+                    // The tray's menu and the Settings page's line follow.
+                    render(&window);
+                });
             });
         } else if !settings.tray {
             app.tray = None;
@@ -2847,8 +2868,13 @@ async fn run(
                             lituus_nm::Error::Refused(format!("the keyring didn't take the password ({e})"))
                         })?;
                     }
-                    // No keyring after all: NetworkManager keeps it, and the connection stays the user's.
-                    None => join.storage = lituus_nm::Storage::System,
+                    // No keyring after all: NetworkManager keeps it, and the connection stays the
+                    // user's. Said, since "For me only" was chosen (S1-8).
+                    None => {
+                        join.storage = lituus_nm::Storage::System;
+                        let name = String::from_utf8_lossy(&join.ssid).into_owned();
+                        notice(weak, &no_keyring_note(&name));
+                    }
                 }
             }
             let joined = client.join_wifi(device, access_point.as_deref(), &join).await;
@@ -2966,6 +2992,13 @@ fn signing_in(weak: &slint::Weak<MainWindow>, uuid: String, on: bool) {
 }
 
 const OPENVPN_MISSING: &str = "OpenVPN needs NetworkManager's OpenVPN plugin: networkmanager-openvpn on Arch, network-manager-openvpn on Debian and Ubuntu, NetworkManager-openvpn on Fedora. Install it, then try again.";
+
+/// "For me only" with no keyring answering: where the password went instead.
+fn no_keyring_note(network: &str) -> String {
+    format!(
+        "No keyring answered, so NetworkManager keeps the password for {network}, readable by administrators. The connection is still yours alone."
+    )
+}
 
 /// A note above the list.
 fn notice(weak: &slint::Weak<MainWindow>, text: &str) {
