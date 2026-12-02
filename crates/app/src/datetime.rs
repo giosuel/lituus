@@ -67,7 +67,6 @@ pub struct Read {
     pub next_change: Option<String>,
     pub preview: Preview,
     pub agent: bool,
-    pub install: String,
 }
 
 #[derive(Default)]
@@ -160,10 +159,6 @@ fn read_all() -> Read {
         countries: iso_names(&iso("iso_3166-1.json"), "3166-1"),
         zones: zones(),
         agent: agent_running(),
-        install: crate::power::install_line(
-            &std::fs::read_to_string("/etc/os-release").unwrap_or_default(),
-            "hyprpolkitagent",
-        ),
         clock,
         locale,
     }
@@ -496,7 +491,9 @@ pub(crate) fn agent_running() -> bool {
 /// A program's path or name that is a polkit agent.
 fn is_agent(program: &str) -> bool {
     let name = program.rsplit('/').next().unwrap_or(program).to_ascii_lowercase();
-    (name.contains("polkit") || name.contains("policykit") || name == "soteria") && name != "polkitd"
+    // COSMIC's agent is its OSD: without it in this list, its users would find the page greyed out.
+    (name.contains("polkit") || name.contains("policykit") || name == "soteria" || name == "cosmic-osd")
+        && name != "polkitd"
 }
 
 // ---- locales -------------------------------------------------------------------------------------
@@ -780,7 +777,6 @@ pub fn view(state: &State) -> DateView {
     };
     v.working = state.working;
     v.agent = read.agent;
-    v.agent_command = s(&read.install);
     v.automatic = clock.ntp;
     v.can_ntp = clock.can_ntp;
     v.zone = s(&clock.zone);
@@ -916,6 +912,7 @@ mod tests {
         assert!(is_agent("/usr/lib/hyprpolkitagent/hyprpolkitagent"));
         assert!(is_agent("/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1"));
         assert!(is_agent("lxqt-policykit-agent"));
+        assert!(is_agent("/usr/bin/cosmic-osd"));
         assert!(!is_agent("/usr/lib/polkit-1/polkitd"));
         assert!(!is_agent("firefox"));
     }

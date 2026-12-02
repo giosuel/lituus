@@ -29,8 +29,8 @@ you choose, from 1 minute to 2 hours, or **Never**. **Dim the screens** is there
 computer has a backlight: it lowers it to 10 % with `brightnessctl`, and brings it back when you
 return.
 
-When hypridle isn't installed, the card says so, with `sudo pacman -S hypridle`; the times take
-effect once it is.
+When hypridle isn't installed, the card says so, and its times and the Lock card are greyed out
+until it is.
 
 Lituus writes these to `hypridle.conf` (a new one if you have none), then starts hypridle again,
 since it reads its file only when it starts.

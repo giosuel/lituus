@@ -4555,8 +4555,19 @@ mod tests {
         window.set_night(super::night::view(&super::night::State { always: true, ..state }));
         assert!(ElementHandle::find_by_accessible_label(&window, "Location").next().is_none());
         assert!(ElementHandle::find_by_accessible_label(&window, "Hold to compare").next().is_none());
+        // Without hyprsunset: the alert, and the cards greyed out (D-84), no install command.
         window.set_night(super::night::view(&super::night::State { installed: false, ..Default::default() }));
-        assert!(ElementHandle::find_by_accessible_label(&window, "Temperature").next().is_none());
+        assert!(ElementHandle::find_by_accessible_label(&window, "hyprsunset isn't installed").next().is_some());
+        let temperature = ElementHandle::find_by_accessible_label(&window, "Temperature")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Slider))
+            .expect("the temperature, greyed out");
+        assert_eq!(temperature.accessible_enabled(), Some(false));
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&window, "Night light")
+                .find(|e| e.accessible_role() == Some(AccessibleRole::Switch))
+                .and_then(|s| s.accessible_enabled()),
+            Some(false)
+        );
     }
 
     /// Printers (S-186, S-217, S-218): the list, the queue with Cancel, the defaults; Make default on
@@ -4603,7 +4614,7 @@ mod tests {
     }
 
     /// Date & language (S-183, S-184): set automatically, the zone and its picker, the language and
-    /// the formats; without a polkit agent, the warning with the command.
+    /// the formats; without a polkit agent, the warning and every control greyed out (D-86).
     #[test]
     fn the_date_page_offers_the_zone_time_and_language() {
         let window = window();
@@ -4615,7 +4626,6 @@ mod tests {
         state.read.locales = vec!["de_CH.UTF-8".into(), "en_GB.UTF-8".into()];
         state.read.zones = vec![("Europe/London".into(), "UTC".into()), ("Europe/Zurich".into(), "UTC+1".into())];
         state.read.agent = true;
-        state.read.install = "sudo pacman -S hyprpolkitagent".into();
         window.set_date(super::datetime::view(&state));
         let acts = Rc::new(RefCell::new(Vec::<String>::new()));
         let a = acts.clone();
@@ -4629,7 +4639,7 @@ mod tests {
         control(&window, "Time zone", AccessibleRole::Combobox).invoke_accessible_default_action();
         control(&window, "Language", AccessibleRole::Combobox);
         control(&window, "Formats", AccessibleRole::Combobox);
-        assert!(ElementHandle::find_by_accessible_label(&window, "sudo pacman -S hyprpolkitagent").next().is_none());
+        assert!(ElementHandle::find_by_accessible_label(&window, "No password prompt is running").next().is_none());
         // The picker: the zones, the one in use ticked; a pick goes to Rust.
         state.picking = true;
         window.set_date(super::datetime::view(&state));
@@ -4638,15 +4648,24 @@ mod tests {
             .unwrap()
             .invoke_accessible_default_action();
         assert_eq!(*acts.borrow(), ["zone-open 0 ", "zone 0 Europe/London"]);
-        // No agent: the warning first.
+        // No agent: the warning first, everything greyed out, and no install command.
         state.picking = false;
         state.read.agent = false;
         window.set_date(super::datetime::view(&state));
-        assert!(ElementHandle::find_by_accessible_label(&window, "sudo pacman -S hyprpolkitagent").next().is_some());
+        assert!(ElementHandle::find_by_accessible_label(&window, "No password prompt is running").next().is_some());
+        for (label, role) in [
+            ("Set automatically", AccessibleRole::Switch),
+            ("Time zone", AccessibleRole::Combobox),
+            ("Language", AccessibleRole::Combobox),
+            ("Formats", AccessibleRole::Combobox),
+        ] {
+            assert_eq!(control(&window, label, role).accessible_enabled(), Some(false), "{label}");
+        }
+        assert!(ElementHandle::find_by_accessible_label(&window, "sudo pacman -S hyprpolkitagent").next().is_none());
     }
 
     /// Accessibility (S-185): text size, contrast, motion, the cursor size (Appearance's), the
-    /// zoom and the screen reader; without Orca, the command to install it.
+    /// zoom and the screen reader; without Orca, an alert and the reader greyed out (D-84).
     #[test]
     fn the_accessibility_page_offers_seeing_zoom_and_the_reader() {
         let window = window();
@@ -4655,8 +4674,7 @@ mod tests {
             loaded: true,
             gsettings: true,
             choices: super::accessibility::Choices { text: 125, contrast: false, reduce_motion: true, zoom: 1.5 },
-            orca: false,
-            install: "sudo pacman -S orca".into(),
+            orca: true,
             ..Default::default()
         };
         let appearance = super::appearance::State {
@@ -4678,7 +4696,12 @@ mod tests {
         control(&window, "High contrast", AccessibleRole::Switch).invoke_accessible_default_action();
         control(&window, "Screen reader", AccessibleRole::Switch).invoke_accessible_default_action();
         assert_eq!(*acts.borrow(), ["contrast 0", "reader 0"]);
-        assert!(ElementHandle::find_by_accessible_label(&window, "sudo pacman -S orca").next().is_some());
+        assert!(ElementHandle::find_by_accessible_label(&window, "Orca isn't installed.").next().is_none());
+        // Without Orca: the alert, and the switch greyed out.
+        let state = super::accessibility::State { orca: false, ..state };
+        window.set_access(super::accessibility::view(&state, &appearance));
+        assert!(ElementHandle::find_by_accessible_label(&window, "Orca isn't installed.").next().is_some());
+        assert_eq!(control(&window, "Screen reader", AccessibleRole::Switch).accessible_enabled(), Some(false));
     }
 
     /// Appearance (S-176): the apps' style in the hero, the themes and fonts as lists; a choice

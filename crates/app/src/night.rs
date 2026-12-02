@@ -37,8 +37,6 @@ pub struct State {
     pub day: u32,
     pub offset: i32,
     pub error: Option<String>,
-    /// The line that installs hyprsunset here.
-    pub install: String,
     /// Counts the times typed and refused: the field shows the time in use again.
     pub refused: i32,
     /// hyprsunset.conf as Lituus last wrote it (none: someone else's, or none at all), to notice
@@ -74,18 +72,12 @@ pub fn read(state: &mut State, config: &crate::config::NightLightConfig) {
     state.zone = zone();
     state.zone_place = place(&state.zone);
     state.written = std::fs::read_to_string(path()).ok().filter(|text| ours(text));
-    state.install = install_command(&std::fs::read_to_string("/etc/os-release").unwrap_or_default());
     clock(state);
 }
 
 /// A hyprsunset.conf Lituus wrote.
 fn ours(text: &str) -> bool {
     text.lines().next() == Some(HEADER)
-}
-
-/// The line that installs hyprsunset, from os-release's ID and ID_LIKE; empty when unknown.
-fn install_command(os_release: &str) -> String {
-    crate::power::install_line(os_release, "hyprsunset")
 }
 
 /// At Lituus's start: with Night light on and its schedule in place, hyprsunset should run.
@@ -571,19 +563,6 @@ fn city(zone: &str) -> String {
 
 pub fn view(state: &State) -> NightView {
     let mut v = NightView { error: s(state.error.clone().unwrap_or_default()), ..NightView::default() };
-    if !state.installed {
-        v.state = s("missing");
-        v.sub = s("Off");
-        v.hero = HeroInfo {
-            icon: s("moon"),
-            name: s("Not available"),
-            meta: s("hyprsunset isn't installed"),
-            tone: s("warn"),
-            detail: s(""),
-        };
-        v.install = s(&state.install);
-        return v;
-    }
     v.state = s("list");
     v.enabled = state.enabled;
     let t = times(state);
@@ -637,6 +616,19 @@ pub fn view(state: &State) -> NightView {
     v.tonight = s(t
         .map(|(on, off)| format!("{} to {}", time_text(on), time_text(off)))
         .unwrap_or_else(|| "The sun doesn't set or rise today".into()));
+    // Without hyprsunset: the same cards, greyed out, under an alert (D-84).
+    if !state.installed {
+        v.state = s("missing");
+        v.enabled = false;
+        v.sub = s("Off");
+        v.hero = HeroInfo {
+            icon: s("moon"),
+            name: s("Not available"),
+            meta: s("hyprsunset isn't installed"),
+            tone: s("warn"),
+            detail: s(""),
+        };
+    }
     v
 }
 
@@ -746,7 +738,7 @@ mod tests {
     }
 
     #[test]
-    fn only_lituuss_own_file_is_read_back_and_the_install_line_follows_the_distribution() {
+    fn only_lituuss_own_file_is_read_back() {
         let state = State {
             enabled: true,
             temperature: 4000,
@@ -757,12 +749,6 @@ mod tests {
         };
         assert!(ours(&conf(&state)));
         assert!(!ours("profile {\n    time = 20:00\n}\n"));
-        assert_eq!(
-            install_command("NAME=\"EndeavourOS\"\nID=endeavouros\nID_LIKE=arch\n"),
-            "sudo pacman -S hyprsunset"
-        );
-        assert_eq!(install_command("ID=ubuntu\nID_LIKE=debian\n"), "sudo apt install hyprsunset");
-        assert_eq!(install_command("ID=gentoo\n"), "");
     }
 
     #[test]
@@ -783,8 +769,11 @@ mod tests {
         assert!(v.hero.name.starts_with("Off until 16:"), "{}", v.hero.name);
         assert!(v.sub.starts_with("Zurich · sunset 16:"), "{}", v.sub);
         assert_eq!(status(&state), "scheduled");
+        // Without hyprsunset: the same cards with the same values, greyed out (D-84), and off.
         state.installed = false;
-        assert_eq!(view(&state).state, "missing");
+        let v = view(&state);
+        assert_eq!((v.state.as_str(), v.enabled, v.temperature, v.schedule), ("missing", false, 4000.0, 0));
+        assert!(v.tonight.contains(" to "), "{}", v.tonight);
         assert!(!quick(&state).0);
     }
 

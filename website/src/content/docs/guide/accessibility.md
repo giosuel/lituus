@@ -48,10 +48,9 @@ read to know a screen reader is on. **Turn on and off** is the key that does the
 anywhere: <kbd>Super</kbd> <kbd>Alt</kbd> <kbd>S</kbd>, which runs `lituus --screen-reader`.
 Lituus doesn't start Orca when you log in.
 
-When Orca isn't installed (no `orca` on your `PATH`), the card says "Orca isn't installed. This
-installs it:" with the command for your distribution, such as `sudo pacman -S orca` or
-`sudo apt install orca`, and **Copy**. Lituus never installs it itself. The page checks again each
-time you open it.
+When Orca isn't installed (no `orca` on your `PATH`), the card says "Orca isn't installed." and its
+switch and key are greyed out. Lituus never installs it itself. The page checks again each time you
+open it.
 
 ## Lituus's own file
 

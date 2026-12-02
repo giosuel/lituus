@@ -4,10 +4,8 @@ description: Warmer screens at night through hyprsunset, from sunset to sunrise,
 ---
 
 The Night light page warms the screens through Hyprland's **hyprsunset**. When it isn't
-installed, the page says **hyprsunset isn't installed** and gives the command that installs it:
-`sudo pacman -S hyprsunset` on Arch, `sudo dnf install hyprsunset` on Fedora,
-`sudo apt install hyprsunset` on Debian and Ubuntu, `nix profile install nixpkgs#hyprsunset` on
-NixOS. Install it, and the page updates by itself. Lituus never installs it itself.
+installed, the page says **hyprsunset isn't installed** and its settings are greyed out. Install it
+with your package manager, and the page updates by itself. Lituus never installs it itself.
 
 When hyprsunset is installed but not running, Lituus starts it, as Hyprland's `exec` does: when
 Lituus starts with Night light on, and with each change on the page. If it quits at once, the

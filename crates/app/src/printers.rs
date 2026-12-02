@@ -32,10 +32,6 @@ pub struct Read {
     pub not_running: bool,
     /// cupsd is installed (so starting it is enough).
     pub installed: bool,
-    /// The commands that install cups, cups-pk-helper and hyprpolkitagent here.
-    pub install: String,
-    pub pk_command: String,
-    pub agent_command: String,
     /// Apps print through another server (CUPS_SERVER, ~/.cups/client.conf).
     pub elsewhere: Option<String>,
     /// Network printers that didn't answer (D-67): checked when the page opens, not stored.
@@ -135,12 +131,8 @@ pub fn refresh(weak: &slint::Weak<MainWindow>, state: &mut State, probe: bool) {
 }
 
 fn read_all(probe: bool) -> Read {
-    let os = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
     let mut r = Read {
         installed: lituus_print::installed(),
-        install: crate::power::install_line(&os, "cups"),
-        pk_command: crate::power::install_line(&os, "cups-pk-helper"),
-        agent_command: crate::power::install_line(&os, "hyprpolkitagent"),
         elsewhere: lituus_print::elsewhere(),
         agent: probe && crate::datetime::agent_running(),
         offset: local_offset(),
@@ -935,11 +927,8 @@ pub fn view(state: &State) -> PrintersView {
         v.state = s("no-cups");
         v.sub = s("Not running");
         v.installed = read.installed;
-        v.command = s(if read.installed {
-            "sudo systemctl enable --now cups.socket".to_string()
-        } else {
-            read.install.clone()
-        });
+        // Not installed: what's missing, and no install command (the owner, 2026-12-01, D-84).
+        v.command = s(if read.installed { "sudo systemctl enable --now cups.socket" } else { "" });
         v.hero = HeroInfo {
             icon: s("printer"),
             name: s("Printing isn't set up"),
@@ -958,8 +947,6 @@ pub fn view(state: &State) -> PrintersView {
         Access::PkHelper => "no-agent",
         Access::None => "none",
     });
-    v.pk_command = s(&read.pk_command);
-    v.agent_command = s(&read.agent_command);
     let Some(p) = selected(state) else {
         v.state = s("empty");
         v.hero = HeroInfo {
@@ -1189,16 +1176,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn without_cups_the_page_says_how_to_start_or_install_it() {
+    fn without_cups_the_page_says_how_to_start_it_or_that_it_isnt_installed() {
         let mut state = State { loaded: true, ..State::default() };
         state.read.not_running = true;
         state.read.installed = true;
         let v = view(&state);
         assert_eq!((v.state.as_str(), v.command.as_str()), ("no-cups", "sudo systemctl enable --now cups.socket"));
         assert_eq!(status(&state), "off");
+        // Not installed: no install command (D-84), and Add a printer is greyed out.
         state.read.installed = false;
-        state.read.install = "sudo pacman -S cups".into();
-        assert_eq!(view(&state).command, "sudo pacman -S cups");
+        let v = view(&state);
+        assert_eq!((v.state.as_str(), v.command.as_str(), v.can_change), ("no-cups", "", false));
         assert_eq!(view(&State::default()).state, "loading");
     }
 

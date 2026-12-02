@@ -7,7 +7,7 @@ import { Theme, Type, Size } from "theme.slint";
 import { Icon } from "icons.slint";
 import { Button, Switch, CardTitle, CardFooter, Notice, Scroll, Focusable } from "controls.slint";
 import { Select, SelectButton, TextField, Modal, DialogTitle } from "dialogs.slint";
-import { Hero, HeroSubject, HeroInfo, Card, ScrollCard, SettingRow, EmptyState, CommandBox } from "shell.slint";
+import { Hero, HeroSubject, HeroInfo, Card, ScrollCard, SettingRow, EmptyState } from "shell.slint";
 
 /// A time zone in the picker, with its offset now ("UTC+1").
 export struct ZoneRow { name: string, detail: string, selected: bool }
@@ -22,7 +22,6 @@ export struct DateView {
     working: bool,
     /// A polkit agent runs; else the command that installs hyprpolkitagent.
     agent: bool,
-    agent-command: string,
     automatic: bool,
     can-ntp: bool,
     zone: string,
@@ -71,7 +70,7 @@ component TimeCard inherits ScrollCard {
             label: "Set automatically";
             description: root.page.can-ntp ? "From the internet, through systemd-timesyncd" : "systemd-timesyncd isn't installed";
             first: true;
-            Switch { label: "Set automatically"; on: root.page.automatic; enabled: root.page.can-ntp && !root.page.working; toggled => { root.act("automatic", 0, ""); } }
+            Switch { label: "Set automatically"; on: root.page.automatic; enabled: root.page.can-ntp && !root.page.working && root.page.agent; toggled => { root.act("automatic", 0, ""); } }
         }
         SettingRow {
             label: "Time zone";
@@ -80,7 +79,7 @@ component TimeCard inherits ScrollCard {
                 width: 260px;
                 label: "Time zone";
                 text: root.page.zone;
-                enabled: !root.page.working;
+                enabled: !root.page.working && root.page.agent;
                 clicked => { root.act("zone-open", 0, ""); }
             }
         }
@@ -88,13 +87,13 @@ component TimeCard inherits ScrollCard {
             label: "Date";
             description: root.page.automatic ? "Set automatically" : "As 2026-11-25";
             if root.page.automatic: ReadValue { text: root.page.date; }
-            if !root.page.automatic: TextField { width: 140px; label: "Date"; mono: true; enabled: !root.page.working; item: "date" + root.page.refused; value: root.page.date-input; committed => { root.act("date", 0, self.text); } }
+            if !root.page.automatic: TextField { width: 140px; label: "Date"; mono: true; enabled: !root.page.working && root.page.agent; item: "date" + root.page.refused; value: root.page.date-input; committed => { root.act("date", 0, self.text); } }
         }
         SettingRow {
             label: "Time";
             description: root.page.automatic ? "Set automatically" : "As 14:32";
             if root.page.automatic: ReadValue { text: root.page.time; font-family: "JetBrains Mono"; }
-            if !root.page.automatic: TextField { width: 96px; label: "Time"; mono: true; enabled: !root.page.working; item: "time" + root.page.refused; value: root.page.time-input; committed => { root.act("time", 0, self.text); } }
+            if !root.page.automatic: TextField { width: 96px; label: "Time"; mono: true; enabled: !root.page.working && root.page.agent; item: "time" + root.page.refused; value: root.page.time-input; committed => { root.act("time", 0, self.text); } }
         }
         Rectangle { height: 10px; }
         CardFooter { text: root.page.automatic ? "Turn off Set automatically to type the date and time yourself." : "Type the date or the time and press Enter to set it."; }
@@ -125,12 +124,12 @@ component LanguageCard inherits ScrollCard {
             label: "Language";
             description: "Menus and messages in apps";
             first: true;
-            Select { width: 260px; select-height: Size.field; label: "Language"; enabled: !root.page.working; options: root.page.languages; selected: max(0, root.page.language); chosen(i) => { root.act("language", i, ""); } }
+            Select { width: 260px; select-height: Size.field; label: "Language"; enabled: !root.page.working && root.page.agent; options: root.page.languages; selected: max(0, root.page.language); chosen(i) => { root.act("language", i, ""); } }
         }
         SettingRow {
             label: "Formats";
             description: "Dates, times, numbers and money";
-            Select { width: 260px; select-height: Size.field; label: "Formats"; enabled: !root.page.working; options: root.page.formats; selected: max(0, root.page.format); chosen(i) => { root.act("formats", i, ""); } }
+            Select { width: 260px; select-height: Size.field; label: "Formats"; enabled: !root.page.working && root.page.agent; options: root.page.formats; selected: max(0, root.page.format); chosen(i) => { root.act("formats", i, ""); } }
         }
         Rectangle {
             border-radius: 10px;
@@ -233,9 +232,8 @@ export component DatePage inherits VerticalLayout {
             vertical-stretch: 0;
             tone: "warn";
             title: "No password prompt is running";
-            text: "Changing the time, the time zone or the language asks for your password, through a polkit agent. Hyprland's is hyprpolkitagent; start it with Hyprland.";
+            text: "Changing the time, the time zone or the language asks for your password through a polkit agent, and none is running. Hyprland's is hyprpolkitagent; start it with Hyprland.";
             dismissible: false;
-            if root.page.agent-command != "": CommandBox { command: root.page.agent-command; copied => { root.act("copied", 0, ""); } }
         }
         if root.page.state == "list" && body.two-columns: HorizontalLayout {
             spacing: 14px;

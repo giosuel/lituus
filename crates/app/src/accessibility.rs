@@ -46,7 +46,6 @@ pub struct State {
     pub orca: bool,
     /// Orca runs.
     pub reader: bool,
-    pub install: String,
     /// Hyprland runs and doesn't load Lituus's file.
     pub not_loaded: bool,
     pub error: Option<String>,
@@ -81,8 +80,6 @@ pub fn spawn(weak: slint::Weak<MainWindow>) {
         }
         let orca = crate::power::installed("orca");
         let reader = !crate::power::pids("orca").is_empty();
-        let install =
-            crate::power::install_line(&std::fs::read_to_string("/etc/os-release").unwrap_or_default(), "orca");
         let not_loaded = crate::setup::not_loaded();
         let w = weak.clone();
         let _ = weak.upgrade_in_event_loop(move |_| {
@@ -92,7 +89,6 @@ pub fn spawn(weak: slint::Weak<MainWindow>) {
                 state.gsettings = gsettings;
                 state.orca = orca;
                 state.reader = reader;
-                state.install = install;
                 state.not_loaded = not_loaded;
                 state.loaded = true;
                 // Read again: a note from before (Orca missing) may no longer hold.
@@ -315,11 +311,7 @@ pub fn act(weak: &slint::Weak<MainWindow>, state: &mut State, verb: &str, value:
         }
         "reader" => {
             if !state.orca {
-                state.error = Some(if state.install.is_empty() {
-                    "Orca isn't installed. Install it with your package manager, then turn it on here.".into()
-                } else {
-                    format!("Orca isn't installed: {}", state.install)
-                });
+                state.error = Some("Orca isn't installed.".into());
                 return;
             }
             // From whether Orca runs now: its key may have started or stopped it meanwhile.
@@ -390,7 +382,6 @@ pub fn view(state: &State, appearance: &crate::appearance::State) -> AccessView 
     v.zoom_text = s(format!("{}×", zoom_text(c.zoom)));
     v.orca = state.orca;
     v.reader = state.reader;
-    v.install = s(&state.install);
     v.not_loaded = state.not_loaded;
     let (sizes, at) = crate::appearance::cursor_choices(appearance);
     v.cursor_sizes = model(sizes.iter().map(s).collect());
