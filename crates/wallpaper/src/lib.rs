@@ -352,11 +352,51 @@ pub fn stop(env: &Env, program: Program) -> Result<(), Error> {
     }
 }
 
-/// The command to run after a picture changed, `{file}` replaced by its path (quoted for the
-/// shell): `matugen image {file}`.
-pub fn after_command(template: &str, file: &Path) -> String {
-    let quoted = format!("'{}'", file.display().to_string().replace('\'', "'\\''"));
-    template.replace("{file}", &quoted)
+/// The script that runs after a picture changed: the user's command, each `{file}` replaced by
+/// `$1`, the picture's path, which the shell gets as an argument (`sh -c <script> sh <path>`).
+/// `$1` is written for where `{file}` stands, so the path is one word wherever the user put it:
+/// `"$1"` bare, `$1` inside double quotes, `'"$1"'` inside single quotes. Pasting the path in,
+/// quoted once, failed inside the user's own quotes, or ran `$(…)` from a file name (the Fable
+/// review's C2-2, S2-3).
+pub fn after_command(template: &str) -> String {
+    #[derive(PartialEq)]
+    enum In {
+        Plain,
+        Single,
+        Double,
+    }
+    let mut out = String::new();
+    let mut state = In::Plain;
+    let mut rest = template;
+    while let Some(c) = rest.chars().next() {
+        if rest.starts_with("{file}") {
+            out.push_str(match state {
+                In::Plain => "\"$1\"",
+                In::Double => "$1",
+                In::Single => "'\"$1\"'",
+            });
+            rest = &rest["{file}".len()..];
+            continue;
+        }
+        let len = c.len_utf8();
+        match (&state, c) {
+            // An escaped character stays as it is, in or out of double quotes.
+            (In::Plain | In::Double, '\\') => {
+                let next = rest[len..].chars().next().map_or(0, char::len_utf8);
+                out.push_str(&rest[..len + next]);
+                rest = &rest[len + next..];
+                continue;
+            }
+            (In::Plain, '\'') => state = In::Single,
+            (In::Single, '\'') => state = In::Plain,
+            (In::Plain, '"') => state = In::Double,
+            (In::Double, '"') => state = In::Plain,
+            _ => {}
+        }
+        out.push(c);
+        rest = &rest[len..];
+    }
+    out
 }
 
 /// Runs the command after a change through the shell, and waits for the shell: not for what it
@@ -368,7 +408,12 @@ pub fn run_after(env: &Env, template: &str, file: &Path) -> Result<(), Error> {
         let mut shell = env.command("/bin/sh");
         // A process group of its own, as `start`'s: what it leaves running isn't stopped by Ctrl+C
         // in the terminal Lituus was started from.
-        shell.args(["-c", &after_command(template, file)]).stdout(Stdio::null()).stderr(writer).process_group(0);
+        shell
+            .args(["-c", &after_command(template), "sh"])
+            .arg(file)
+            .stdout(Stdio::null())
+            .stderr(writer)
+            .process_group(0);
         busy_retry(|| shell.spawn())?
         // `shell`, with this end of the pipe, goes here: only the shell and what it starts keep it.
     };
@@ -621,11 +666,23 @@ mod tests {
 
     #[test]
     fn the_command_after_a_change() {
+        assert_eq!(after_command("matugen image {file}"), "matugen image \"$1\"");
+        assert_eq!(after_command("notify-send \"New: {file}\""), "notify-send \"New: $1\"");
+        assert_eq!(after_command("echo '{file}' \\'{file}"), "echo ''\"$1\"'' \\'\"$1\"");
         let file = Path::new("/w/it's here.jpg");
-        assert_eq!(after_command("matugen image {file}", file), "matugen image '/w/it'\\''s here.jpg'");
         let (env, d) = stand_ins("after", &[("matugen", "")]);
         run_after(&env, "matugen image {file} && echo done > /dev/null", file).unwrap();
         assert_eq!(calls(&d), ["matugen image /w/it's here.jpg"]);
+        // A file name the shell would run, bare or in the user's own quotes: one word, never run
+        // (the Fable review's C2-2, S2-3).
+        let hostile = d.join("$(touch pwned) x;y.jpg");
+        for template in ["matugen image {file}", "matugen image \"{file}\"", "matugen image '{file}'"] {
+            run_after(&env, template, &hostile).unwrap();
+        }
+        assert!(!Path::new("pwned").exists() && !d.join("pwned").exists());
+        let made = calls(&d);
+        assert_eq!(made.len(), 4, "{made:?}");
+        assert!(made[1..].iter().all(|c| *c == format!("matugen image {}", hostile.display())), "{made:?}");
         let failed = run_after(&env, "echo 'no such scheme' >&2; exit 1", file);
         assert!(matches!(failed, Err(Error::Refused(text)) if text == "no such scheme"));
         std::fs::remove_dir_all(&d).unwrap();
