@@ -83,9 +83,6 @@ pub struct State {
     /// next one is being set.
     last_change: Option<Instant>,
     changing: bool,
-    /// Lituus started in the background; it keeps running when the window closes (`stays`).
-    pub background: bool,
-    pub stays: bool,
     /// Where things are, if not the usual places (tests).
     env: Option<Env>,
     config_path: Option<PathBuf>,
@@ -546,9 +543,8 @@ fn show(weak: &slint::Weak<MainWindow>, message: Option<String>) {
 // ---- the slideshow -----------------------------------------------------------------------------
 
 /// The settings from config.toml, when Lituus starts: the slideshow waits its time from then.
-pub fn init(state: &mut State, background: bool) {
+pub fn init(state: &mut State) {
     state.settings = config::load(&state.config_path()).wallpaper;
-    state.background = background;
     state.last_change = Some(Instant::now());
 }
 
@@ -1045,17 +1041,10 @@ pub fn view(state: &State) -> WallpaperView {
         }
     }));
     v.program = state.status.installed.iter().position(|p| Some(*p) == state.status.running).unwrap_or(0) as i32;
-    v.program_note = s(match program {
-        Program::Awww => "Shows the last pictures again when it starts".to_owned(),
-        Program::Hyprpaper => {
-            format!("Saved in {}", shorten(&lituus_wallpaper::hyprpaper_conf(&state.hypr_dir()), &home))
-        }
-    });
     v.slideshow = state.settings.slideshow;
     v.slideshow_note = s(match program {
         Program::Hyprpaper => "hyprpaper does it by itself, also when Lituus is closed",
-        Program::Awww if state.stays => "Lituus does it while it runs in the background",
-        Program::Awww => "Only while Lituus is open; lituus --background keeps it going",
+        Program::Awww => "Lituus has to run in the background",
     });
     v.everys = strings(EVERY.iter().map(|m| match m {
         1440 => "1 day".to_owned(),
@@ -1710,7 +1699,7 @@ mod tests {
         );
         let v = view(&state);
         assert_eq!((v.every, v.order, v.everys.row_data(4).unwrap().as_str()), (4, 1, "1 hour"));
-        assert_eq!(v.slideshow_note, "Only while Lituus is open; lituus --background keeps it going");
+        assert_eq!(v.slideshow_note, "Lituus has to run in the background");
         // Not yet: an hour from the switch.
         let now = Instant::now();
         assert!(!due(&state, now));

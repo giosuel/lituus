@@ -20,12 +20,12 @@ its subfolders' pictures.
 - **Fill**: fill the screen (cropping what doesn't fit), fit inside, stretch, centre (awww) or tile
   (hyprpaper). With awww, **Bar colour** fills the rest of the screen around a picture that fits
   inside or is centred.
-- **Transition** (awww): its type and how long it takes. Only awww animates GIFs; with hyprpaper
-  they're dimmed in the grid.
-- **Slideshow**: change the picture by itself every few minutes, in a random order or in order.
-  hyprpaper runs its own slideshow; with awww, Lituus changes the picture while it runs (in the
-  tray, or with `lituus --background`).
-- **Program**: awww or hyprpaper, and **Run after a change**: a command run after each new
+- **Slideshow**: **Enabled** changes the picture by itself every few minutes, in a random order or
+  in order. hyprpaper runs its own slideshow; with awww, Lituus has to run in the background (in
+  the tray, or with `lituus --background`). With awww, the slideshow's **Transition** and
+  **Duration** are set here too; a picture you click uses the same transition. Only awww animates
+  GIFs; with hyprpaper they're dimmed in the grid.
+- **Backend**: awww or hyprpaper, and **Run after a change**: a command run after each new
   picture, with `{file}` for the picture, such as `matugen image {file}` to make new colours from
   it.
 - **Hyprland's splash text** (hyprpaper): the text drawn over the picture.

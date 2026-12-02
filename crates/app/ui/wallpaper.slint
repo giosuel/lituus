@@ -53,7 +53,6 @@ export struct WallpaperView {
     programs: [string],
     program-details: [string],
     program: int,
-    program-note: string,
     /// The slideshow: on, why it runs where it does, every how long, and in which order.
     slideshow: bool,
     slideshow-note: string,
@@ -450,41 +449,14 @@ export component WallpaperPage inherits VerticalLayout {
                         committed => { root.act("bar", self.text, 0); }
                     }
                 }
-                if root.view.awww: VerticalLayout {
-                    Rectangle { height: 14px; }
-                    Rectangle { height: 1px; background: Theme.border; }
-                    SectionLabel { text: "TRANSITION"; height: 40px; vertical-alignment: center; }
-                    SettingRow {
-                        label: "Type";
-                        first: true;
-                        Select { width: 190px; select-height: Size.field; label: "Transition"; options: root.view.transitions; selected: root.view.transition; chosen(i) => { root.act("transition", "", i); } }
-                    }
-                    SettingRow {
-                        label: "Duration";
-                        HorizontalLayout {
-                            spacing: 12px;
-                            Slider {
-                                width: 150px;
-                                label: "Duration";
-                                minimum: 0.2;
-                                maximum: 5;
-                                step: 0.1;
-                                value: root.view.duration;
-                                y: (parent.height - self.height) / 2;
-                                moved(v) => { root.act("duration", "", v); }
-                            }
-                            Text { text: root.view.duration-text; color: Theme.muted; font-size: Type.note; font-family: "JetBrains Mono"; vertical-alignment: center; width: 40px; }
-                        }
-                    }
-                }
                 Rectangle { height: 14px; }
                 Rectangle { height: 1px; background: Theme.border; }
                 SectionLabel { text: "SLIDESHOW"; height: 40px; vertical-alignment: center; }
                 SettingRow {
-                    label: "Change it by itself";
+                    label: "Enabled";
                     description: root.view.slideshow-note;
                     first: true;
-                    Switch { on: root.view.slideshow; label: "Change it by itself"; toggled => { root.act("slideshow", "", 0); } }
+                    Switch { on: root.view.slideshow; label: "Slideshow"; toggled => { root.act("slideshow", "", 0); } }
                 }
                 if root.view.slideshow: SettingRow {
                     label: "Every";
@@ -501,17 +473,39 @@ export component WallpaperPage inherits VerticalLayout {
                         changed(i) => { root.act("order", "", i); }
                     }
                 }
+                // The transition plays for every new picture (a click too), but it's set here: it
+                // matters most for the slideshow (the owner, 2026-12-01, D-81).
+                if root.view.awww && root.view.slideshow: SettingRow {
+                    label: "Transition";
+                    Select { width: 190px; select-height: Size.field; label: "Transition"; options: root.view.transitions; selected: root.view.transition; chosen(i) => { root.act("transition", "", i); } }
+                }
+                if root.view.awww && root.view.slideshow: SettingRow {
+                    label: "Duration";
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Slider {
+                            width: 150px;
+                            label: "Transition duration";
+                            minimum: 0.2;
+                            maximum: 5;
+                            step: 0.1;
+                            value: root.view.duration;
+                            y: (parent.height - self.height) / 2;
+                            moved(v) => { root.act("duration", "", v); }
+                        }
+                        Text { text: root.view.duration-text; color: Theme.muted; font-size: Type.note; font-family: "JetBrains Mono"; vertical-alignment: center; width: 40px; }
+                    }
+                }
                 Rectangle { height: 14px; }
                 Rectangle { height: 1px; background: Theme.border; }
-                SectionLabel { text: "PROGRAM"; height: 40px; vertical-alignment: center; }
+                SectionLabel { text: "BACKEND"; height: 40px; vertical-alignment: center; }
                 SettingRow {
-                    label: "Program";
-                    description: root.view.program-note;
+                    label: "Backend";
                     first: true;
                     Select {
                         width: 190px;
                         select-height: Size.field;
-                        label: "Program";
+                        label: "Backend";
                         options: root.view.programs;
                         details: root.view.program-details;
                         selected: root.view.program;
