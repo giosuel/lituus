@@ -144,18 +144,24 @@ component AppItem inherits Focusable {
     }
 }
 
-/// A row of the details: its name on the left, its control on the right.
-component Field inherits HorizontalLayout {
+/// A row of the details: its name on the left, its control on the right; stacked (in a narrow
+/// window), its name above it, so the details fit beside the list (the owner, 2026-12-01, D-89).
+component Field inherits VerticalLayout {
     in property <string> label;
     in property <bool> first;
-    spacing: 14px;
+    in property <bool> stacked;
     padding-top: 8px;
     padding-bottom: 8px;
-    Text { text: root.label; color: Theme.muted; font-size: Type.body; width: 170px; vertical-alignment: top; y: 9px; }
-    VerticalLayout {
-        horizontal-stretch: 1;
-        spacing: 4px;
-        @children
+    spacing: root.stacked ? 6px : 0;
+    Text { text: root.label; color: Theme.muted; font-size: Type.body; visible: root.stacked; height: root.stacked ? self.preferred-height : 0; }
+    HorizontalLayout {
+        spacing: root.stacked ? 0 : 14px;
+        Text { text: root.label; color: Theme.muted; font-size: Type.body; visible: !root.stacked; width: root.stacked ? 0 : 170px; vertical-alignment: top; y: 9px; }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            @children
+        }
     }
 }
 
@@ -247,16 +253,37 @@ export component AppsPage inherits VerticalLayout {
                     text <=> root.query;
                     edited => { root.act("search", self.text); }
                 }
+                // In a narrow window, two rows of them, so none is cut short (D-89).
                 HorizontalLayout {
                     spacing: 6px;
                     alignment: start;
-                    for f in root.view.filters: Chip {
+                    for f[i] in root.view.filters: Chip {
+                        visible: !root.narrow || i < 3;
+                        width: root.narrow && i >= 3 ? 0 : self.preferred-width;
                         text: f.label;
                         count: f.count;
                         selected: f.selected;
                         warn: f.warn;
                         focus-key: "apps-filter:" + f.id;
                         clicked => { root.act("filter", f.id); }
+                    }
+                }
+                // The first three take no room here, nor any spacing (each chip brings its own).
+                if root.narrow && root.view.filters.length > 3: HorizontalLayout {
+                    spacing: 0;
+                    alignment: start;
+                    for f[i] in root.view.filters: HorizontalLayout {
+                        width: i >= 3 ? self.preferred-width : 0;
+                        padding-right: i >= 3 ? 6px : 0;
+                        Chip {
+                            visible: i >= 3;
+                            text: f.label;
+                            count: f.count;
+                            selected: f.selected;
+                            warn: f.warn;
+                            focus-key: "apps-filter:" + f.id + ":2";
+                            clicked => { root.act("filter", f.id); }
+                        }
                     }
                 }
                 Scroll {
@@ -393,20 +420,24 @@ export component AppsPage inherits VerticalLayout {
                     VerticalLayout {
                         spacing: 0;
                         Field {
+                            stacked: root.narrow;
                             label: "Show in launchers";
                             first: true;
                             HorizontalLayout { alignment: start; Switch { on: root.view.shown; label: "Show in launchers"; toggled => { root.act("shown", ""); } } }
                             Text { text: root.view.shown-note; color: Theme.faint; font-size: Type.note; wrap: word-wrap; }
                         }
                         Field {
+                            stacked: root.narrow;
                             label: "Name";
                             TextField { value: root.view.name; item: root.view.id; label: "Name"; committed => { root.act("name", self.text); } }
                         }
                         Field {
+                            stacked: root.narrow;
                             label: "Description";
                             TextField { value: root.view.comment; item: root.view.id; label: "Description"; committed => { root.act("comment", self.text); } }
                         }
                         Field {
+                            stacked: root.narrow;
                             label: "Command";
                             TextField { value: root.view.exec; item: root.view.id; label: "Command"; mono: true; committed => { root.act("exec", self.text); } }
                             if root.view.exec-note != "": Text { text: root.view.exec-note; color: Theme.faint; font-size: Type.note; wrap: word-wrap; }
@@ -417,15 +448,18 @@ export component AppsPage inherits VerticalLayout {
                             Text { text: "An Electron app: on, it runs as a Wayland window instead of through Xwayland, so it's sharp on scaled monitors. Adds --ozone-platform-hint=auto."; color: Theme.faint; font-size: Type.note; wrap: word-wrap; }
                         }
                         Field {
+                            stacked: root.narrow;
                             label: "Uses the dedicated GPU";
                             HorizontalLayout { alignment: start; Switch { on: root.view.gpu; label: "Uses the dedicated GPU"; toggled => { root.act("gpu", ""); } } }
                             Text { text: "For laptops with two graphics cards."; color: Theme.faint; font-size: Type.note; }
                         }
                         Field {
+                            stacked: root.narrow;
                             label: "Open in a terminal";
                             HorizontalLayout { alignment: start; Switch { on: root.view.terminal; label: "Open in a terminal"; toggled => { root.act("terminal", ""); } } }
                         }
                         Field {
+                            stacked: root.narrow;
                             label: "Categories";
                             // Lines of chips, + Add at the end of the last (none: on its own).
                             VerticalLayout {
@@ -458,6 +492,7 @@ export component AppsPage inherits VerticalLayout {
                             Text { text: "Where launchers with sections put it."; color: Theme.faint; font-size: Type.note; }
                         }
                         Field {
+                            stacked: root.narrow;
                             label: "Search words";
                             TextField { value: root.view.keywords; item: root.view.id; label: "Search words"; committed => { root.act("keywords", self.text); } }
                         }
@@ -471,6 +506,7 @@ export component AppsPage inherits VerticalLayout {
                             Text { text: "What a launcher offers on the app's menu."; color: Theme.faint; font-size: Type.note; }
                         }
                         Field {
+                            stacked: root.narrow;
                             label: "Window class";
                             TextField { value: root.view.wm-class; item: root.view.id; label: "Window class"; mono: true; placeholder: "As the app sets it"; committed => { root.act("wm-class", self.text); } }
                             Text { text: "Hyprland's window rules match this."; color: Theme.faint; font-size: Type.note; }
