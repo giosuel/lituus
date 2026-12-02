@@ -441,7 +441,7 @@ fn send(
     }
     let Some(sending) = sending(state, rules, workspaces, unbind) else { return };
     let weak = weak.clone();
-    std::thread::spawn(move || {
+    let _ = worker().send(Box::new(move || {
         let error = sending.run();
         // Hyprland applies on its next frame.
         std::thread::sleep(Duration::from_millis(300));
@@ -457,7 +457,22 @@ fn send(
                 }
             })
         });
-    });
+    }));
+}
+
+/// The rules go to Hyprland one batch at a time, in the order they were sent, with the read
+/// after each: a Revert right after Apply mustn't reach Hyprland before the Apply does.
+fn worker() -> &'static std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>> {
+    static WORKER: std::sync::OnceLock<std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>> = std::sync::OnceLock::new();
+    WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        std::thread::spawn(move || {
+            for job in rx {
+                job();
+            }
+        });
+        tx
+    })
 }
 
 /// Rules on their way to Hyprland, named as in the file, so a rule applied now replaces the one
@@ -871,7 +886,10 @@ fn reverting(
 ) -> (Vec<MonitorRule>, Vec<StoredWorkspace>, Vec<String>, Vec<StoredWorkspace>) {
     let before = state.ws_before.clone().unwrap_or_else(|| state.store.workspaces.clone());
     let (ws, unbind, after) = workspace_changes(&state.ws_applied, &before, state.ws_live());
-    (changes(&state.live, previous), ws, unbind, after)
+    // From what was applied: until Hyprland's monitors are read again (a moment after Apply),
+    // `live` still has the layout from before it, and a revert from there changed nothing.
+    let now = state.applied.as_deref().unwrap_or(state.live.as_slice());
+    (changes(now, previous), ws, unbind, after)
 }
 
 /// The window closes and Lituus quits while Apply waits for Keep: the old settings go back now,
@@ -880,7 +898,15 @@ pub fn revert_on_quit(state: &mut State) {
     if let Some((_, previous)) = state.keep.take() {
         let (rules, ws, unbind, _) = reverting(state, &previous);
         if let Some(sending) = sending(state, rules, ws, unbind) {
-            sending.run();
+            // After what's still on its way (an Apply a moment ago), and before Lituus ends.
+            let (done, wait) = std::sync::mpsc::channel();
+            let job: Box<dyn FnOnce() + Send> = Box::new(move || {
+                sending.run();
+                let _ = done.send(());
+            });
+            if worker().send(job).is_ok() {
+                let _ = wait.recv_timeout(Duration::from_secs(5));
+            }
         }
     }
 }
@@ -2228,6 +2254,27 @@ mod tests {
         let v = view(&st);
         assert_eq!(v.status, "Everything is applied and saved");
         assert!(!v.can_save);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Revert (Esc, a click beside the dialog, "Revert now") right after Apply, before
+    /// Hyprland's monitors are read again, takes the Apply back: it starts from what was
+    /// applied, not from the last read (the Fable review's C1-1). Quitting does the same.
+    #[test]
+    fn a_revert_before_the_reread_takes_the_apply_back() {
+        let (mut st, dir) = state_in("revert-early");
+        let w = weak();
+        act(&w, &mut st, "select", "3", 0.0);
+        act(&w, &mut st, "rate", "0", 0.0);
+        act(&w, &mut st, "apply", "", 0.0);
+        let (_, previous) = st.keep.clone().expect("waiting for Keep");
+        assert_ne!(st.applied.as_deref(), Some(previous.as_slice()));
+        let (rules, ..) = reverting(&st, &previous);
+        assert_eq!(rules.len(), 1, "{rules:?}");
+        assert!(previous.contains(&rules[0]), "back to the rule before Apply: {rules:?}");
+        act(&w, &mut st, "revert-now", "", 0.0);
+        assert!(!st.keep_pending());
+        assert_eq!(st.edit, previous);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
