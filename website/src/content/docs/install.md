@@ -22,11 +22,22 @@ when something they need is missing or not running:
 - **Sound**, and a Bluetooth headset's choice between high quality and headset, need PipeWire's
   PulseAudio service, `pipewire-pulse`.
 - **Displays, Keyboard, Mouse & touchpad and Shortcuts** need Hyprland.
+- **Power** shows the profile with power-profiles-daemon and the batteries with UPower; the idle
+  times need hypridle (and `brightnessctl` to dim the screens), and locking needs hyprlock,
+  swaylock or gtklock. See [Power](/guide/power/).
+- **Printers** needs CUPS, with Avahi to find printers on the network and cups-pk-helper for users
+  who aren't CUPS's admins. See [Printers](/guide/printers/#who-can-change-printers).
+- **Appearance** writes through gsettings (part of GLib: `glib2` on Arch, `libglib2.0-bin` on Debian
+  and Ubuntu); without it, only GTK's `settings.ini` files change.
 - **Wallpaper** needs awww (0.12 or newer) or hyprpaper (0.8 or newer).
+- **Night light** needs hyprsunset.
 - **The default terminal** on Default apps is `xdg-terminal-exec`'s. Websites added as apps need
   a Chromium-based browser.
 - **Renaming the computer** goes through systemd-hostnamed, and asks for an admin password through
-  a polkit agent, as connections shared with all users do.
+  a polkit agent, as connections shared with all users do. **Date & language** does the same through
+  systemd-timedated and systemd-localed; the time from the internet needs systemd-timesyncd.
+- **Accessibility** needs gsettings for the text size and contrast, Hyprland for the zoom, and
+  Orca for the screen reader.
 - **Choosing files** (certificates, `.conf` and `.ovpn` files, files to send) opens your desktop's
   file dialog through the XDG desktop portal. On Hyprland that's `xdg-desktop-portal-gtk` (or
   `-kde`) next to `xdg-desktop-portal-hyprland`. Without one, type the path instead.
@@ -71,11 +82,13 @@ flatpak install --user ./Lituus-<version>-linux-x64.flatpak
 flatpak run ch.giosuel.Lituus
 ```
 
-In the sandbox, Lituus may talk to NetworkManager, BlueZ, PipeWire, your keyring, the
-notification daemon and the tray, and read your colour files; nothing else of your home folder. It
-can't reach Hyprland, your Hyprland config, the wallpaper programs, your apps' desktop files or
-your package managers, so the Flatpak is for Network, Bluetooth and Sound: Displays, Input,
-Wallpaper, Apps, Default apps and System's updates need one of the other packages. A few more
+In the sandbox, Lituus may talk to NetworkManager, BlueZ, PipeWire, CUPS (with Avahi and
+cups-pk-helper), your keyring, the notification daemon and the tray, and read your colour files;
+nothing else of your home folder but `~/.cups`. It can't reach Hyprland, your Hyprland config, the
+wallpaper programs, your apps' desktop files or your package managers, so the Flatpak is for
+Network, Bluetooth, Sound and Printers: Displays, Input, Power, Appearance, Wallpaper, Night light,
+Apps, Default apps, Date & language, Accessibility and System's updates need one of the other
+packages. A few more
 things work differently there:
 
 - The settings are in `~/.var/app/ch.giosuel.Lituus/config/lituus/config.toml`.

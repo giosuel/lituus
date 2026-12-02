@@ -25,9 +25,10 @@
 
 Running Hyprland, and reaching for `nmtui`, `bluetoothctl`, `pavucontrol` and a text editor for
 `monitor =` lines? Lituus is the settings window those desktops are missing: network, Bluetooth,
-displays, sound, input, wallpaper, apps and default apps, and your system, in one app. It drives
-the services you already have (NetworkManager, BlueZ, PipeWire, Hyprland), so their own tools keep
-working alongside it. The guide for each page is on the [website](https://lituus.giosuel.io/).
+displays, sound, input, power and printers, your apps' look, wallpaper and night light, apps and
+default apps, and your system, in one app. It drives the services you already have
+(NetworkManager, BlueZ, PipeWire, CUPS, systemd, Hyprland), so their own tools keep working
+alongside it. The guide for each page is on the [website](https://lituus.giosuel.io/).
 
 ## What it does
 
@@ -75,6 +76,26 @@ Pictures from a folder, on each monitor, through awww or hyprpaper: fill, transi
 <tr>
 <td valign="top">
 
+**Power**<br>
+The power profile, the battery's health and charge limit, when the screens dim, lock and sleep (hypridle), what the lid and the power button do, and the batteries of mice and headsets.
+
+</td>
+<td valign="top">
+
+**Printers**<br>
+The printers CUPS has, their queues and default options, a test page; network and USB printers found and added in one click, driverless ones with nothing to install.
+
+</td>
+<td valign="top">
+
+**Appearance**<br>
+Your apps' style, dark or light, their GTK theme, icons, cursor and fonts, written to gsettings, GTK's `settings.ini` and Hyprland.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
 **Apps**<br>
 What your launcher shows and how each app starts: edited as your own copy of its desktop file, hidden or restored, an AppImage or a website added as an app, icons chosen, problems found.
 
@@ -95,6 +116,26 @@ Hardware, storage and distribution; package updates for pacman, the AUR, DNF, zy
 <tr>
 <td valign="top">
 
+**Night light**<br>
+Warmer screens from sunset to sunrise where you are, at fixed times or all the time, through hyprsunset, with a switch in the quick popup.
+
+</td>
+<td valign="top">
+
+**Date & language**<br>
+The time zone, the time from the internet or set by hand, and the language and formats with a preview, for the whole system through systemd.
+
+</td>
+<td valign="top">
+
+**Accessibility**<br>
+Larger text, high contrast, less motion and the cursor size; Hyprland's zoom, 1× to 4×, with its keys; and the Orca screen reader with a shortcut.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
 **Your wallpaper's colours**<br>
 Takes its accent from the colours matugen makes from your wallpaper (ML4W's, or any `colors.json`) and follows each change. Built-in themes otherwise: Teal, Blue, Lavender, Coral and Mono, each dark and light.
 
@@ -102,7 +143,7 @@ Takes its accent from the colours matugen makes from your wallpaper (ML4W's, or 
 <td valign="top">
 
 **Your Hyprland config stays yours**<br>
-Displays, Input and Shortcuts write a file of Lituus's own. The one line that loads it, **Set up…** adds at the end of your config after asking, with a `.bak` copy first. Without Hyprland, those pages are greyed out.
+Displays, Input, Shortcuts, Power, Appearance and Accessibility write a file of Lituus's own. The one line that loads it, **Set up…** adds at the end of your config after asking, with a `.bak` copy first. Without Hyprland, those pages are greyed out.
 
 </td>
 <td valign="top">
@@ -134,7 +175,7 @@ chmod +x Lituus-*-x86_64.AppImage && ./Lituus-*-x86_64.AppImage
 flatpak install --user ./Lituus-*-linux-x64.flatpak && flatpak run ch.giosuel.Lituus
 ```
 
-The sandbox covers Network, Bluetooth and Sound; it can't reach Hyprland, your config files or
+The sandbox covers Network, Bluetooth, Sound and Printers; it can't reach Hyprland, your config files or
 your package managers, so the other pages need another package. Details are in
 [`packaging/flatpak/`](packaging/flatpak/README.md).
 
@@ -149,9 +190,17 @@ rest depends on the pages you use, and most pages say when something is missing:
 - **Bluetooth**: BlueZ (`bluez`, with its service running); its `obexd` for files.
 - **Sound** and headset audio: PipeWire's PulseAudio service (`pipewire-pulse`).
 - **Displays, Keyboard, Mouse & touchpad, Shortcuts**: Hyprland.
-- **Wallpaper**: awww (0.12 or newer) or hyprpaper (0.8 or newer).
+- **Power**: power-profiles-daemon for the profile, UPower for batteries, hypridle for the idle
+  times (and `brightnessctl` to dim), and hyprlock, swaylock or gtklock to lock.
+- **Printers**: CUPS; Avahi for printers on the network; cups-pk-helper for users who aren't
+  CUPS's admins.
+- **Appearance**: gsettings (GLib's) for GTK 4 and the apps' style.
+- **Wallpaper**: awww (0.12 or newer) or hyprpaper (0.8 or newer). **Night light**: hyprsunset.
 - **The default terminal**: `xdg-terminal-exec`. **Websites as apps**: a Chromium-based browser.
-- **Renaming the computer**, and connections for all users: systemd-hostnamed and a polkit agent.
+- **Renaming the computer**, **Date & language**, and connections for all users: systemd
+  (hostnamed, timedated, localed; timesyncd for the time from the internet) and a polkit agent.
+- **Accessibility**: gsettings for the text size and contrast, Hyprland for the zoom, Orca for the
+  screen reader.
 - **Choosing files** (certificates, VPN files, files to send): an XDG desktop portal with a file
   dialog (`xdg-desktop-portal-gtk`, say).
 - **Passwords "for me only"**: a keyring (GNOME Keyring, KWallet, or another Secret Service).

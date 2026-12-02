@@ -9,9 +9,10 @@ The pages are in four groups, each with a short status beside it (the network yo
 Bluetooth devices are connected, the keyboard layout):
 
 - **Connections**: Network (Wi-Fi, Wired, VPN, Hotspot) and Bluetooth.
-- **Devices**: Displays, Sound, and Input (Keyboard, Mouse & touchpad, Shortcuts).
-- **Desktop**: Wallpaper, Apps and Default apps.
-- **System**: System.
+- **Devices**: Displays, Sound, Input (Keyboard, Mouse & touchpad, Shortcuts), Power and
+  Printers.
+- **Desktop**: Appearance, Wallpaper, Night light, Apps and Default apps.
+- **System**: System, Date & language and Accessibility.
 
 Network and Input fold away with their chevron. **Settings**, for Lituus itself, and the
 **Airplane mode** switch are at the bottom. Pages that need Hyprland are greyed out while it isn't
@@ -69,8 +70,8 @@ showing the signal of the network you're on.
 - **Right-click** for the menu: Wi-Fi, the networks in range, your VPNs, airplane mode, Open
   Lituus, Settings and Quit.
 - **Left-click** for the quick popup: the Wi-Fi switch and the nearest networks, the VPNs, the
-  Bluetooth devices, the volume with the apps playing, and airplane mode. `lituus --quick` opens
-  or hides it too.
+  Bluetooth devices, the volume with the apps playing, [Night light](/guide/night-light/) (while
+  hyprsunset is installed), and airplane mode. `lituus --quick` opens or hides it too.
 
 With a tray, closing the window keeps Lituus running there. Both can be turned off in
 [Settings](/guide/settings/). The window rules that place the popup are on the

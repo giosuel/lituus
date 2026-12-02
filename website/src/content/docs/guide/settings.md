@@ -8,6 +8,9 @@ description: Lituus's own settings, its colours from your wallpaper or a built-i
 
 ## Appearance
 
+Lituus's own look. How your other apps look (their style, GTK theme, icons, cursor and fonts) is
+on the [Appearance](/guide/appearance/) page.
+
 - **Follow wallpaper**: take the accent colour from the colours matugen makes from your wallpaper.
   Only the accent changes; the backgrounds, text and edges stay Lituus's own neutral greys.
 - **Built-in theme**: Teal, Blue, Lavender, Coral or Mono, used when Follow wallpaper is off or no
@@ -79,14 +82,23 @@ The Wallpaper page keeps its settings in a `[wallpaper]` section of the same fil
 
 ## Files Lituus writes
 
-- `~/.config/lituus/config.toml`: these settings, and those of Sound, Bluetooth and Wallpaper.
+- `~/.config/lituus/config.toml`: these settings, and those of Sound, Bluetooth, Power, Wallpaper,
+  Night light and Accessibility.
 - `~/.config/lituus/displays.toml`: display profiles and workspaces (Displays).
 - `~/.config/hypr/lituus.lua` or `lituus.conf`: monitors, input settings and shortcuts (Displays,
-  Keyboard, Mouse & touchpad, Shortcuts).
+  Keyboard, Mouse & touchpad, Shortcuts), the lid and the power button (Power), the cursor
+  (Appearance), and text size, animations and the zoom (Accessibility).
 - `~/.config/hypr/hyprland.lua` or `hyprland.conf`: one line at the end, after a `.bak` copy, only
   from Set up… and only when you confirm ([Hyprland](/guide/hyprland/#lituuss-own-file)).
 - `~/.config/hypr/hyprpaper.conf`: a block for each monitor, after a `.bak` copy (Wallpaper, with
   hyprpaper).
+- `~/.config/hypr/hypridle.conf`: when the screens dim, lock and sleep, after a `.bak` copy of
+  yours, taken over only from Set up… ([Power](/guide/power/#when-idle)).
+- `~/.config/hypr/hyprsunset.conf`: Night light's schedule, after a `.bak` copy of yours
+  ([Night light](/guide/night-light/#what-lituus-writes)).
+- `~/.config/gtk-3.0/settings.ini`, `~/.config/gtk-4.0/settings.ini` and
+  `~/.icons/default/index.theme`: the apps' theme, icons, cursor and fonts, along with gsettings
+  ([Appearance](/guide/appearance/#what-lituus-writes)).
 - `~/.local/share/applications/`: your copies of apps' desktop files, and the apps you add; the
   icons of AppImages you add go to `~/.local/share/icons/` (Apps).
 - `~/.config/mimeapps.list` (or your desktop's own one) and `~/.config/xdg-terminals.list`: default
@@ -95,3 +107,5 @@ The Wallpaper page keeps its settings in a `[wallpaper]` section of the same fil
 - Your Downloads folder: files received over Bluetooth.
 
 Connections themselves are NetworkManager's, and passwords kept "for me only" are in your keyring.
+The time zone, language and formats are systemd's ([Date & language](/guide/date-language/)), and
+printers are CUPS's ([Printers](/guide/printers/)).
