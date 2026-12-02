@@ -814,6 +814,10 @@ fn score(query: &str, item: &Item) -> Option<(i32, Hit)> {
     let title = item.title.to_lowercase();
     let at = |byte: usize| title[..byte].chars().count();
     let len = q.chars().count();
+    // The whole name before one it only starts ("Sound" before "Sound output").
+    if title == q {
+        return Some((101, Some((0, len))));
+    }
     if title.starts_with(&q) {
         return Some((100, Some((0, len))));
     }
@@ -903,8 +907,12 @@ fn sections(items: &[Item], query: &str, recent: &[String]) -> Vec<Section> {
         let title = if kind == Kind::Page { name.to_owned() } else { format!("{name} · {}", found.len()) };
         out.push((best, Section { title, rows: found.into_iter().take(shown).map(|(_, i, hit)| (i, hit)).collect() }));
     }
-    // The section with the best match first; Settings before Actions before Pages otherwise.
-    out.sort_by_key(|(best, _)| -best);
+    // The section with the best match first; Settings before Actions before Pages otherwise. But
+    // a query that is a page's whole name opens that page on Enter: "Wi-Fi" goes to the page
+    // rather than turning Wi-Fi off (D-92).
+    let q = query.trim().to_lowercase();
+    let page_named = items.iter().any(|i| i.kind == Kind::Page && i.title.to_lowercase() == q);
+    out.sort_by_key(|(best, s)| (!(page_named && s.title == "PAGES"), -best));
     out.into_iter().map(|(_, s)| s).collect()
 }
 
@@ -1312,6 +1320,23 @@ mod tests {
         let mut theme = item(Kind::Setting, "Built-in theme", "theme colour", Control::Switch(false), None);
         theme.place = "Settings › Appearance · for dark and light".into();
         assert!(score("dark", &theme).unwrap().0 < score("dark", &mode()).unwrap().0);
+    }
+
+    /// A page's whole name opens the page on Enter, rather than flipping the setting of that name
+    /// (D-92); a part of it still finds the setting first.
+    #[test]
+    fn a_pages_whole_name_opens_the_page() {
+        let items = vec![
+            item(Kind::Setting, "Wi-Fi", "", Control::Switch(true), Some(Setter::Wifi)),
+            item(Kind::Page, "Wired", "", Control::None, None),
+            item(Kind::Page, "Wi-Fi", "", Control::None, None),
+        ];
+        let found = |q: &str| sections(&items, q, &[]);
+        let titles = |q: &str| found(q).iter().map(|s| s.title.clone()).collect::<Vec<_>>();
+        assert_eq!(titles(" wi-fi "), ["PAGES", "SETTINGS · 1"]);
+        assert_eq!(found("Wi-Fi")[0].rows[0].0, 2);
+        assert_eq!(titles("Wi"), ["SETTINGS · 1", "PAGES"]);
+        assert_eq!(titles("Wi-F"), ["SETTINGS · 1", "PAGES"]);
     }
 
     #[test]
