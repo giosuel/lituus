@@ -214,15 +214,17 @@ impl Bind {
             }
         }
         letters.push_str(&f.letters);
-        // A lone `#` starts a comment in hyprlang; `##` is one.
+        // A lone `#` starts a comment in hyprlang; `##` is one. A line break would start a line
+        // of its own.
+        let text = crate::rules::hyprlang_text;
         let desc = if self.description.is_empty() {
             String::new()
         } else {
-            format!("{}, ", self.description.replace(',', " ").replace('#', "##"))
+            format!("{}, ", text(&self.description.replace(',', " ")))
         };
-        let arg = arg.replace('#', "##");
+        let arg = text(&arg);
         Some(
-            format!("bind{letters} = {}, {}, {desc}{dispatcher}, {arg}", self.mods.join(" "), self.key)
+            format!("bind{letters} = {}, {}, {desc}{dispatcher}, {arg}", text(&self.mods.join(" ")), text(&self.key))
                 .trim_end()
                 .to_owned(),
         )

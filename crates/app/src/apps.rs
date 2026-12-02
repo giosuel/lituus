@@ -262,6 +262,10 @@ fn find_icons(d: &Data, query: &str) -> Vec<(String, PathBuf)> {
                 for e in entries.flatten() {
                     let p = e.path();
                     let Some(name) = p.file_stem().map(|n| n.to_string_lossy().to_string()) else { continue };
+                    // A name with a line break isn't one a desktop file can hold (S2-2).
+                    if name.contains(char::is_control) {
+                        continue;
+                    }
                     if name.to_lowercase().contains(&q) && !out.iter().any(|(n, _)| *n == name) {
                         out.push((name, p));
                     }

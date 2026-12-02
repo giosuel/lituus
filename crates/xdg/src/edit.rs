@@ -65,7 +65,13 @@ impl DesktopFile {
     /// Sets a key (`None` removes it); a new key goes after the group's last key. A new value
     /// also removes the key's translations (`Name[de]`): a launcher in German would show those
     /// instead. The same value changes nothing, translations included.
+    ///
+    /// A line break or tab in the value is written escaped (`\n`, `\r`, `\t`, as the spec's
+    /// strings have them), and any other control character as a space: a raw one would end the
+    /// line and start another (`Exec=…`) from an icon file's name (the Fable review's S2-2).
     pub fn set(&mut self, group: &str, key: &str, value: Option<&str>) {
+        let value = value.map(escape_controls);
+        let value = value.as_deref();
         if self.get(group, key).as_deref() == value {
             return;
         }
@@ -293,6 +299,21 @@ pub fn with_wayland(exec: &str, on: bool) -> String {
     out.trim().to_owned()
 }
 
+/// `value` with its control characters escaped (line breaks, tabs) or as spaces.
+fn escape_controls(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,6 +337,19 @@ mod tests {
         let keys: Vec<&str> = d.iter().map(|(k, _, _)| k.as_str()).collect();
         assert_eq!(keys, ["Icon", "Exec", "NoDisplay", "Actions"]);
         assert_eq!(list(&["Office".into(), "Development".into()]), "Office;Development;");
+    }
+
+    /// A value with a line break stays on its line (an icon file's name; the Fable review's S2-2).
+    #[test]
+    fn a_value_stays_on_its_line() {
+        let mut f = DesktopFile::parse(FIREFOX);
+        f.set(ENTRY, "Icon", Some("evil\nExec=touch /tmp/pwned\u{7}"));
+        assert_eq!(f.get(ENTRY, "Icon").as_deref(), Some("evil\\nExec=touch /tmp/pwned"));
+        assert!(!f.text().lines().any(|l| l.starts_with("Exec=touch")));
+        // The same value again changes nothing.
+        let before = f.text();
+        f.set(ENTRY, "Icon", Some("evil\nExec=touch /tmp/pwned\u{7}"));
+        assert_eq!(f.text(), before);
     }
 
     #[test]
