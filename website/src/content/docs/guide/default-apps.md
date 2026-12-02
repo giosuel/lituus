@@ -10,11 +10,14 @@ and which terminal apps open.
 
 - **Everyday**: web browser (links and web pages), email (`mailto:` links), files (folders, and
   "Show in folder" in other apps), terminal, and text editor (plain text, code and config files).
-- **Media and documents**: images, videos, music, PDFs and archives.
+- **Media and documents**: images, videos, music, PDFs and archives. Each opens (its chevron, or a
+  click on its row) to its file types, each with its own app; one another app opens is marked as
+  an exception.
 
-Choosing an app for a kind sets it for all of that kind's file types. **By file type** finds any
-single type (`png`, `.md`, `video/mp4`) and sets an app for that one alone; those show as
-exceptions.
+Choosing an app for a kind sets it for the kind's file types that app opens; the others keep
+their app, and the kind's line says which ("3 of 4 file types · SVG opens in Inkscape"). **By file
+type** finds any single type (`png`, `.md`, `video/mp4`) and sets an app for that one alone; those
+show as exceptions.
 
 ## Where they come from
 

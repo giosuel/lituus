@@ -13,13 +13,16 @@ import { Hero, HeroSubject, Card, ScrollCard, EmptyState, DividerRow } from "she
 /// An app: its desktop file id, name, a line about it ("Flatpak · app.zen_browser.zen"), and
 /// its icon (or its first letter on a tile when it has none).
 export struct AppChoice { id: string, name: string, detail: string, icon: image, letter: string, selected: bool }
+/// A file type: "PNG image", "image/png · .png", its app. differs: in an open kind, it opens in
+/// another app than the kind's (the line says so).
+export struct TypeRow { mime: string, name: string, line: string, app: AppChoice, differs: bool }
 /// A kind: its app, and a line under its name (hint); mixed: some of its types open elsewhere
 /// ("11 of 12 file types · GIF opens in Firefox"), with `fix` ("Use imv for all", "Use imv for
 /// GIF"; empty when its app opens none of them); note: where its
 /// app comes from when that's worth saying ("EndeavourOS's default").
-export struct KindRow { key: string, label: string, hint: string, icon: string, app: AppChoice, mixed: string, fix: string, note: string }
-/// A file type: "PNG image", "image/png · .png", its app.
-export struct TypeRow { mime: string, name: string, line: string, app: AppChoice }
+/// can-open: a media kind of several file types opens like an accordion (D-83); open: it is,
+/// with its file types in `types`.
+export struct KindRow { key: string, label: string, hint: string, icon: string, app: AppChoice, mixed: string, fix: string, note: string, can-open: bool, open: bool, types: [TypeRow] }
 /// A file apps read, first one first; saves: Lituus writes there.
 export struct DaSource { path: string, what: string, saves: bool, mono: bool }
 export struct DefaultAppsView {
@@ -69,10 +72,28 @@ component KindLine inherits DividerRow {
     in property <bool> narrow;
     callback act(string, string);
     min-height: 62px;
+    // A click on the row opens or closes a kind of several file types (its app's button and the
+    // fix link have their own clicks, above).
+    if root.kind.can-open: TouchArea { clicked => { root.act("toggle-kind", root.kind.key); } }
     HorizontalLayout {
         padding-top: 8px;
         padding-bottom: 8px;
         spacing: 14px;
+        // The chevron: the keyboard's way to open it, and what says it opens.
+        Focusable {
+            width: 22px;
+            height: 22px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 6px;
+            enabled: root.kind.can-open;
+            focus-key: "open:" + root.kind.key;
+            accessible-role: button;
+            accessible-label: root.kind.open ? "Hide the file types of " + root.kind.label : "Show the file types of " + root.kind.label;
+            accessible-expandable: root.kind.can-open;
+            accessible-expanded: root.kind.open;
+            activated => { root.act("toggle-kind", root.kind.key); }
+            if root.kind.can-open: Icon { name: root.kind.open ? "chevron" : "chevron-right"; tint: Theme.muted; size: 14px; x: 4px; y: 4px; }
+        }
         IconTile { icon: root.kind.icon; size: 36px; y: (parent.height - self.height) / 2; }
         VerticalLayout {
             alignment: center;
@@ -104,18 +125,22 @@ component KindLine inherits DividerRow {
 
 component TypeLine inherits DividerRow {
     in property <TypeRow> entry;
+    /// Under an open kind: indented, with a rule down its left (D-83).
+    in property <bool> nested;
     callback act(string, string);
     min-height: 52px;
+    if root.nested: Rectangle { x: 28px; width: 2px; background: Theme.border; }
     HorizontalLayout {
         padding-top: 6px;
         padding-bottom: 6px;
+        padding-left: root.nested ? 50px : 0;
         spacing: 12px;
         VerticalLayout {
             alignment: center;
             spacing: 2px;
             horizontal-stretch: 1;
             Text { text: root.entry.name; color: Theme.text; font-size: Type.body; overflow: elide; }
-            Text { text: root.entry.line; color: Theme.faint; font-size: Type.note; font-family: "JetBrains Mono"; overflow: elide; }
+            Text { text: root.entry.line; color: root.entry.differs ? Theme.warn-text : Theme.faint; font-size: Type.note; font-family: root.entry.differs ? "" : "JetBrains Mono"; overflow: elide; }
         }
         AppSelect {
             width: 220px;
@@ -168,31 +193,26 @@ export component DefaultAppsPage inherits VerticalLayout {
     if root.view.state == "list": HorizontalLayout {
         spacing: 14px;
         vertical-stretch: 1;
-        VerticalLayout {
+        // One card (D-83): the everyday kinds, then the media ones, each of which opens to its
+        // file types.
+        ScrollCard {
             horizontal-stretch: 1;
-            spacing: 14px;
-            Card {
-                vertical-stretch: 0;
-                VerticalLayout {
-                    padding: 18px;
-                    padding-top: 14px;
+            VerticalLayout {
+                padding: 18px;
+                padding-top: 10px;
+                spacing: 0;
+                SectionLabel { text: "EVERYDAY"; height: 32px; vertical-alignment: center; }
+                for k[i] in root.view.everyday: KindLine { kind: k; first: i == 0; narrow: root.narrow; act(v, a) => { root.act(v, a); } }
+                SectionLabel { text: "MEDIA AND DOCUMENTS"; height: 46px; vertical-alignment: bottom; }
+                for k[i] in root.view.media: VerticalLayout {
                     spacing: 0;
-                    CardTitle { text: "Everyday"; }
-                    for k[i] in root.view.everyday: KindLine { kind: k; first: i == 0; narrow: root.narrow; act(v, a) => { root.act(v, a); } }
-                }
-            }
-            ScrollCard {
-                VerticalLayout {
-                    padding: 18px;
-                    padding-top: 14px;
-                    spacing: 0;
-                    CardTitle { text: "Media and documents"; }
-                    for k[i] in root.view.media: KindLine { kind: k; first: i == 0; narrow: root.narrow; act(v, a) => { root.act(v, a); } }
+                    KindLine { kind: k; first: i == 0; narrow: root.narrow; act(v, a) => { root.act(v, a); } }
+                    for t[j] in k.types: TypeLine { entry: t; nested: true; first: true; act(v, a) => { root.act(v, a); } }
                 }
             }
         }
         ScrollCard {
-            width: root.narrow ? 400px : 560px;
+            width: root.narrow ? 460px : 560px;
             VerticalLayout {
                 padding: 18px;
                 padding-top: 14px;
@@ -221,7 +241,7 @@ export component DefaultAppsPage inherits VerticalLayout {
         spacing: 14px;
         vertical-stretch: 1;
         Card { horizontal-stretch: 1; EmptyState { loading: true; title: "Reading your apps and their file types…"; } }
-        Card { width: root.narrow ? 400px : 560px; EmptyState { loading: true; title: " "; } }
+        Card { width: root.narrow ? 460px : 560px; EmptyState { loading: true; title: " "; } }
     }
 }
 
