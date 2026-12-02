@@ -578,6 +578,20 @@ fn split_list(text: &str) -> Vec<String> {
     text.split([';', ',']).map(str::trim).filter(|w| !w.is_empty()).map(str::to_owned).collect()
 }
 
+/// ↑↓ from the page: the next or previous app in the list as it's shown. The ones ticked to hide
+/// stay ticked.
+pub fn move_selection(state: &mut State, delta: i32) {
+    let order: Vec<String> = rows(state).into_iter().flat_map(|(_, r)| r).map(|a| a.id).collect();
+    if order.is_empty() {
+        return;
+    }
+    let next = match state.selected.as_ref().and_then(|s| order.iter().position(|o| o == s)) {
+        Some(current) => (current as i64 + i64::from(delta)).clamp(0, order.len() as i64 - 1) as usize,
+        None => 0,
+    };
+    state.selected = Some(order[next].clone());
+}
+
 pub fn act(weak: &slint::Weak<MainWindow>, state: &mut State, verb: &str, arg: &str) {
     if add_or_icon(weak, state, verb, arg) {
         return;
@@ -1368,6 +1382,12 @@ pub fn view(state: &mut State) -> AppsView {
         _ => String::new(),
     });
     let selecting = !state.checked.is_empty();
+    // The list's one stop for Tab: the selected app, or the first when none is in the list.
+    let stop = state
+        .selected
+        .clone()
+        .filter(|s| lists.iter().any(|(_, l)| l.iter().any(|a| &a.id == s)))
+        .or_else(|| lists.iter().find_map(|(_, l)| l.first()).map(|a| a.id.clone()));
     let mut sections = Vec::new();
     for (title, list) in lists {
         let mut out = Vec::new();
@@ -1394,6 +1414,7 @@ pub fn view(state: &mut State) -> AppsView {
                 badge: s(if selecting && badge.is_empty() { "select" } else { badge }),
                 badge_tone: s(tone),
                 selected: !selecting && state.selected.as_deref() == Some(a.id.as_str()),
+                stop: stop.as_deref() == Some(a.id.as_str()),
                 checked: state.checked.contains(&a.id),
                 faint: a.no_display,
             });
@@ -2188,6 +2209,45 @@ mod tests {
         act(&weak, &mut state, "check", "c.desktop");
         assert_eq!(shown(&state), before);
         assert_eq!(view(&mut state).list_title, "");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// ↑↓ go through the list as it's shown, and its one stop for Tab goes with the selection
+    /// (the first app before one is selected); apps ticked to hide stay ticked.
+    #[test]
+    fn the_arrows_go_through_the_apps() {
+        use slint::Model as _;
+        let root = test_root("arrows");
+        for (id, name, category) in [("a", "Blender", "Graphics"), ("b", "Vim", "Utility"), ("c", "Files", "System")] {
+            write(
+                &root,
+                &format!("usr/share/applications/{id}.desktop"),
+                &format!("[Desktop Entry]\nType=Application\nName={name}\nExec=sh\nCategories={category};\n"),
+            );
+        }
+        let mut state = state_in(&root);
+        let weak = slint::Weak::default();
+        let stops = |state: &mut State| -> Vec<String> {
+            let v = view(state);
+            v.sections
+                .iter()
+                .flat_map(|s| s.rows.iter().filter(|r| r.stop).map(|r| r.name.to_string()).collect::<Vec<_>>())
+                .collect()
+        };
+        assert_eq!(stops(&mut state), ["Blender"]);
+        // The first ↓ selects the app the stop is on, as in Network's lists.
+        move_selection(&mut state, 1);
+        assert_eq!(state.selected.as_deref(), Some("a.desktop"));
+        move_selection(&mut state, 1);
+        assert_eq!(state.selected.as_deref(), Some("b.desktop"));
+        assert_eq!(stops(&mut state), ["Vim"]);
+        move_selection(&mut state, 5);
+        assert_eq!(state.selected.as_deref(), Some("c.desktop"));
+        act(&weak, &mut state, "check", "a.desktop");
+        move_selection(&mut state, -1);
+        assert_eq!(state.selected.as_deref(), Some("b.desktop"));
+        assert_eq!(state.checked, ["c.desktop", "a.desktop"]);
+        assert_eq!(stops(&mut state), ["Vim"], "the stop is where the arrows are, ticked or not");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

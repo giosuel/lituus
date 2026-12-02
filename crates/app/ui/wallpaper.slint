@@ -290,7 +290,7 @@ export component WallpaperTakeoverDialog inherits Modal {
     }
     DialogButtons {
         Button { label: "Cancel"; button-height: Size.button-dialog; clicked => { root.act("takeover-no", "", 0); } }
-        Button { label: "Write it"; kind: "primary"; button-height: Size.button-dialog; clicked => { root.act("takeover-yes", "", 0); } }
+        Button { label: "Write it"; autofocus: true; kind: "primary"; button-height: Size.button-dialog; clicked => { root.act("takeover-yes", "", 0); } }
     }
 }
 

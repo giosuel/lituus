@@ -77,6 +77,8 @@ component PrinterListRow inherits Focusable {
     ring-gap: -2px;
     focus-key: "printer:" + entry.id;
     selected-key: entry.selected ? "list:selected" : "";
+    // One stop for Tab: the arrows move inside the list.
+    tab-stop: entry.selected;
     background: entry.selected ? Theme.accent-soft-bg : self.has-hover ? Theme.hover : transparent;
     accessible-role: list-item;
     accessible-label: entry.name + ", " + entry.meta;

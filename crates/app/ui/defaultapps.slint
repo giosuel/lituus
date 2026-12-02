@@ -338,6 +338,6 @@ export component SourcesDialog inherits Modal {
         }
     }
     DialogButtons {
-        Button { label: "Close"; button-height: Size.button-dialog; clicked => { root.act("sources-close", ""); } }
+        Button { label: "Close"; autofocus: true; button-height: Size.button-dialog; clicked => { root.act("sources-close", ""); } }
     }
 }

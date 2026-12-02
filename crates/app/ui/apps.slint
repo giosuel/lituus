@@ -5,13 +5,14 @@
 // done goes back through `act`.
 import { Theme, Type, Size } from "theme.slint";
 import { Icon } from "icons.slint";
-import { Button, IconButton, Switch, SectionLabel, Scroll, Focusable, Badge, Chip, Link, Notice, CardFooter } from "controls.slint";
+import { Button, IconButton, Switch, SectionLabel, Scroll, Focusable, Focus, Badge, Chip, Link, Notice, CardFooter } from "controls.slint";
 import { TextField, Modal, Segmented, CheckBox, Select , DialogTitle} from "dialogs.slint";
 import { Hero, HeroSubject, Card, ScrollCard, SettingRow, EmptyState } from "shell.slint";
 import { AppChoice, AppTile } from "defaultapps.slint";
 
 /// An app in the list. badge: "Changed", "Can't start"… (tone "accent" or "warn"); faint: hidden.
-export struct AppRow { id: string, name: string, sub: string, app: AppChoice, badge: string, badge-tone: string, selected: bool, checked: bool, faint: bool }
+/// stop: the list's one stop for Tab (the selected app, or the first when none is).
+export struct AppRow { id: string, name: string, sub: string, app: AppChoice, badge: string, badge-tone: string, selected: bool, stop: bool, checked: bool, faint: bool }
 export struct AppSection { title: string, rows: [AppRow] }
 export struct AppFilter { id: string, label: string, count: string, selected: bool, warn: bool }
 export struct AppAction { id: string, name: string, exec: string }
@@ -93,10 +94,24 @@ export struct AppsView {
 
 component AppItem inherits Focusable {
     in property <AppRow> entry;
+    /// Whether it scrolls into view when it's the one selected (after a move with the keyboard).
+    in property <bool> follow;
     callback act(string, string);
+    callback reveal(length, length);
     height: Size.row;
     border-radius: 9px;
     ring-gap: -2px;
+    // One stop for Tab: the arrows move inside the list, and the focus goes with the selection.
+    focus-key: "app:" + entry.id;
+    selected-key: entry.stop ? "apps:selected" : "";
+    tab-stop: entry.stop;
+    key(event) => {
+        if event.text == Key.UpArrow || event.text == Key.DownArrow { Focus.key = "apps:selected"; }
+        // Ctrl+Space ticks it to hide with others, Shift+Space the ones up to it, as the clicks do.
+        if event.text == " " && event.modifiers.control { root.act("check", root.entry.id); return accept; }
+        if event.text == " " && event.modifiers.shift { root.act("check-range", root.entry.id); return accept; }
+        reject
+    }
     background: entry.selected || entry.checked ? Theme.accent-soft-bg : self.has-hover ? Theme.hover : transparent;
     accessible-role: list-item;
     accessible-label: entry.name;
@@ -131,6 +146,12 @@ component AppItem inherits Focusable {
             Badge { text: root.entry.badge; tone: root.entry.badge-tone == "warn" ? "warn" : "accent"; }
         }
         if root.entry.faint: Icon { name: "eye-off"; tint: Theme.faint; size: 14px; y: (parent.height - 14px) / 2; }
+    }
+    // Rows are made anew with each update, so this runs once the new selected row is laid out.
+    Timer {
+        interval: 1ms;
+        running: root.follow && root.entry.stop;
+        triggered => { self.running = false; root.reveal(root.absolute-position.y, root.height); }
     }
     // Ctrl+click adds it to the ones to hide, Shift+click a range; a click selects it.
     TouchArea {
@@ -201,6 +222,8 @@ export component AppsPage inherits VerticalLayout {
     in property <bool> compact;
     in property <bool> narrow;
     in-out property <string> query;
+    /// Set by the window's ↑↓: the selected app scrolls into view.
+    in-out property <bool> follow-selection;
     callback act(string, string);
     spacing: 14px;
 
@@ -286,15 +309,21 @@ export component AppsPage inherits VerticalLayout {
                         }
                     }
                 }
-                Scroll {
+                app-list := Scroll {
                     vertical-stretch: 1;
+                    scrolled => { root.follow-selection = false; }
                     VerticalLayout {
                         spacing: 0;
                         if root.view.list-title != "": SectionLabel { text: root.view.list-title; height: 30px; vertical-alignment: center; }
                         for sec in root.view.sections: VerticalLayout {
                             spacing: 0;
                             if sec.title != "": SectionLabel { text: sec.title; height: 30px; vertical-alignment: center; }
-                            for r in sec.rows: AppItem { entry: r; act(v, a) => { root.act(v, a); } }
+                            for r in sec.rows: AppItem {
+                                entry: r;
+                                follow: root.follow-selection;
+                                reveal(top, size) => { app-list.reveal(top, size); }
+                                act(v, a) => { root.follow-selection = false; root.act(v, a); }
+                            }
                         }
                     }
                 }

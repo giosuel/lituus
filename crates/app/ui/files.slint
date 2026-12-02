@@ -61,7 +61,7 @@ export component SendFilesDialog inherits Modal {
     }
     DialogButtons {
         if !root.view.send-done: Button { label: "Cancel"; button-height: Size.button-dialog; clicked => { root.cancel(); } }
-        Button { label: root.view.send-done ? "Close" : "Hide"; kind: root.view.send-done ? "primary" : "secondary"; button-height: Size.button-dialog; clicked => { root.hide(); } }
+        Button { label: root.view.send-done ? "Close" : "Hide"; autofocus: true; kind: root.view.send-done ? "primary" : "secondary"; button-height: Size.button-dialog; clicked => { root.hide(); } }
     }
 }
 
@@ -100,7 +100,8 @@ export component IncomingFileDialog inherits Modal {
     }
     CheckBox { text: root.view.in-always-label; checked: root.always; toggled(on) => { root.always = on; } }
     DialogButtons {
-        Button { label: "Decline"; button-height: Size.button-dialog; clicked => { root.decline(); } }
+        // It opens by itself, maybe while typing: Enter declines.
+        Button { label: "Decline"; autofocus: true; button-height: Size.button-dialog; clicked => { root.decline(); } }
         Button { label: "Accept"; kind: "primary"; button-height: Size.button-dialog; clicked => { root.accept(); } }
     }
 }

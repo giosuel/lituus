@@ -44,6 +44,9 @@ export global Focus {
     /// take the keyboard back: something in it went away with the focus, or the focus fell out
     /// of it to the window.
     in-out property <int> dialogs;
+    /// Counts the dialogs that have taken the keyboard: the button a dialog starts on
+    /// (`autofocus`) takes the focus then, after the dialog has noted who had it before.
+    in-out property <int> dialogs-ready;
     in-out property <int> dialog-requests;
     in-out property <int> dialog-top;
     public function to-dialog() {
@@ -71,6 +74,11 @@ export component Focusable inherits Rectangle {
     /// False for a control Tab passes over, which the arrow keys reach instead (the sidebar's
     /// pages but one).
     in property <bool> tab-stop: true;
+    /// The button a dialog without a field starts on, so Enter and Space work at once (after a
+    /// click too; the ring shows only for the keyboard). It takes the focus once the dialog has
+    /// the keyboard: a control is made before the dialog it's in, so one that took the focus as
+    /// it was made would lose it to the dialog, and be noted as the control to give it back to.
+    in property <bool> autofocus;
     out property <bool> has-focus: scope.has-focus;
     out property <bool> has-hover: touch.has-hover;
     out property <bool> pressed: touch.pressed;
@@ -79,6 +87,21 @@ export component Focusable inherits Rectangle {
     /// Any other key, before Space and Enter; `accept` if it was used.
     callback key(KeyEvent) -> EventResult;
     forward-focus: scope;
+    // Once: the first dialog ready after it's made is its own, and a dialog opened over it later
+    // keeps the focus.
+    property <int> dialogs-ready: root.autofocus ? Focus.dialogs-ready : -1;
+    property <bool> autofocused;
+    changed dialogs-ready => {
+        if root.autofocus && !self.autofocused {
+            self.autofocused = true;
+            scope.focus();
+        }
+    }
+    // A list that keeps its rows (Apps) changes a row's data instead of making it anew: the row
+    // the arrows moved to takes the focus as it becomes the selected one.
+    changed selected-key => {
+        if root.selected-key != "" && Focus.key == root.selected-key { scope.focus(); }
+    }
     init => {
         if (root.focus-key != "" && Focus.key == root.focus-key) || (root.selected-key != "" && Focus.key == root.selected-key) {
             scope.focus();
@@ -250,7 +273,9 @@ export component IconButton inherits Focusable {
     background: self.has-hover ? Theme.hover : transparent;
     accessible-role: button;
     accessible-label: label;
-    accessible-action-default => { clicked(); }
+    // Turned off, it says so and does nothing, for a screen reader too.
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { clicked(); } }
     activated => { root.clicked(); }
     Icon { name: root.icon; size: root.icon-size; tint: root.has-hover ? Theme.text : Theme.icon-soft; }
 }
@@ -610,7 +635,8 @@ export component Chip inherits Focusable {
     // A filter (not a value to remove) is on or off, and says so to a screen reader too.
     accessible-checkable: !root.removable;
     accessible-checked: root.selected;
-    accessible-action-default => { root.clicked(); }
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
     activated => { root.clicked(); }
     chip-row := HorizontalLayout {
         padding-left: 12px;
@@ -653,7 +679,8 @@ export component Link inherits Focusable {
     border-radius: 4px;
     accessible-role: button;
     accessible-label: root.text;
-    accessible-action-default => { root.clicked(); }
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
     activated => { root.clicked(); }
     link-text := Text { text: root.text; color: root.has-hover ? Theme.text : root.link-color; font-size: root.font-size; vertical-alignment: center; }
 }
@@ -706,7 +733,9 @@ export component AppButton inherits Focusable {
     background: self.has-hover ? Theme.hover : transparent;
     accessible-role: button;
     accessible-label: label;
-    accessible-action-default => { clicked(); }
+    // Turned off, it says so and does nothing, for a screen reader too.
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { clicked(); } }
     activated => { root.clicked(); }
     AppIcon { picture: root.picture; has-picture: root.has-picture; crossed: root.crossed; }
 }

@@ -785,6 +785,7 @@ export component KeepDialog inherits Modal {
     callback keep();
     callback revert();
     label: "Keep these display settings?";
+    description: "If a screen stays black, do nothing: the old settings come back by themselves.";
     dismissed => { root.revert(); }
     DialogTitle { text: "Keep these display settings?"; }
     Text { text: "If a screen stays black, do nothing: the old settings come back by themselves."; color: Theme.muted; font-size: Type.body; wrap: word-wrap; }
@@ -796,7 +797,9 @@ export component KeepDialog inherits Modal {
     }
     Text { text: "Going back in " + root.view.keep-seconds + " s"; color: Theme.muted; font-size: Type.note; }
     DialogButtons {
-        Button { label: "Go back now"; button-height: Size.button-dialog; clicked => { root.revert(); } }
+        // Enter goes back: an Enter held or pressed twice after Apply doesn't keep a layout that
+        // wasn't seen.
+        Button { label: "Go back now"; autofocus: true; button-height: Size.button-dialog; clicked => { root.revert(); } }
         Button { label: "Keep"; kind: "primary"; button-height: Size.button-dialog; clicked => { root.keep(); } }
     }
 }
