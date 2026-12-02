@@ -536,7 +536,7 @@ pub fn view(state: &mut State) -> DefaultAppsView {
     let types: Vec<String> = if query.is_empty() {
         let ex = exceptions(d);
         v.types_title = s(format!("EXCEPTIONS · {}", ex.len()));
-        v.types_right = s("Not their kind's app");
+        v.types_right = s("Unlike the rest of their kind");
         v.types_note = s(format!("Search for any of the {handled} file types the apps here can open."));
         ex
     } else {

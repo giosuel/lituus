@@ -355,7 +355,7 @@ export component AppsPage inherits VerticalLayout {
                     spacing: 6px;
                     for a in root.view.checked-apps: AppTile { app: a; size: 36px; }
                 }
-                Text { text: root.view.checked + " apps selected"; color: Theme.text; font-size: Type.dialog-title; font-weight: 600; horizontal-alignment: center; }
+                Text { text: root.view.checked + (root.view.checked == 1 ? " app selected" : " apps selected"); color: Theme.text; font-size: Type.dialog-title; font-weight: 600; horizontal-alignment: center; }
                 Text {
                     text: "Hide them from your launcher at once. They stay installed and keep opening their files; the Hidden list shows them again.";
                     color: Theme.muted;

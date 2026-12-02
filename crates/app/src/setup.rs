@@ -40,7 +40,10 @@ fn steps() -> Vec<SetupStep> {
     let text = if loaded {
         format!("{main} loads Lituus's file.")
     } else if !exists {
-        format!("There's no config at {main} to add it to.")
+        // Nothing for Lituus to add it to (U1-4): where the line goes instead.
+        format!(
+            "There's no config at {main} for Lituus to add it to. If yours is somewhere else, copy this line to its end."
+        )
     } else {
         format!(
             "Added at the end of {main}, after your own settings and shortcuts, so Lituus's come last. Your file is kept as {backup}; Hyprland reads its config again after."

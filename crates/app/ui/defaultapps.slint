@@ -285,7 +285,8 @@ export component AppPickerDialog inherits Modal {
     DialogTitle { text: root.view.picker-title; }
     Text { text: root.view.picker-hint; color: Theme.muted; font-size: Type.body; wrap: word-wrap; }
     Scroll {
-        height: min(root.view.picker-apps.length * 46px + 8px, 440px);
+        // At least the "No app" line's height when nothing fits (it was cut to 8 px).
+        height: max(48px, min(root.view.picker-apps.length * 46px + 8px, 440px));
         VerticalLayout {
             spacing: 2px;
             for a in root.view.picker-apps: PickerRow { app: a; chosen => { root.act("pick", a.id); } }

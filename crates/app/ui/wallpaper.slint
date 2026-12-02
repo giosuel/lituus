@@ -413,9 +413,9 @@ export component WallpaperPage inherits VerticalLayout {
                         value: root.view.query;
                         edited => { root.act("query", self.text, 0); }
                     }
+                    // Narrower in a narrow window, not gone: it was the only way to sort (U1-8).
                     Select {
-                        width: parent.narrow ? 0 : 150px;
-                        visible: !parent.narrow;
+                        width: (parent.narrow ? 130px : 150px) * Type.scale;
                         select-height: Size.field;
                         label: "Order";
                         options: root.view.sorts;

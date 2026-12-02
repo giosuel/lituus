@@ -90,9 +90,12 @@ component SoftwareRow inherits Rectangle {
             font-family: root.entry.mono ? "JetBrains Mono" : "Inter";
             vertical-alignment: center;
             horizontal-stretch: 1;
+            // The value the row is for stays whole (up to a point); the note beside it elides
+            // first ("Ub…  LTS (Resolute Raccoon)" at 1440 px, U1-9).
+            min-width: min(self.preferred-width, (root.narrow ? 200px : 320px) * Type.scale);
             overflow: elide;
         }
-        Text { text: root.entry.note; color: Theme.faint; font-size: Type.note; vertical-alignment: center; }
+        Text { text: root.entry.note; color: Theme.faint; font-size: Type.note; vertical-alignment: center; overflow: elide; }
     }
 }
 
@@ -119,7 +122,9 @@ component UpdateRow inherits Rectangle {
             font-size: Type.body;
             font-weight: root.entry.state == "count" ? 600 : 400;
             vertical-alignment: center;
-            max-width: (root.narrow ? 160px : 260px) * Type.scale;
+            max-width: (root.narrow ? 200px : 260px) * Type.scale;
+            // Whole before the source beside it ("As of…" at 1440 px, U1-9).
+            min-width: min(self.preferred-width, self.max-width);
             overflow: elide;
         }
         if root.entry.state == "count": VerticalLayout {
@@ -166,13 +171,15 @@ export component SystemPage inherits VerticalLayout {
             }
             if !root.compact: Text { text: root.view.line; color: Theme.muted; font-size: Type.body; overflow: elide; }
         }
-        // The page as plain text for a bug report; a check for two seconds after.
-        bug := IconButton {
+        // The page as plain text for a bug report, said on the button (an icon alone was only
+        // clear once pressed); "Copied" for two seconds after.
+        bug := Button {
             x: parent.width - self.width - 18px;
             y: 18px;
-            size: root.view.state == "list" ? 34px : 0;
-            icon: root.view.copied ? "check" : "bug";
-            label: "Copy system info for a bug report";
+            width: root.view.state == "list" ? max(self.preferred-width, 120px * Type.scale) : 0;
+            visible: root.view.state == "list";
+            button-height: 34px + Type.grow;
+            label: root.view.copied ? "Copied" : "Copy report";
             clicked => { copy-field.select-all(); copy-field.copy(); root.copied(); }
         }
         copy-field := TextInput { visible: false; width: 0; height: 0; text: root.view.report; read-only: true; }
@@ -256,7 +263,7 @@ export component SystemPage inherits VerticalLayout {
                                     background: f.warn ? Theme.warn-text : Theme.accent;
                                 }
                             }
-                            Text { text: f.text; color: Theme.muted; font-size: Type.note; vertical-alignment: center; horizontal-alignment: right; width: (root.narrow ? 150px : 200px) * Type.scale; overflow: elide; }
+                            Text { text: f.text; color: Theme.muted; font-size: Type.note; vertical-alignment: center; horizontal-alignment: right; width: (root.narrow ? 180px : 200px) * Type.scale; overflow: elide; }
                         }
                     }
                 }
@@ -279,9 +286,19 @@ export component SystemPage inherits VerticalLayout {
                         spacing: 8px;
                         horizontal-stretch: 1;
                         Image { width: 16px; height: 16px; y: 12px; source: root.view.logo; image-fit: contain; }
-                        Text { text: root.view.distro-name; color: Theme.text; font-size: Type.body; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                        // The name stays whole and the detail beside it elides first ("Ub…  LTS
+                        // (Resolute Raccoon)" at 1440 px, U1-9).
+                        Text {
+                            text: root.view.distro-name;
+                            color: Theme.text;
+                            font-size: Type.body;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            min-width: min(self.preferred-width, (root.narrow ? 180px : 320px) * Type.scale);
+                            overflow: elide;
+                        }
                     }
-                    Text { text: root.view.distro-detail; color: Theme.faint; font-size: Type.note; vertical-alignment: center; }
+                    Text { text: root.view.distro-detail; color: Theme.faint; font-size: Type.note; vertical-alignment: center; overflow: elide; }
                 }
                 for r in root.view.distro: SoftwareRow { entry: r; narrow: root.narrow; }
                 HorizontalLayout {

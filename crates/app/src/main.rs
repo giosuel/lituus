@@ -4900,6 +4900,44 @@ mod tests {
         assert!(ElementHandle::find_by_accessible_label(&window, "Bluetooth is off").next().is_some());
     }
 
+    /// A page below the fold (Accessibility at 2000 × 1070, U1-3) comes into the sidebar's view
+    /// when it's opened (Ctrl K, the tray); between changes the list stays where it was scrolled.
+    #[test]
+    fn the_sidebar_shows_the_page_opened() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = MainWindow::new().unwrap();
+        let entries = super::nav_entries(&super::App::default());
+        let show = |page: &str| {
+            window.set_nav_groups(super::model(super::nav::groups(&entries, "", page, &[])));
+            window.set_page(page.into());
+            // The page's change, the sidebar's, then the button's timer once it's laid out.
+            for _ in 0..5 {
+                mock_elapsed_time(Duration::from_millis(20));
+            }
+        };
+        window.window().set_size(LogicalSize::new(1040.0, 600.0));
+        window.show().unwrap();
+        show("wifi");
+        let list = ElementHandle::find_by_element_id(&window, "Sidebar::page-list").next().expect("the pages");
+        let (top, end) = (list.absolute_position().y, list.absolute_position().y + list.size().height);
+        let in_view = |id: &str| {
+            use slint::Model as _;
+            let groups = window.get_nav_groups();
+            let item = groups.iter().flat_map(|g| g.items.iter().collect::<Vec<_>>()).find(|i| i.id == id).unwrap();
+            let label =
+                if item.sub.is_empty() { item.label.to_string() } else { format!("{}, {}", item.label, item.spoken) };
+            ElementHandle::find_by_accessible_label(&window, &label).any(|e| {
+                let y = e.absolute_position().y;
+                y >= top - 0.5 && y + e.size().height <= end + 0.5
+            })
+        };
+        assert!(!in_view("accessibility"), "it fits anyway: nothing to show");
+        show("accessibility");
+        assert!(in_view("accessibility"));
+        show("wifi");
+        assert!(in_view("wifi"), "back up to Wi-Fi");
+    }
+
     /// In the smallest window with Network's sub-items shown, and more pages than fit, the wheel
     /// brings every page of the sidebar into view, between the search field and Settings, which
     /// stays where it is.

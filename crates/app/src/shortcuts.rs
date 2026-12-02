@@ -882,6 +882,14 @@ pub fn view(state: &State) -> ShortcutsView {
             tone: s("accent"),
             detail: s(shorten_home(&config.display().to_string())),
         },
+        // Without a config at all, "has none" sent people looking for one (U1-4).
+        None if !config.exists() => HeroInfo {
+            icon: s("keyboard"),
+            name: s("No shortcuts yet"),
+            meta: s(format!("There's no Hyprland config at {}", shorten_home(&config.display().to_string()))),
+            tone: s("faint"),
+            detail: s(""),
+        },
         None => HeroInfo {
             icon: s("keyboard"),
             name: s("No shortcuts yet"),
