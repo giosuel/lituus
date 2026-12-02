@@ -595,7 +595,9 @@ fn on_tray(window: &MainWindow, event: tray::Event) {
         }
         tray::Event::Settings => {
             hide_quick();
-            update(&weak, |app| go(app, "settings"));
+            // As the sidebar opens it, so the page does what it does on opening: Settings finds
+            // the package managers and the terminal (the Fable review's C1-2).
+            window.invoke_navigate("settings".into());
             let _ = window.show();
         }
         tray::Event::Quit => {
@@ -735,7 +737,7 @@ fn toggle_quick(window: &MainWindow) {
             move || {
                 let Some(window) = main.upgrade() else { return };
                 hide_quick();
-                update(&main, |app| go(app, "sound"));
+                window.invoke_navigate("sound".into());
                 // The first view, where the apps are.
                 window.set_sound_tab(0);
                 let _ = window.show();
@@ -3823,6 +3825,18 @@ mod tests {
 
     /// The window with the sidebar filled in, as the app shows it.
     /// Without Hyprland, its pages don't open (the sidebar shows them turned off); with it, they do.
+    /// The tray's and the quick popup's Settings open the page as the sidebar does, so it finds
+    /// the package managers and the terminal (the Fable review's C1-2).
+    #[test]
+    fn the_tray_opens_settings_as_the_sidebar_does() {
+        let window = window();
+        let navigated = Rc::new(RefCell::new(Vec::new()));
+        let n = navigated.clone();
+        window.on_navigate(move |id| n.borrow_mut().push(id.to_string()));
+        super::on_tray(&window, super::tray::Event::Settings);
+        assert_eq!(*navigated.borrow(), ["settings"]);
+    }
+
     #[test]
     fn pages_that_need_hyprland_dont_open_without_it() {
         let mut app = super::App::default();
