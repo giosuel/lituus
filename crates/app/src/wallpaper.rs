@@ -68,6 +68,12 @@ pub struct State {
     lua: bool,
     settings: WallpaperConfig,
     folder: Option<Folder>,
+    /// Counts the folder reads started: one that lands after a newer one started is dropped.
+    folder_reads: u64,
+    /// A switch of program is under way, and the program chosen meanwhile: switched to after it,
+    /// rather than by a second thread stopping and starting daemons at the same time (C1-10).
+    switching: bool,
+    switch_after: Option<Program>,
     /// Pictures' sizes, read with their thumbnails.
     sizes: HashMap<PathBuf, (u32, u32)>,
     pub query: String,
@@ -257,14 +263,40 @@ pub fn open(weak: &slint::Weak<MainWindow>, state: &mut State) {
     refresh(weak);
 }
 
-/// Reads the folder, drops the thumbnails of the one before, and makes those of its pictures
-/// (and of the pictures shown), on a thread; each batch of them shows as it's done. In tests (no
-/// window), only reads it.
+/// Reads the folder on a thread (C1-7: years of photos in ~/Pictures' subfolders, or a network
+/// mount, froze the window while they were walked); then drops the thumbnails of the one before
+/// and makes those of its pictures (and of the pictures shown), each batch showing as it's done.
+/// A read that lands after a newer one started is dropped. In tests (no window), it's read at
+/// once.
 fn load_folder(weak: Option<&slint::Weak<MainWindow>>, state: &mut State) {
     let dir = state.folder_path();
-    state.folder = lituus_wallpaper::read_folder(&dir, state.settings.subfolders).ok();
+    let subfolders = state.settings.subfolders;
+    let Some(weak) = weak else {
+        state.folder = lituus_wallpaper::read_folder(&dir, subfolders).ok();
+        forget_unshown(state);
+        return;
+    };
+    state.folder_reads += 1;
+    let reads = state.folder_reads;
+    let weak = weak.clone();
+    std::thread::spawn(move || {
+        let folder = lituus_wallpaper::read_folder(&dir, subfolders).ok();
+        let w = weak.clone();
+        let _ = weak.upgrade_in_event_loop(move |_| {
+            update(&w, |app| {
+                let state = &mut app.wallpapers;
+                if state.folder_reads == reads {
+                    state.folder = folder;
+                    folder_read(&w, state);
+                }
+            })
+        });
+    });
+}
+
+/// The folder read: its pictures' thumbnails, and the pictures shown.
+fn folder_read(weak: &slint::Weak<MainWindow>, state: &mut State) {
     forget_unshown(state);
-    let Some(weak) = weak else { return };
     let mut wanted: Vec<PathBuf> = Vec::new();
     if let Some(f) = &state.folder {
         wanted.extend(f.pictures.iter().map(|p| p.path.clone()));
@@ -1454,6 +1486,10 @@ fn reapply(weak: Option<&slint::Weak<MainWindow>>, state: &mut State) {
 
 /// Stops the program running and starts `to`, then shows the same pictures with it.
 fn switch(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, to: Program) {
+    if state.switching {
+        state.switch_after = Some(to);
+        return;
+    }
     if state.program() == Some(to) {
         return;
     }
@@ -1463,6 +1499,7 @@ fn switch(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, to: Program
     let monitors: Vec<String> = state.monitors.iter().map(|m| m.name.clone()).collect();
     let fill = state.fill();
     let Some(weak) = weak.cloned() else { return };
+    state.switching = true;
     std::thread::spawn(move || {
         if let Some(from) = from {
             let _ = lituus_wallpaper::stop(&env, from);
@@ -1492,9 +1529,16 @@ fn switch(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, to: Program
             let started = started.map_err(|e| format!("Couldn't start {}: {e}.", to.name()));
             let weak = w.clone();
             update(&w, move |app| {
-                app.wallpapers.message = started.as_ref().err().cloned();
+                let state = &mut app.wallpapers;
+                state.message = started.as_ref().err().cloned();
+                state.switching = false;
                 if started.is_ok() {
-                    switched(Some(&weak), &mut app.wallpapers, to);
+                    // Known running now, so a choice of the same one meanwhile does nothing.
+                    state.status.running = Some(to);
+                    switched(Some(&weak), state, to);
+                }
+                if let Some(next) = state.switch_after.take() {
+                    switch(Some(&weak), state, next);
                 }
             })
         });

@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 
 use lituus_hypr::{
@@ -325,12 +326,20 @@ impl State {
     }
 }
 
+/// Counts the settings sent to Hyprland: a read started before one was sent has its options as
+/// they were, and doesn't put them back (C1-9: a dragged slider jumped back when a read made by
+/// the reload after one send landed after the next).
+static SENDS: AtomicU64 = AtomicU64::new(0);
+
 /// Reads Hyprland's devices and input settings (on a thread: the socket may take a moment).
 pub fn refresh(weak: &slint::Weak<MainWindow>) {
     let weak = weak.clone();
+    let sends = SENDS.load(Ordering::SeqCst);
     std::thread::spawn(move || {
         let read = read_hyprland();
-        let _ = weak.clone().upgrade_in_event_loop(move |_| update(&weak, move |app| loaded(&mut app.input, read)));
+        let _ = weak.clone().upgrade_in_event_loop(move |_| {
+            update(&weak, move |app| loaded(&mut app.input, read, SENDS.load(Ordering::SeqCst) != sends))
+        });
     });
 }
 
@@ -356,17 +365,21 @@ fn pointers(devices: &Devices) -> Vec<Pointer> {
     classify(devices, &kernel, &udev)
 }
 
-fn loaded(state: &mut State, read: Result<Read, lituus_hypr::Error>) {
+/// A read lands; `older`: settings were sent since it started, so its options are from before
+/// them and the settings stay as sent (the devices are taken all the same).
+fn loaded(state: &mut State, read: Result<Read, lituus_hypr::Error>, older: bool) {
     match read {
         Ok(read) => {
             let file = ConfigFile::new(state.hypr_dir.clone().unwrap_or_else(config_dir), read.lua);
             state.loaded = file.loaded();
             state.saved = file.read_section(SECTION);
-            // The devices' own settings are only in the file: Hyprland doesn't report them.
-            let written = state.saved.as_deref().map(|t| InputSettings::parse(t, read.lua)).unwrap_or_default();
-            state.settings = InputSettings::from_fields(&read.options, &[]);
-            state.settings.devices = written.devices;
-            state.sent = state.settings.clone();
+            if !older || !state.read {
+                // The devices' own settings are only in the file: Hyprland doesn't report them.
+                let written = state.saved.as_deref().map(|t| InputSettings::parse(t, read.lua)).unwrap_or_default();
+                state.settings = InputSettings::from_fields(&read.options, &[]);
+                state.settings.devices = written.devices;
+                state.sent = state.settings.clone();
+            }
             state.file = Some(file);
             state.lua = read.lua;
             state.hypr = Some(read.hypr);
@@ -391,6 +404,7 @@ fn loaded(state: &mut State, read: Result<Read, lituus_hypr::Error>) {
 /// latest of the ones waiting: a dragged slider sends many).
 fn commit(weak: &slint::Weak<MainWindow>, state: &mut State) {
     let Some(file) = state.file.clone() else { return };
+    SENDS.fetch_add(1, Ordering::SeqCst);
     let hypr = state.hypr.clone();
     let reset = state
         .reset
@@ -1574,10 +1588,27 @@ B: PROP=5
             ("kb_options".to_owned(), Value::Text("grp:win_space_toggle,lv3:ralt_switch".into())),
             ("repeat_delay".to_owned(), Value::Number(600.0)),
         ];
-        loaded(&mut st, Ok(Read { hypr: Hyprland::at("/nonexistent"), lua: true, devices, options, pointers }));
+        loaded(&mut st, Ok(Read { hypr: Hyprland::at("/nonexistent"), lua: true, devices, options, pointers }), false);
         // Saved only: there's no Hyprland to send the settings to.
         st.hypr = None;
         (st, dir)
+    }
+
+    /// A read started before a setting was sent lands after it: the setting stays as sent, and
+    /// the devices are taken (C1-9).
+    #[test]
+    fn an_older_read_doesnt_undo_a_setting() {
+        let (mut st, dir) = state_in("older");
+        act(&weak(), &mut st, "repeat-delay", "", 300.0);
+        assert_eq!(st.settings.keyboard.repeat_delay, 300);
+        let devices = devices();
+        let pointers = classify(&devices, &kernel_devices(PROC), &udev);
+        let options = vec![("repeat_delay".to_owned(), Value::Number(600.0))];
+        let read = Read { hypr: Hyprland::at("/nonexistent"), lua: true, devices, options, pointers };
+        loaded(&mut st, Ok(read), true);
+        assert_eq!(st.settings.keyboard.repeat_delay, 300);
+        assert!(!st.pointers.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     const EVDEV: &str = "<layoutList>
@@ -1820,6 +1851,7 @@ B: PROP=5
         loaded(
             &mut again,
             Ok(Read { hypr: Hyprland::at("/nonexistent"), lua: true, devices, options: vec![], pointers }),
+            false,
         );
         assert_eq!(again.settings.devices, st.settings.devices);
         // Back on the defaults: the block goes, and Hyprland is sent the defaults for it.
@@ -1891,7 +1923,7 @@ B: PROP=5
     #[test]
     fn no_hyprland() {
         let mut st = State::default();
-        loaded(&mut st, Err(lituus_hypr::Error::NotRunning));
+        loaded(&mut st, Err(lituus_hypr::Error::NotRunning), false);
         assert_eq!(keyboard_view(&mut st).state, "not-running");
         let v = mouse_view(&st, &[]);
         assert_eq!(v.state, "not-running");

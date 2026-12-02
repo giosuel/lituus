@@ -98,11 +98,23 @@ fn post(weak: &slint::Weak<MainWindow>, change: impl FnOnce(&mut State) + Send +
 }
 
 async fn run(weak: slint::Weak<MainWindow>, rx: Receiver<Command>) {
-    let Ok(client) = Client::system().await else {
-        post(&weak, |state| state.unreachable = true);
-        return;
+    // Without the system bus (or its services) at start, it tries again every 3 s, as Network and
+    // Bluetooth do: the thread ended for good, and the page stayed unreachable (C1-10).
+    let mut said = false;
+    let (client, changes) = loop {
+        if let Ok(client) = Client::system().await
+            && let Ok(changes) = client.changes().await
+        {
+            if said {
+                post(&weak, |state| state.unreachable = false);
+            }
+            break (client, changes);
+        }
+        if !std::mem::replace(&mut said, true) {
+            post(&weak, |state| state.unreachable = true);
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
     };
-    let Ok(changes) = client.changes().await else { return };
     let mut changes = Box::pin(changes);
     // Commands come from the window's thread; a small tokio channel forwards them here.
     let (tx, mut commands) = tokio::sync::mpsc::unbounded_channel();

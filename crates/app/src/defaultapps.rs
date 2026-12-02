@@ -55,6 +55,8 @@ pub struct State {
     pub error: String,
     /// Icons, loaded on this thread (an Image can't cross threads).
     images: HashMap<String, Image>,
+    /// Counts the choices saved: a read started before one lands with the files as they were.
+    choices: u64,
 }
 
 fn read() -> Data {
@@ -101,11 +103,24 @@ fn icon_theme(dirs: &Dirs) -> String {
 /// Reads the apps and files, on a thread.
 pub fn open(weak: &slint::Weak<MainWindow>) {
     let weak = weak.clone();
+    let choices = crate::APP.with(|app| app.borrow().default_apps.choices);
     std::thread::spawn(move || {
         let data = read();
         let w = weak.clone();
-        let _ = weak.upgrade_in_event_loop(move |_| update(&w, move |app| app.default_apps.data = Some(data)));
+        let _ =
+            weak.upgrade_in_event_loop(move |_| update(&w, move |app| landed(&mut app.default_apps, data, choices)));
     });
+}
+
+/// A read lands. Started before a choice was saved, its files are from before it: they're read
+/// again, or the page would show the old default until it's opened again (C1-9).
+fn landed(state: &mut State, mut data: Data, choices: u64) {
+    if state.choices != choices {
+        data.files = mimeapps::files(&data.dirs);
+        let env = lituus_system::updates::Env::from_env();
+        data.terminal = lituus_system::terminal::listed_terminal(&lituus_system::terminal::Dirs::from_env(&env.home));
+    }
+    state.data = Some(data);
 }
 
 pub fn status(state: &State) -> String {
@@ -169,6 +184,7 @@ pub fn act(weak: &slint::Weak<MainWindow>, state: &mut State, verb: &str, arg: &
 
 /// Saves a choice, then reads the files again.
 fn choose(_weak: &slint::Weak<MainWindow>, state: &mut State, target: &Target, app: &str) {
+    state.choices += 1;
     let Some(d) = &mut state.data else { return };
     let result = match target {
         Target::Kind("terminal") => lituus_system::terminal::set_terminal(&d.terminal_list, app),
@@ -716,6 +732,33 @@ mod tests {
         let v = view(&mut state);
         assert_eq!(v.media.row_data(0).unwrap().mixed, "");
         assert_eq!(v.types_title, "EXCEPTIONS · 0");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A read started before a choice lands after it with the files as they were: they're read
+    /// again, and the page keeps the choice (C1-9).
+    #[test]
+    fn a_read_from_before_a_choice_keeps_the_choice() {
+        let root = std::env::temp_dir().join(format!("lituus-defaultapps-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (id, name) in [("imv.desktop", "imv"), ("loupe.desktop", "Loupe")] {
+            write(
+                &root,
+                &format!("usr/share/applications/{id}"),
+                &format!("[Desktop Entry]\nType=Application\nName={name}\nMimeType=image/png;\n"),
+            );
+        }
+        write(&root, "usr/share/mime/globs2", "50:image/png:*.png\n");
+        write(&root, "home/.config/mimeapps.list", "[Default Applications]\nimage/png=loupe.desktop;\n");
+        let mut state = State { data: Some(data(&root)), ..Default::default() };
+        // The page opens again: its read starts, with the files as they are now.
+        let (stale, choices) = (data(&root), state.choices);
+        let weak = slint::Weak::default();
+        act(&weak, &mut state, "choose-type", "image/png");
+        act(&weak, &mut state, "pick", "imv.desktop");
+        landed(&mut state, stale, choices);
+        let d = state.data.as_ref().unwrap();
+        assert_eq!(mimeapps::resolve(&d.files, &d.apps, "image/png").app.as_deref(), Some("imv.desktop"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

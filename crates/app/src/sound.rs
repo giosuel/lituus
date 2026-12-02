@@ -233,21 +233,30 @@ fn run(weak: slint::Weak<MainWindow>, tx: Sender<Message>, rx: Receiver<Message>
     // Each connection's number: a watcher that ends tells which one it watched.
     let mut connection = 0;
     let mut icons = Icons::new();
+    // Told already that there's no sound server: every 3 s, each post rendered every page again
+    // (C1-10). A connection, or another error, tells it again next time.
+    let mut said_not_running = false;
     loop {
         connection += 1;
         let (mut session, watcher) = match (Session::connect(), Session::connect()) {
-            (Ok(s), Ok(w)) => (s, w),
+            (Ok(s), Ok(w)) => {
+                said_not_running = false;
+                (s, w)
+            }
             (Err(lituus_sound::Error::NotRunning), _) | (_, Err(lituus_sound::Error::NotRunning)) => {
-                post(&weak, |s| {
-                    s.not_running = true;
-                    s.snapshot = None;
-                });
+                if !std::mem::replace(&mut said_not_running, true) {
+                    post(&weak, |s| {
+                        s.not_running = true;
+                        s.snapshot = None;
+                    });
+                }
                 // Drop what was asked meanwhile; check again in a while.
                 std::thread::sleep(Duration::from_secs(3));
                 while rx.try_recv().is_ok() {}
                 continue;
             }
             (Err(e), _) | (_, Err(e)) => {
+                said_not_running = false;
                 let error = e.to_string();
                 post(&weak, move |s| s.error = Some(error));
                 std::thread::sleep(Duration::from_secs(3));
