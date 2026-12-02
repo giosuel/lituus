@@ -388,7 +388,7 @@ pub fn free_path(dir: &Path, name: &str) -> PathBuf {
 }
 
 /// Like [`free_path`], but creates the file (empty), so that it's taken from then on.
-fn reserve(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
+pub fn reserve(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     for path in candidates(dir, name) {
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
