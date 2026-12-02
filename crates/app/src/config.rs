@@ -45,6 +45,13 @@ pub struct WallpaperConfig {
     pub order: String,
     /// A command run after each change, `{file}` the picture: `matugen image {file}`.
     pub after: String,
+    /// The pictures starred in the grid, as paths (`~/…` in the home folder): the grid's first
+    /// part, and what the slideshow can go through (D-80).
+    pub favourites: Vec<String>,
+    /// What the slideshow goes through: "folder" or "favourites" (D-87).
+    pub slideshow_from: String,
+    /// The slideshow's folder; empty: the one the grid shows.
+    pub slideshow_folder: String,
 }
 
 impl Default for WallpaperConfig {
@@ -62,6 +69,9 @@ impl Default for WallpaperConfig {
             every: 30,
             order: "shuffle".into(),
             after: String::new(),
+            favourites: Vec::new(),
+            slideshow_from: "folder".into(),
+            slideshow_folder: String::new(),
         }
     }
 }

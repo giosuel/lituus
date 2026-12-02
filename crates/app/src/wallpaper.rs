@@ -121,6 +121,25 @@ impl State {
         self.status.running
     }
 
+    /// The slideshow's folder: the one chosen for it, else the grid's (D-87).
+    fn slideshow_dir(&self) -> PathBuf {
+        if self.settings.slideshow_folder.is_empty() {
+            self.folder_path()
+        } else {
+            expand(&self.settings.slideshow_folder, &self.home())
+        }
+    }
+
+    fn shows_favourites(&self) -> bool {
+        self.settings.slideshow_from == "favourites"
+    }
+
+    /// The favourites that are still there, in the order they were starred.
+    fn favourite_paths(&self) -> Vec<PathBuf> {
+        let home = self.home();
+        self.settings.favourites.iter().map(|f| expand(f, &home)).filter(|p| p.is_file()).collect()
+    }
+
     fn fill(&self) -> Fill {
         let fill = Fill::from_id(&self.settings.fill);
         match self.program() {
@@ -251,6 +270,7 @@ fn load_folder(weak: Option<&slint::Weak<MainWindow>>, state: &mut State) {
         wanted.extend(f.pictures.iter().map(|p| p.path.clone()));
         wanted.extend(f.subfolders.iter().flat_map(|s| s.first.clone()));
     }
+    wanted.extend(state.favourite_paths());
     thumbnails(weak, wanted, false);
     thumbnails(weak, state.current.iter().map(|(_, p)| p.clone()).collect(), true);
 }
@@ -270,12 +290,17 @@ thread_local! {
     static MAKING: RefCell<HashSet<(PathBuf, bool)>> = RefCell::new(HashSet::new());
 }
 
-/// The pictures whose thumbnails the page shows: in the grid, the folder's pictures, its
-/// subfolders' first ones, and the pictures shown (the hero shows the grid's until its own is
-/// made); in the hero, the pictures shown.
-fn shown_thumbnails(folder: Option<&Folder>, current: &[(String, PathBuf)]) -> (HashSet<PathBuf>, HashSet<PathBuf>) {
+/// The pictures whose thumbnails the page shows: in the grid, the favourites, the folder's
+/// pictures, its subfolders' first ones, and the pictures shown (the hero shows the grid's until
+/// its own is made); in the hero, the pictures shown.
+fn shown_thumbnails(
+    folder: Option<&Folder>,
+    current: &[(String, PathBuf)],
+    favourites: Vec<PathBuf>,
+) -> (HashSet<PathBuf>, HashSet<PathBuf>) {
     let hero: HashSet<PathBuf> = current.iter().map(|(_, p)| p.clone()).collect();
     let mut grid = hero.clone();
+    grid.extend(favourites);
     if let Some(f) = folder {
         grid.extend(f.pictures.iter().map(|p| p.path.clone()));
         grid.extend(f.subfolders.iter().flat_map(|s| s.first.iter().cloned()));
@@ -286,7 +311,7 @@ fn shown_thumbnails(folder: Option<&Folder>, current: &[(String, PathBuf)]) -> (
 /// Drops the thumbnails the page doesn't show any more: another folder's, and those of pictures
 /// no longer shown.
 fn forget_unshown(state: &mut State) {
-    let (grid, hero) = shown_thumbnails(state.folder.as_ref(), &state.current);
+    let (grid, hero) = shown_thumbnails(state.folder.as_ref(), &state.current, state.favourite_paths());
     THUMBS.with(|t| t.borrow_mut().retain(|p, _| grid.contains(p)));
     HERO_THUMBS.with(|t| t.borrow_mut().retain(|p, _| hero.contains(p)));
     state.sizes.retain(|p, _| grid.contains(p));
@@ -348,7 +373,11 @@ fn thumbnails(weak: &slint::Weak<MainWindow>, wanted: Vec<PathBuf>, hero: bool) 
                             m.remove(&(path.clone(), hero));
                         }
                     });
-                    let (grid, shown) = shown_thumbnails(app.wallpapers.folder.as_ref(), &app.wallpapers.current);
+                    let (grid, shown) = shown_thumbnails(
+                        app.wallpapers.folder.as_ref(),
+                        &app.wallpapers.current,
+                        app.wallpapers.favourite_paths(),
+                    );
                     let wanted = if hero { shown } else { grid };
                     let store = if hero { &HERO_THUMBS } else { &THUMBS };
                     store.with(|t| {
@@ -438,9 +467,9 @@ fn set_picture(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, mut se
         return;
     }
     let monitors: Vec<String> = state.monitors.iter().map(|m| m.name.clone()).collect();
-    if program == Program::Hyprpaper && state.settings.slideshow {
+    if program == Program::Hyprpaper && state.settings.slideshow && !state.shows_favourites() {
         // hyprpaper's slideshow stops on a monitor told a picture: it ends on every monitor, the
-        // others keeping the picture they show.
+        // others keeping the picture they show. (Lituus's own, through the favourites, goes on.)
         state.settings.slideshow = false;
         save(state, "slideshow", false);
         let set: Vec<String> = sets.iter().flat_map(|s| s.monitors.clone()).collect();
@@ -553,7 +582,7 @@ pub fn due(state: &State, now: Instant) -> bool {
     let every = Duration::from_secs(u64::from(state.settings.every.max(1)) * 60);
     state.settings.slideshow
         && !state.changing
-        && !(state.read && state.program() == Some(Program::Hyprpaper))
+        && !(state.read && state.program() == Some(Program::Hyprpaper) && !state.shows_favourites())
         && state.last_change.is_none_or(|t| now.duration_since(t) >= every)
 }
 
@@ -593,15 +622,30 @@ pub fn next(weak: &slint::Weak<MainWindow>, state: &mut State) {
     });
 }
 
-/// Reads what runs and is shown, and with awww sets the folder's next picture on every monitor:
-/// the picture set, if one was.
+/// Reads what runs and is shown, and sets the slideshow's next picture on every monitor: with
+/// awww, from the favourites or the folder; with hyprpaper, from the favourites (it goes through
+/// a folder by itself). The picture set, if one was.
 fn next_picture(job: &mut State) -> Result<Option<PathBuf>, String> {
     let env = job.env();
     loaded(job, read(&env));
-    if job.program() != Some(Program::Awww) {
-        return Ok(None);
-    }
-    let pictures = sorted(&job.folder_path(), &job.settings)?;
+    let program = match job.program() {
+        Some(Program::Awww) => Program::Awww,
+        Some(Program::Hyprpaper) if job.shows_favourites() => Program::Hyprpaper,
+        _ => return Ok(None),
+    };
+    let pictures: Vec<PathBuf> = if job.shows_favourites() {
+        job.favourite_paths()
+            .into_iter()
+            // Not one hyprpaper can't show or its file can't hold.
+            .filter(|p| {
+                program == Program::Awww
+                    || (!p.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif"))
+                        && lituus_wallpaper::hyprpaper_unwritable(&p.display().to_string()).is_none())
+            })
+            .collect()
+    } else {
+        sorted(&job.slideshow_dir(), &job.settings)?
+    };
     let now = job.current.first().map(|(_, p)| p.clone());
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
     let Some(path) = following(&pictures, now.as_deref(), job.settings.order != "in-order", seed as usize) else {
@@ -609,7 +653,19 @@ fn next_picture(job: &mut State) -> Result<Option<PathBuf>, String> {
     };
     job.target = 0;
     let set = set_for(job, path);
-    lituus_wallpaper::set(&env, Program::Awww, &set, &[]).map_err(|e| format!("Couldn't set the picture: {e}."))?;
+    let mut monitors: Vec<String> = job.monitors.iter().map(|m| m.name.clone()).collect();
+    if monitors.is_empty() {
+        monitors = job.current.iter().map(|(m, _)| m.clone()).collect();
+    }
+    lituus_wallpaper::set(&env, program, &set, &monitors).map_err(|e| format!("Couldn't set the picture: {e}."))?;
+    // hyprpaper shows it again when it starts: in hyprpaper.conf, when that's Lituus's to write.
+    if program == Program::Hyprpaper && !needs_takeover(job) {
+        let fit = lituus_wallpaper::hyprpaper_fit_mode(set.fill);
+        let entries: Vec<HyprpaperEntry> =
+            monitors.iter().map(|m| HyprpaperEntry::picture(m, &set.path.display().to_string(), fit)).collect();
+        write_conf(&lituus_wallpaper::hyprpaper_conf(&job.hypr_dir()), &entries)
+            .map_err(|e| format!("Set, but hyprpaper.conf couldn't be saved: {e}."))?;
+    }
     Ok(Some(set.path))
 }
 
@@ -639,7 +695,7 @@ fn following(pictures: &[PathBuf], now: Option<&Path>, shuffle: bool, seed: usiz
 /// hyprpaper's slideshow: the folder on every monitor in hyprpaper.conf, which hyprpaper reads
 /// when it starts, so it's started again.
 fn hyprpaper_slideshow(weak: Option<&slint::Weak<MainWindow>>, state: &mut State) {
-    if let Some(why) = lituus_wallpaper::hyprpaper_unwritable(&state.folder_path().display().to_string()) {
+    if let Some(why) = lituus_wallpaper::hyprpaper_unwritable(&state.slideshow_dir().display().to_string()) {
         // Without the folder in hyprpaper.conf there's no slideshow: it stays off.
         state.message = Some(cant_hold(why));
         state.settings.slideshow = false;
@@ -654,7 +710,7 @@ fn hyprpaper_slideshow(weak: Option<&slint::Weak<MainWindow>>, state: &mut State
     if names.is_empty() {
         names = state.current.iter().map(|(m, _)| m.clone()).collect();
     }
-    let folder = state.folder_path().display().to_string();
+    let folder = state.slideshow_dir().display().to_string();
     let entries: Vec<HyprpaperEntry> = names
         .iter()
         .map(|m| HyprpaperEntry {
@@ -715,10 +771,15 @@ fn hyprpaper_splash(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, o
 }
 
 /// A slideshow setting changed: hyprpaper's is written and started again; Lituus's own takes it
-/// from its next picture.
+/// from its next picture. With hyprpaper and the favourites, Lituus's own shows the next one now,
+/// which also ends hyprpaper's (a monitor told a picture stops its slideshow).
 fn slideshow_changed(weak: Option<&slint::Weak<MainWindow>>, state: &mut State) {
     if state.settings.slideshow && state.program() == Some(Program::Hyprpaper) {
-        hyprpaper_slideshow(weak, state);
+        if !state.shows_favourites() {
+            hyprpaper_slideshow(weak, state);
+        } else if let Some(weak) = weak {
+            next(weak, state);
+        }
     }
 }
 
@@ -836,6 +897,25 @@ pub fn status(state: &State) -> String {
     state.program().map(|p| p.name().to_owned()).unwrap_or_default()
 }
 
+/// A picture's tile: where it's shown, or its size; its star; greyed when hyprpaper can't show it.
+fn picture_tile(state: &State, path: &Path, name: &str, favourites: &[PathBuf]) -> WallpaperTile {
+    let on: Vec<String> = state.current.iter().filter(|(_, c)| c == path).map(|(m, _)| m.clone()).collect();
+    let size = state.sizes.get(path).map(|(w, h)| format!("{w} × {h}")).unwrap_or_default();
+    let gif = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif"));
+    WallpaperTile {
+        id: s(path.display().to_string()),
+        folder: false,
+        name: s(name),
+        sub: s(if on.is_empty() { size } else { format!("On {}", names(&on)) }),
+        accent: !on.is_empty(),
+        picture: thumb(path),
+        gif,
+        off: gif && state.program() == Some(Program::Hyprpaper),
+        favourite: favourites.iter().any(|f| f == path),
+        ..Default::default()
+    }
+}
+
 pub fn view(state: &State) -> WallpaperView {
     let mut v = WallpaperView::default();
     let home = state.home();
@@ -940,6 +1020,20 @@ pub fn view(state: &State) -> WallpaperView {
     v.sorts = strings(["Newest first".to_owned(), "By name".to_owned()]);
     v.sort = i32::from(state.settings.sort == "name");
     let q = state.query.trim().to_lowercase();
+    // The favourites first, from any folder (D-80); the search finds them too.
+    let favourites = state.favourite_paths();
+    let favourite_tiles: Vec<WallpaperTile> = favourites
+        .iter()
+        .filter_map(|p| Some((p, p.file_name()?.to_string_lossy().into_owned())))
+        .filter(|(_, name)| q.is_empty() || name.to_lowercase().contains(&q))
+        .map(|(p, name)| picture_tile(state, p, &name, &favourites))
+        .collect();
+    v.favourites_count = s(if favourite_tiles.is_empty() {
+        String::new()
+    } else {
+        format!("{} · from any folder", plural(favourite_tiles.len(), "picture", "pictures"))
+    });
+    v.favourites = ModelRc::new(VecModel::from(favourite_tiles));
     let mut tiles = Vec::new();
     if let Some(f) = &state.folder {
         for sub in f.subfolders.iter().filter(|sub| q.is_empty() || sub.name.to_lowercase().contains(&q)) {
@@ -957,21 +1051,8 @@ pub fn view(state: &State) -> WallpaperView {
         if state.settings.sort != "name" {
             pictures.sort_by_key(|p| std::cmp::Reverse(p.modified));
         }
-        let hyprpaper = state.program() == Some(Program::Hyprpaper);
         for p in pictures {
-            let on: Vec<String> = state.current.iter().filter(|(_, c)| *c == p.path).map(|(m, _)| m.clone()).collect();
-            let size = state.sizes.get(&p.path).map(|(w, h)| format!("{w} × {h}")).unwrap_or_default();
-            tiles.push(WallpaperTile {
-                id: s(p.path.display().to_string()),
-                folder: false,
-                name: s(&p.name),
-                sub: s(if on.is_empty() { size } else { format!("On {}", names(&on)) }),
-                accent: !on.is_empty(),
-                picture: thumb(&p.path),
-                gif: p.gif(),
-                off: p.gif() && hyprpaper,
-                ..Default::default()
-            });
+            tiles.push(picture_tile(state, &p.path, &p.name, &favourites));
         }
         v.count = s(format!(
             "{}{}",
@@ -1043,9 +1124,11 @@ pub fn view(state: &State) -> WallpaperView {
     v.program = state.status.installed.iter().position(|p| Some(*p) == state.status.running).unwrap_or(0) as i32;
     v.slideshow = state.settings.slideshow;
     v.slideshow_note = s(match program {
-        Program::Hyprpaper => "hyprpaper does it by itself, also when Lituus is closed",
-        Program::Awww => "Lituus has to run in the background",
+        Program::Hyprpaper if !state.shows_favourites() => "hyprpaper does it by itself, also when Lituus is closed",
+        _ => "Lituus has to run in the background",
     });
+    v.slideshow_from = i32::from(!state.shows_favourites());
+    v.slideshow_folder = s(shorten(&state.slideshow_dir(), &home));
     v.everys = strings(EVERY.iter().map(|m| match m {
         1440 => "1 day".to_owned(),
         60 => "1 hour".to_owned(),
@@ -1154,11 +1237,13 @@ fn act_with(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, verb: &st
             save(state, "folder", shown);
             let _ = config::set_list(&state.config_path(), "wallpaper", "recent", &recent);
             load_folder(weak, state);
-            slideshow_changed(weak, state);
+            if state.settings.slideshow_folder.is_empty() && !state.shows_favourites() {
+                slideshow_changed(weak, state);
+            }
         }
         "choose-folder" => {
             if let Some(weak) = weak {
-                choose_folder(weak.clone(), state.folder_path());
+                choose_folder(weak.clone(), state.folder_path(), "folder");
             }
         }
         "subfolders" => {
@@ -1238,7 +1323,7 @@ fn act_with(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, verb: &st
             state.last_change = Some(Instant::now());
             if state.program() == Some(Program::Hyprpaper) {
                 if state.settings.slideshow {
-                    hyprpaper_slideshow(weak, state);
+                    slideshow_changed(weak, state);
                 } else {
                     // Each monitor keeps the picture it shows now.
                     let sets = state
@@ -1249,6 +1334,42 @@ fn act_with(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, verb: &st
                         .collect();
                     set_picture(weak, state, sets, false);
                 }
+            }
+        }
+        // The star on a picture (D-80).
+        "favourite" => {
+            let home = state.home();
+            let path = shorten(&expand(arg, &home), &home);
+            let mut favourites = state.settings.favourites.clone();
+            if let Some(at) = favourites.iter().position(|f| expand(f, &home) == expand(&path, &home)) {
+                favourites.remove(at);
+            } else {
+                favourites.push(path);
+            }
+            state.settings.favourites = favourites.clone();
+            if let Err(e) = config::set_list(&state.config_path(), "wallpaper", "favourites", &favourites) {
+                state.message = Some(format!("Couldn't save the setting: {e}."));
+            }
+        }
+        // The slideshow goes through the favourites (0) or a folder (1), first the grid's (D-87).
+        "slideshow-from" => {
+            state.settings.slideshow_from = if index == 0 { "favourites" } else { "folder" }.into();
+            save(state, "slideshow_from", state.settings.slideshow_from.clone());
+            if index == 1 && state.settings.slideshow_folder.is_empty() {
+                state.settings.slideshow_folder = shorten(&state.folder_path(), &state.home());
+                save(state, "slideshow_folder", state.settings.slideshow_folder.clone());
+            }
+            slideshow_changed(weak, state);
+        }
+        "slideshow-folder" => {
+            let home = state.home();
+            state.settings.slideshow_folder = shorten(&expand(arg, &home), &home);
+            save(state, "slideshow_folder", state.settings.slideshow_folder.clone());
+            slideshow_changed(weak, state);
+        }
+        "choose-slideshow-folder" => {
+            if let Some(weak) = weak {
+                choose_folder(weak.clone(), state.slideshow_dir(), "slideshow-folder");
             }
         }
         "every" => {
@@ -1398,15 +1519,17 @@ fn refresh_soon(weak: &slint::Weak<MainWindow>) {
     });
 }
 
-/// The desktop's folder dialog, then that folder.
-fn choose_folder(weak: slint::Weak<MainWindow>, from: PathBuf) {
+/// The desktop's folder dialog, then that folder: the grid's ("folder") or the slideshow's
+/// ("slideshow-folder").
+fn choose_folder(weak: slint::Weak<MainWindow>, from: PathBuf, verb: &'static str) {
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a tokio runtime");
-        let chosen = runtime.block_on(crate::portal::choose_folder("Choose a folder of pictures", Some(&from)));
+        let title = if verb == "folder" { "Choose a folder of pictures" } else { "Choose the slideshow's folder" };
+        let chosen = runtime.block_on(crate::portal::choose_folder(title, Some(&from)));
         let w = weak.clone();
         let _ = weak.upgrade_in_event_loop(move |_| {
             update(&w, |app| match chosen {
-                Ok(Some(dir)) => act(&w, &mut app.wallpapers, "folder", &dir.display().to_string(), 0.0),
+                Ok(Some(dir)) => act(&w, &mut app.wallpapers, verb, &dir.display().to_string(), 0.0),
                 Ok(None) => {}
                 Err(e) => app.wallpapers.message = Some(format!("{e}.")),
             })
@@ -1663,6 +1786,81 @@ mod tests {
         render(&window, &state);
         assert!(kept(&THUMBS).is_empty() && kept(&HERO_THUMBS).is_empty());
         assert_eq!(window.get_wallpaper().tiles.row_count(), 0);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A star makes a picture a favourite: the grid's first part, from any folder, kept in
+    /// config.toml; a second star takes it out. The slideshow goes through the favourites or a
+    /// folder, first the grid's (D-80, D-87).
+    #[test]
+    fn favourites_and_what_the_slideshow_goes_through() {
+        use slint::Model;
+        let (mut state, d) = state_in("favourites", Some(Program::Awww));
+        let dir = state.folder_path();
+        let (fjord, forest) = (dir.join("fjord.png"), dir.join("Nature/forest.png"));
+        act_with(None, &mut state, "favourite", &forest.display().to_string(), 0.0);
+        act_with(None, &mut state, "favourite", &fjord.display().to_string(), 0.0);
+        let saved = config::load(&state.config_path()).wallpaper;
+        assert_eq!(saved.favourites, ["~/Pictures/Wallpapers/Nature/forest.png", "~/Pictures/Wallpapers/fjord.png"]);
+        let v = view(&state);
+        let favourites: Vec<(String, bool)> = v.favourites.iter().map(|t| (t.name.to_string(), t.favourite)).collect();
+        assert_eq!(favourites, [(String::from("forest.png"), true), (String::from("fjord.png"), true)]);
+        assert_eq!(v.favourites_count, "2 pictures · from any folder");
+        // In the folder's part, fjord.png has its star too.
+        assert!(v.tiles.iter().any(|t| t.name == "fjord.png" && t.favourite));
+        assert!(v.tiles.iter().any(|t| t.name == "alps.png" && !t.favourite));
+        // Starred again: no longer one.
+        act_with(None, &mut state, "favourite", &fjord.display().to_string(), 0.0);
+        assert_eq!(
+            config::load(&state.config_path()).wallpaper.favourites,
+            ["~/Pictures/Wallpapers/Nature/forest.png"]
+        );
+        // The slideshow through the favourites: forest.png, the only one.
+        act_with(None, &mut state, "slideshow", "", 0.0);
+        act_with(None, &mut state, "slideshow-from", "", 0.0);
+        let job = |state: &State| State {
+            settings: state.settings.clone(),
+            env: state.env.clone(),
+            home: state.home.clone(),
+            ..Default::default()
+        };
+        assert_eq!(next_picture(&mut job(&state)).unwrap(), Some(forest.clone()));
+        // A folder: first the grid's, then the one chosen.
+        act_with(None, &mut state, "slideshow-from", "", 1.0);
+        let v = view(&state);
+        assert_eq!((v.slideshow_from, v.slideshow_folder.as_str()), (1, "~/Pictures/Wallpapers"));
+        act_with(None, &mut state, "slideshow-folder", &dir.join("Nature").display().to_string(), 0.0);
+        assert_eq!(config::load(&state.config_path()).wallpaper.slideshow_folder, "~/Pictures/Wallpapers/Nature");
+        assert_eq!(next_picture(&mut job(&state)).unwrap(), Some(forest));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// With hyprpaper, the favourites' slideshow is Lituus's (no folder holds them): due while
+    /// hyprpaper runs, each picture set through hyprctl and kept in hyprpaper.conf.
+    #[test]
+    fn the_favourites_slideshow_with_hyprpaper() {
+        let (mut state, d) = state_in("favourites-hyprpaper", Some(Program::Hyprpaper));
+        let (alps, forest) = (state.folder_path().join("alps.png"), state.folder_path().join("Nature/forest.png"));
+        stand_in(&d, "hyprctl", &format!("case \"$2\" in listactive) echo 'DP-3: {}';; esac", alps.display()));
+        act_with(None, &mut state, "favourite", &forest.display().to_string(), 0.0);
+        act_with(None, &mut state, "slideshow-from", "", 0.0);
+        act_with(None, &mut state, "slideshow", "", 0.0);
+        assert!(due(&state, Instant::now() + Duration::from_secs(31 * 60)));
+        let mut job = State {
+            settings: state.settings.clone(),
+            env: state.env.clone(),
+            home: state.home.clone(),
+            hypr_dir: state.hypr_dir.clone(),
+            ..Default::default()
+        };
+        assert_eq!(next_picture(&mut job).unwrap(), Some(forest.clone()));
+        assert!(
+            calls(&d).iter().any(|c| c.contains("hyprpaper wallpaper") && c.contains("forest.png")),
+            "{:?}",
+            calls(&d)
+        );
+        let conf = std::fs::read_to_string(d.join("hypr/hyprpaper.conf")).unwrap();
+        assert!(conf.contains("forest.png"), "{conf}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

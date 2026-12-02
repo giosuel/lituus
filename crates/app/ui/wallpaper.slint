@@ -11,7 +11,8 @@ import { Slider } from "sound.slint";
 /// A tile of the grid: a folder (its first pictures) or a picture. id: the file or folder.
 /// sub: its size, or the monitors it's on (`accent`).
 /// off: the program can't show it (a GIF with hyprpaper): greyed, with why on hover.
-export struct WallpaperTile { id: string, folder: bool, name: string, sub: string, accent: bool, picture: image, pictures: [image], gif: bool, off: bool }
+/// favourite: starred (D-80), the star filled.
+export struct WallpaperTile { id: string, folder: bool, name: string, sub: string, accent: bool, picture: image, pictures: [image], gif: bool, off: bool, favourite: bool }
 /// A monitor in the hero: where it is in the layout (fractions of it), and its picture. target:
 /// a click sets it.
 export struct WallpaperMonitor { name: string, model: string, file: string, x: float, y: float, w: float, h: float, picture: image, target: bool }
@@ -33,6 +34,9 @@ export struct WallpaperView {
     sorts: [string],
     sort: int,
     count: string,
+    /// The favourites, from any folder, before the folder's pictures; "3 pictures · from any folder".
+    favourites: [WallpaperTile],
+    favourites-count: string,
     tiles: [WallpaperTile],
     empty-folder: string,
     targets: [string],
@@ -56,6 +60,9 @@ export struct WallpaperView {
     /// The slideshow: on, why it runs where it does, every how long, and in which order.
     slideshow: bool,
     slideshow-note: string,
+    /// What it goes through: 0 the favourites, 1 a folder (slideshow-folder).
+    slideshow-from: int,
+    slideshow-folder: string,
     everys: [string],
     every: int,
     orders: [string],
@@ -170,11 +177,21 @@ component FolderButton inherits SelectButton {
 component Tile inherits Focusable {
     in property <WallpaperTile> tile;
     in property <string> set-label;
+    /// "favourites" for the first part's tiles: a favourite is in both parts.
+    in property <string> part;
     callback act(string, string, float);
     border-radius: 10px;
     ring-gap: 2px;
     // Each render builds the tiles again: the new one takes the focus back.
-    focus-key: "wallpaper-tile:" + root.tile.id;
+    focus-key: "wallpaper-tile:" + root.part + ":" + root.tile.id;
+    // F stars the picture, as the star does.
+    key(event) => {
+        if !root.tile.folder && (event.text == "f" || event.text == "F") && !event.modifiers.control && !event.modifiers.alt {
+            root.act("favourite", root.tile.id, 0);
+            return accept;
+        }
+        reject
+    }
     accessible-role: button;
     accessible-label: root.tile.folder ? root.tile.name + ", folder, " + root.tile.sub : root.tile.name + ", " + root.tile.sub;
     activated => { root.act(root.tile.folder ? "folder" : "set", root.tile.id, 0); }
@@ -206,8 +223,37 @@ component Tile inherits Focusable {
             background: Theme.overlay;
             Icon { name: "folder"; tint: Theme.on-scrim; size: 14px; x: 6px; y: 4px; }
         }
-        if root.tile.gif: Badge { x: parent.width - self.width - 8px; y: 8px; text: "GIF"; tone: "overlay"; }
+        if root.tile.gif: Badge { x: 8px; y: 8px; text: "GIF"; tone: "overlay"; }
         if root.tile.off: Rectangle { background: Theme.surface; opacity: 0.62; }
+        // The star, top right (D-80): on hover, and filled on a favourite.
+        if !root.tile.folder: Rectangle {
+            x: parent.width - self.width - 8px;
+            y: 8px;
+            width: 30px;
+            height: 30px;
+            border-radius: 15px;
+            background: Theme.overlay;
+            opacity: root.tile.favourite || root.has-hover || star.has-hover || root.has-focus ? 1 : 0;
+            accessible-role: button;
+            accessible-label: root.tile.favourite ? "Remove " + root.tile.name + " from favourites" : "Add " + root.tile.name + " to favourites";
+            accessible-action-default => { root.act("favourite", root.tile.id, 0); }
+            Path {
+                x: 7px;
+                y: 7px;
+                width: 16px;
+                height: 16px;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                commands: "M8 1.9l1.85 3.8 4.15.6-3 2.95.7 4.15L8 11.45 4.3 13.4l.7-4.15-3-2.95 4.15-.6z";
+                fill: root.tile.favourite ? Theme.accent : transparent;
+                stroke: root.tile.favourite ? Theme.accent : Theme.on-scrim;
+                stroke-width: 1.4px;
+            }
+            star := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.act("favourite", root.tile.id, 0); }
+            }
+        }
         // On hover, what a click does (or why it can't).
         if !root.tile.folder && root.has-hover: Rectangle {
             x: (parent.width - self.width) / 2;
@@ -395,6 +441,32 @@ export component WallpaperPage inherits VerticalLayout {
                     property <int> columns: max(2, floor((self.width - 12px + 14px) / (180px + 14px)));
                     property <length> tile-width: (self.width - 12px - (self.columns - 1) * 14px) / self.columns;
                     property <length> tile-height: self.tile-width * 9 / 16 + 46px;
+                    if root.view.favourites.length > 0: VerticalLayout {
+                        spacing: 0;
+                        HorizontalLayout {
+                            height: 30px;
+                            SectionLabel { text: "FAVOURITES"; vertical-alignment: center; horizontal-stretch: 1; }
+                            Text { text: root.view.favourites-count; color: Theme.faint; font-size: Type.note; vertical-alignment: center; }
+                        }
+                        Rectangle {
+                            height: ceil(root.view.favourites.length / grid.columns) * (grid.tile-height + 14px);
+                            for t[i] in root.view.favourites: Tile {
+                                x: mod(i, grid.columns) * (grid.tile-width + 14px);
+                                y: floor(i / grid.columns) * (grid.tile-height + 14px);
+                                width: grid.tile-width;
+                                height: grid.tile-height;
+                                tile: t;
+                                part: "favourites";
+                                set-label: root.view.set-label;
+                                act(v, a, x) => { root.act(v, a, x); }
+                            }
+                        }
+                        HorizontalLayout {
+                            height: 30px;
+                            SectionLabel { text: root.view.folder; vertical-alignment: center; horizontal-stretch: 1; }
+                            Text { text: root.view.count; color: Theme.faint; font-size: Type.note; vertical-alignment: center; }
+                        }
+                    }
                     Rectangle {
                         height: ceil(root.view.tiles.length / grid.columns) * (grid.tile-height + 14px);
                         for t[i] in root.view.tiles: Tile {
@@ -457,6 +529,35 @@ export component WallpaperPage inherits VerticalLayout {
                     description: root.view.slideshow-note;
                     first: true;
                     Switch { on: root.view.slideshow; label: "Slideshow"; toggled => { root.act("slideshow", "", 0); } }
+                }
+                if root.view.slideshow: SettingRow {
+                    label: "Pictures";
+                    description: "Which ones it goes through";
+                    Segmented {
+                        label: "Pictures";
+                        height: 34px;
+                        horizontal-stretch: 0;
+                        options: ["Favourites", "A folder"];
+                        selected: root.view.slideshow-from;
+                        changed(i) => { root.act("slideshow-from", "", i); }
+                    }
+                }
+                // A folder: its path, and the desktop's folder dialog (D-87).
+                if root.view.slideshow && root.view.slideshow-from == 1: SettingRow {
+                    label: "Folder";
+                    HorizontalLayout {
+                        spacing: 8px;
+                        TextField {
+                            min-width: 100px;
+                            preferred-width: 170px;
+                            horizontal-stretch: 1;
+                            mono: true;
+                            label: "Slideshow folder";
+                            value: root.view.slideshow-folder;
+                            committed => { root.act("slideshow-folder", self.text, 0); }
+                        }
+                        Button { label: "Choose…"; horizontal-stretch: 0; min-width: self.preferred-width; clicked => { root.act("choose-slideshow-folder", "", 0); } }
+                    }
                 }
                 if root.view.slideshow: SettingRow {
                     label: "Every";

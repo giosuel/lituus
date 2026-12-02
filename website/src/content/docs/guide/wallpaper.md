@@ -14,6 +14,10 @@ pictures (`~/Pictures/Wallpapers` if you have one, else `~/Pictures`) in a grid:
 it. <kbd>/</kbd> searches them. Choose another folder, go back to one you used before, and include
 its subfolders' pictures.
 
+The star at a picture's top right (or <kbd>F</kbd> on a picture) makes it a favourite. **Favourites**
+is the grid's first part, with your favourites from any folder; a second click on the star takes a
+picture out.
+
 ## Settings
 
 - **Monitors**: where a click sets the picture, on all monitors or the ones you pick.
@@ -21,8 +25,10 @@ its subfolders' pictures.
   (hyprpaper). With awww, **Bar colour** fills the rest of the screen around a picture that fits
   inside or is centred.
 - **Slideshow**: **Enabled** changes the picture by itself every few minutes, in a random order or
-  in order. hyprpaper runs its own slideshow; with awww, Lituus has to run in the background (in
-  the tray, or with `lituus --background`). With awww, the slideshow's **Transition** and
+  in order. **Pictures** is **Favourites** or **A folder**; with A folder, **Folder** is the one it
+  goes through (at first the folder the grid shows), and **Choose…** picks another. hyprpaper runs
+  a folder's slideshow itself; otherwise Lituus has to run in the background (in the tray, or with
+  `lituus --background`). With awww, the slideshow's **Transition** and
   **Duration** are set here too; a picture you click uses the same transition. Only awww animates
   GIFs; with hyprpaper they're dimmed in the grid.
 - **Backend**: awww or hyprpaper, and **Run after a change**: a command run after each new
