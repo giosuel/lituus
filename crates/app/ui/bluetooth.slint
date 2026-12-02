@@ -340,8 +340,12 @@ export component BtAdapterDialog inherits Modal {
     in property <string> adapter;
     in-out property <bool> pairable;
     in-out property <string> name;
-    /// How long the Visible switch keeps the computer visible: 0 "3 minutes", 1 "Always".
+    /// Whether other devices can find this computer, and how long that lasts: 0 "3 minutes",
+    /// 1 "Always". Visible needs Bluetooth on.
+    in-out property <bool> discoverable;
     in-out property <int> visible-choice;
+    in property <string> visible-left;
+    in property <bool> powered;
     callback saved();
     callback cancelled();
     card-width: 560px;
@@ -361,12 +365,27 @@ export component BtAdapterDialog inherits Modal {
             Text { text: "What other devices see when they look for this computer"; color: Theme.muted; font-size: Type.note; wrap: word-wrap; }
         }
         FormRow {
+            label: "Visible";
+            label-top: 0;
+            HorizontalLayout {
+                alignment: start;
+                spacing: 10px;
+                Switch { on: root.discoverable; enabled: root.powered; label: "Visible"; toggled => { root.discoverable = !root.discoverable; } }
+                Text {
+                    text: !root.powered ? "Bluetooth is off" : !root.discoverable ? "Other devices can't find this computer" : root.visible-left != "" ? "Other devices can find this computer · " + root.visible-left + " left" : "Other devices can find this computer";
+                    color: Theme.muted;
+                    font-size: Type.note;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        FormRow {
             label: "Visible for";
             HorizontalLayout {
                 alignment: start;
                 Segmented { options: ["3 minutes", "Always"]; selected: root.visible-choice; label: "Visible for"; height: 38px; changed(i) => { root.visible-choice = i; } }
             }
-            Text { text: "How long the Visible switch keeps the computer visible"; color: Theme.muted; font-size: Type.note; wrap: word-wrap; }
+            Text { text: "How long it stays visible once it's turned on"; color: Theme.muted; font-size: Type.note; wrap: word-wrap; }
         }
         FormRow {
             label: "Pairable";

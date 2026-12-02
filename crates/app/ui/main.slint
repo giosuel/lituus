@@ -298,6 +298,7 @@ export component MainWindow inherits Window {
     in-out property <bool> bt-pairable;
     in-out property <string> bt-adapter-name;
     in-out property <int> bt-visible-choice;
+    in-out property <bool> bt-visible;
     in property <bool> bt-rename-open;
     in property <string> bt-rename-title;
     in property <string> bt-rename-hint;
@@ -455,7 +456,7 @@ export component MainWindow inherits Window {
             if event.text == "/" && root.show-search { root.search-focus-requests += 1; return accept; }
             if event.text == Key.DownArrow { root.follow-selection = true; root.move-selection(1); return accept; }
             if event.text == Key.UpArrow { root.follow-selection = true; root.move-selection(-1); return accept; }
-            if root.page == "bluetooth" && (event.text == "p" || event.text == "s") { root.bt-act("key", event.text); return accept; }
+            if root.page == "bluetooth" && event.text == "p" { root.bt-act("key", event.text); return accept; }
             if event.text == "e" && root.has-details { root.editor-from-details = true; root.action("edit"); return accept; }
             if event.text == Key.Return { root.editor-from-details = false; root.activate-selected(); return accept; }
             reject
@@ -769,22 +770,15 @@ export component MainWindow inherits Window {
                             width: self.preferred-width;
                             height: 34px;
                             spacing: 8px;
-                            // First: the time left makes it wider, and the row grows to the left,
-                            // so the buttons after it stay where they are.
-                            if root.bt.state == "list": PillSwitch {
-                                label: "Visible";
-                                on: root.bt.visible;
-                                note: root.bt.visible-left;
-                                toggled => { root.bt-act("visible", ""); keys.focus(); }
-                            }
-                            if root.bt.state == "list": IconButton { icon: "rescan"; label: "Look for devices again"; size: 34px; clicked => { root.bt-act("rescan", ""); keys.focus(); } }
-                            if root.bt.state == "list": IconButton { icon: "gear"; label: "Adapter settings"; size: 34px; clicked => { root.bt-act("adapter", ""); } }
-                            // Last, so it stays put when Bluetooth goes off and the rest go.
+                            // As Wi-Fi's: the switch, then one button. Visible is in the adapter
+                            // settings, and the page looks for devices while it's open (the owner,
+                            // 2026-12-01, D-85). Both stay when Bluetooth is off, so nothing moves.
                             if root.bt.state == "list" || root.bt.state == "off": PillSwitch {
                                 label: "Bluetooth";
                                 on: root.bt.powered;
                                 toggled => { root.bt-act("power", ""); keys.focus(); }
                             }
+                            if root.bt.state == "list" || root.bt.state == "off": IconButton { icon: "gear"; label: "Adapter settings"; size: 34px; clicked => { root.bt-act("adapter", ""); } }
                         }
                     }
                     if root.page == "bluetooth": Scroll {
@@ -1489,6 +1483,9 @@ export component MainWindow inherits Window {
         pairable <=> root.bt-pairable;
         name <=> root.bt-adapter-name;
         visible-choice <=> root.bt-visible-choice;
+        discoverable <=> root.bt-visible;
+        visible-left: root.bt.visible-left;
+        powered: root.bt.powered;
         saved => { root.bt-act("adapter-save", ""); keys.focus(); }
         cancelled => { root.bt-act("adapter-close", ""); keys.focus(); }
     }

@@ -4056,22 +4056,22 @@ mod tests {
         let keys = Rc::new(RefCell::new(Vec::new()));
         let k = keys.clone();
         window.on_bt_act(move |verb, arg| k.borrow_mut().push(format!("{verb} {arg}")));
-        press(&window, "s");
-        assert_eq!(*keys.borrow(), ["key s"]);
+        press(&window, "p");
+        assert_eq!(*keys.borrow(), ["key p"]);
         // On a control.
         tab_to(&window, "Airplane mode");
         press(&window, "p");
-        assert_eq!(*keys.borrow(), ["key s", "key p"]);
+        assert_eq!(*keys.borrow(), ["key p", "key p"]);
         // In the command palette's search field: typed, not a shortcut.
         window.set_palette_view(super::PaletteView { open: true, ..Default::default() });
         press(&window, "s");
         press(&window, "p");
-        assert_eq!(*keys.borrow(), ["key s", "key p"]);
+        assert_eq!(*keys.borrow(), ["key p", "key p"]);
         assert_eq!(window.get_palette_query(), "sp");
         // Closed, the window has the keys again.
         window.set_palette_view(super::PaletteView::default());
-        press(&window, "s");
-        assert_eq!(*keys.borrow(), ["key s", "key p", "key s"]);
+        press(&window, "p");
+        assert_eq!(*keys.borrow(), ["key p", "key p", "key p"]);
     }
 
     /// A dialog's button closes the dialog and goes with it: the window takes the focus back,
@@ -4095,8 +4095,8 @@ mod tests {
         for _ in 0..5 {
             mock_elapsed_time(std::time::Duration::from_millis(100));
         }
-        press(&window, "s");
-        assert_eq!(*keys.borrow(), ["key s"]);
+        press(&window, "p");
+        assert_eq!(*keys.borrow(), ["key p"]);
     }
 
     /// The same in a `Modal` (#41's dialogs), which takes the focus when it opens: round its
@@ -4738,11 +4738,11 @@ mod tests {
         assert!(bottom(&nav_label(&window, "sound")) > 0.0);
     }
 
-    /// The Bluetooth hero has a Visible switch beside the Bluetooth one, with the time it has
-    /// left, while Bluetooth is on; a click anywhere on its pill switches it. The adapter dialog
-    /// sets how long it lasts.
+    /// The Bluetooth hero has the Bluetooth switch and the adapter settings' button, as Wi-Fi's has
+    /// its switch and one button (D-85); Visible is in the adapter dialog, with how long it lasts,
+    /// and waits for Save like the rest of it. Both stay when Bluetooth is off.
     #[test]
-    fn the_visible_switch_is_in_the_bluetooth_hero() {
+    fn visible_is_in_the_adapter_dialog() {
         i_slint_backend_testing::init_no_event_loop();
         let window = MainWindow::new().unwrap();
         window.window().set_size(LogicalSize::new(1200.0, 760.0));
@@ -4757,36 +4757,37 @@ mod tests {
             ElementHandle::find_by_accessible_label(&window, label)
                 .find(|e| e.accessible_role() == Some(AccessibleRole::Switch))
         };
+        let button = |label: &str| {
+            ElementHandle::find_by_accessible_label(&window, label)
+                .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+        };
 
-        let visible = switch("Visible").expect("the Visible switch");
+        // The hero: the switch, then the button; no Visible, no "look again".
         let bluetooth = switch("Bluetooth").expect("the Bluetooth switch");
-        assert_eq!(visible.accessible_checked(), Some(true));
-        assert!(visible.absolute_position().x < bluetooth.absolute_position().x);
-        // In the pill, after its label.
-        let left = ElementHandle::find_by_accessible_label(&window, "2:41").next().expect("the time left");
-        let (at, size) = (visible.absolute_position(), visible.size());
-        assert!(at.x + 40.0 < left.absolute_position().x && left.absolute_position().x < at.x + size.width - 40.0);
-        // The old card's chips are gone.
-        assert_eq!(ElementHandle::find_by_accessible_label(&window, "Pairable").count(), 0);
+        let settings = button("Adapter settings").expect("the adapter settings' button");
+        assert!(bluetooth.absolute_position().x < settings.absolute_position().x);
+        assert!(switch("Visible").is_none());
+        assert!(button("Look for devices again").is_none());
+        settings.invoke_accessible_default_action();
+        assert_eq!(*acts.borrow(), ["adapter "]);
 
-        // On the label, not the switch drawn in the pill.
-        let position = LogicalPosition::new(at.x + 20.0, at.y + size.height / 2.0);
-        window.window().dispatch_event(WindowEvent::PointerMoved { position });
-        window.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
-        window.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
-        assert_eq!(*acts.borrow(), ["visible "]);
-
-        // Hidden: no time.
-        window.set_bt(BtPage { visible: false, ..list.clone() });
-        assert_eq!(switch("Visible").and_then(|s| s.accessible_checked()), Some(false));
-        assert_eq!(ElementHandle::find_by_accessible_label(&window, "2:41").count(), 0);
-
-        // The adapter dialog: how long, not whether. Its choices wait for Save.
+        // The dialog: Visible, with the time it has left, then how long it lasts. It all waits
+        // for Save.
         acts.borrow_mut().clear();
+        window.set_bt_visible(true);
         window.set_bt_adapter_open(true);
+        let visible = switch("Visible").expect("Visible, in the dialog");
+        assert_eq!(visible.accessible_checked(), Some(true));
+        assert!(
+            ElementHandle::find_by_accessible_label(&window, "Other devices can find this computer · 2:41 left")
+                .next()
+                .is_some()
+        );
+        visible.invoke_accessible_default_action();
+        assert!(!window.get_bt_visible());
         let choices: Vec<String> = ElementHandle::find_by_accessible_label(&window, "Visible for")
             .find(|e| e.accessible_role() == Some(AccessibleRole::RadioGroup))
-            .expect("the Visible switch's time")
+            .expect("how long it's visible")
             .query_descendants()
             .match_accessible_role(AccessibleRole::RadioButton)
             .find_all()
@@ -4801,21 +4802,22 @@ mod tests {
         pairable.invoke_accessible_default_action();
         assert!(acts.borrow().is_empty());
         assert_eq!((window.get_bt_visible_choice(), window.get_bt_pairable()), (1, true));
-        let button = |label: &str| {
-            ElementHandle::find_by_accessible_label(&window, label)
-                .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
-                .unwrap()
-        };
-        button("Save").invoke_accessible_default_action();
+        button("Save").unwrap().invoke_accessible_default_action();
         assert_eq!(*acts.borrow(), ["adapter-save "]);
-        button("Cancel").invoke_accessible_default_action();
+        button("Cancel").unwrap().invoke_accessible_default_action();
         assert_eq!(*acts.borrow(), ["adapter-save ", "adapter-close "]);
         window.set_bt_adapter_open(false);
 
-        // Bluetooth off: only the Bluetooth switch.
+        // Bluetooth off: the switch and the button stay where they were.
+        let at = (bluetooth.absolute_position(), settings.absolute_position());
         window.set_bt(BtPage { state: "off".into(), ..BtPage::default() });
-        assert!(switch("Visible").is_none());
-        assert_eq!(switch("Bluetooth").and_then(|s| s.accessible_checked()), Some(false));
+        let (bluetooth, settings) = (switch("Bluetooth").unwrap(), button("Adapter settings").unwrap());
+        assert_eq!(bluetooth.accessible_checked(), Some(false));
+        assert_eq!((bluetooth.absolute_position(), settings.absolute_position()), at);
+        // In the dialog, Visible needs Bluetooth on.
+        window.set_bt_adapter_open(true);
+        assert_eq!(switch("Visible").and_then(|s| s.accessible_enabled()), Some(false));
+        assert!(ElementHandle::find_by_accessible_label(&window, "Bluetooth is off").next().is_some());
     }
 
     /// In the smallest window with Network's sub-items shown, and more pages than fit, the wheel

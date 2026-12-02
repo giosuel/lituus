@@ -15,8 +15,6 @@ use crate::{
     HeroInfo, Hint, MainWindow, NavItem, Toggle, model, update,
 };
 
-/// How long "Look for devices" looks before it stops by itself (discovery costs battery).
-const DISCOVERY: Duration = Duration::from_secs(120);
 /// The Visible switch keeps the computer visible this long ("3 minutes" in the adapter dialog;
 /// "Always" is 0, no limit).
 const VISIBLE_FOR: u32 = 180;
@@ -748,11 +746,8 @@ pub fn page(state: &State, now: Instant) -> (BtPage, Vec<String>, Option<String>
         title: s("NEARBY"),
         rows: rows(nearby),
         busy: s(if adapter.discovering { "Looking for devices" } else { "" }),
-        empty: s(if adapter.discovering {
-            "Nothing yet. Put the device in pairing mode, close to this computer."
-        } else {
-            "Look for devices with the button at the top."
-        }),
+        // It looks while the page is open (D-85): nothing to press.
+        empty: s("Nothing yet. Put the device in pairing mode, close to this computer."),
     });
     page.sections = model(sections);
     if let Some(device) = selected.as_deref().and_then(|id| snap.device(id)) {
@@ -895,8 +890,6 @@ pub fn keys(state: &State) -> Vec<Hint> {
     if let Some(enter) = enter {
         keys.push(Hint::new("↵", enter));
     }
-    // With a list, the adapter is on.
-    keys.push(Hint::new("s", "Look for devices"));
     keys
 }
 
@@ -1126,14 +1119,20 @@ pub fn act(window: &MainWindow, verb: &str, argument: &str) {
         window.get_bt_adapter_name().trim().to_owned(),
         window.get_bt_rename_name().trim().to_owned(),
     );
-    let (visible_for, pairable) = (window.get_bt_visible_choice(), window.get_bt_pairable());
+    let (visible_for, pairable, visible) =
+        (window.get_bt_visible_choice(), window.get_bt_pairable(), window.get_bt_visible());
     if verb == "adapter" {
         let adapter = APP.with(|app| {
-            app.borrow().bt.adapter().map(|a| (a.alias.clone(), visible_choice(a), a.pairable)).unwrap_or_default()
+            app.borrow()
+                .bt
+                .adapter()
+                .map(|a| (a.alias.clone(), visible_choice(a), a.pairable, a.discoverable))
+                .unwrap_or_default()
         });
         window.set_bt_adapter_name(adapter.0.into());
         window.set_bt_visible_choice(adapter.1);
         window.set_bt_pairable(adapter.2);
+        window.set_bt_visible(adapter.3);
     }
     if verb == "rename" {
         let alias = APP.with(|app| {
@@ -1161,11 +1160,6 @@ pub fn act(window: &MainWindow, verb: &str, argument: &str) {
                     state.send(Command::Power { adapter, on: !powered });
                 }
             }
-            "rescan" | "key" if verb == "rescan" || argument == "s" => {
-                if let Some((adapter, true, ..)) = adapter {
-                    state.send(Command::Discover { adapter, on: true });
-                }
-            }
             "key" => {
                 // p: pair the selected device.
                 if let Some(device) = selected.filter(|d| !d.paired && !state.busy.contains(&d.path)) {
@@ -1186,7 +1180,10 @@ pub fn act(window: &MainWindow, verb: &str, argument: &str) {
                         state.send(Command::Pairable { adapter, on: pairable });
                     }
                 }
-                if state.adapter().is_some_and(|a| visible_choice(a) != visible_for) {
+                // Visible, for the time chosen beside it; or only the time, when Visible stays.
+                if state.adapter().is_some_and(|a| a.powered && a.discoverable != visible) {
+                    set_visible(state, visible, visible_for, Instant::now());
+                } else if state.adapter().is_some_and(|a| visible_choice(a) != visible_for) {
                     choose_visible_time(state, visible_for, Instant::now());
                 }
             }
@@ -1309,10 +1306,18 @@ fn visible_choice(adapter: &Adapter) -> i32 {
 }
 
 /// The Visible switch: hidden, or visible for the time chosen in the adapter dialog.
+/// Visible on or off, for the time the adapter dialog has (the command palette's switch).
 fn switch_visible(state: &mut State, now: Instant) {
     let Some(a) = state.adapter() else { return };
-    let (adapter, on) = (a.path.clone(), !a.discoverable);
-    let timeout = if visible_choice(a) == 1 { 0 } else { VISIBLE_FOR };
+    let (on, choice) = (!a.discoverable, visible_choice(a));
+    set_visible(state, on, choice, now);
+}
+
+/// Visible on or off, from the adapter dialog: on for "3 minutes" (0) or "Always" (1).
+fn set_visible(state: &mut State, on: bool, choice: i32, now: Instant) {
+    let Some(a) = state.adapter() else { return };
+    let adapter = a.path.clone();
+    let timeout = if choice == 1 { 0 } else { VISIBLE_FOR };
     state.visible_until = (on && timeout > 0).then(|| now + Duration::from_secs(u64::from(timeout)));
     state.send(Command::Discoverable { adapter, on, timeout });
 }
@@ -1369,7 +1374,6 @@ pub fn spawn(weak: slint::Weak<MainWindow>, mut commands: tokio::sync::mpsc::Unb
                         }
                     };
                     // Each search stops by itself after a while, unless a newer one started.
-                    let discovery = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
                     loop {
                         tokio::select! {
                             snapshot = snapshots.next() => match snapshot {
@@ -1400,16 +1404,6 @@ pub fn spawn(weak: slint::Weak<MainWindow>, mut commands: tokio::sync::mpsc::Unb
                                 if command == Command::Refresh {
                                     deliver(&weak, Event::Snapshot(client.snapshot().await));
                                     continue;
-                                }
-                                if let Command::Discover { adapter, on: true } = &command {
-                                    let generation = discovery.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                                    let (client, discovery, adapter) = (client.clone(), discovery.clone(), adapter.clone());
-                                    tokio::spawn(async move {
-                                        tokio::time::sleep(DISCOVERY).await;
-                                        if discovery.load(std::sync::atomic::Ordering::SeqCst) == generation {
-                                            let _ = client.stop_discovery(&adapter).await;
-                                        }
-                                    });
                                 }
                                 let (client, weak) = (client.clone(), weak.clone());
                                 tokio::spawn(async move {
@@ -1753,11 +1747,11 @@ mod tests {
         let mut state = state();
         let (_, ids, _) = page(&state, Instant::now());
         state.row_ids = ids;
-        assert_eq!(shown(&state), ["↑↓ Select", "s Look for devices"]);
+        assert_eq!(shown(&state), ["↑↓ Select"]);
         for (name, enter) in [("Sony WH-1000XM5", "Disconnect"), ("Pixel 8", "Connect"), ("MX Keys S", "Pair")] {
             let device = state.snapshot.as_ref().unwrap().devices.iter().find(|d| d.alias == name).unwrap();
             state.selected = Some(device.path.clone());
-            assert_eq!(shown(&state), ["↑↓ Select", format!("↵ {enter}").as_str(), "s Look for devices"], "{name}");
+            assert_eq!(shown(&state), ["↑↓ Select", format!("↵ {enter}").as_str()], "{name}");
         }
     }
 
@@ -1970,14 +1964,16 @@ mod tests {
             window.window().dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
             window.window().dispatch_event(WindowEvent::KeyReleased { text: key });
         };
-        // The page's keys wait while the dialog is open ("s" would look for devices).
-        press("s".into());
+        // The page's keys wait while the dialog is open ("p" would pair the keyboard).
+        APP.with(|app| app.borrow_mut().bt.selected = Some("/org/bluez/hci0/dev_3".into()));
+        press("p".into());
         assert!(rx.try_recv().is_err());
         press(Key::Escape.into());
         assert!(!window.get_confirm_open());
         assert!(rx.try_recv().is_err());
-        press("s".into());
-        assert!(matches!(rx.try_recv(), Ok(Command::Discover { on: true, .. })));
+        press("p".into());
+        assert!(matches!(rx.try_recv(), Ok(Command::Pair { .. })));
+        APP.with(|app| app.borrow_mut().bt.selected = Some("/org/bluez/hci0/dev_2".into()));
 
         act(&window, "detail", "forget");
         window.invoke_confirm_accepted();

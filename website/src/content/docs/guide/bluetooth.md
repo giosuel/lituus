@@ -9,8 +9,7 @@ Bluetooth service running; when it isn't, the page says so and gives the command
 
 ## Pairing and connecting
 
-**Look for devices** (or <kbd>S</kbd>) lists the devices nearby; it stops by itself after two
-minutes. Pairing says first how the device pairs: both screens show a code to compare, you type a
+The page looks for devices nearby while it's open, and stops when you leave it. Pairing says first how the device pairs: both screens show a code to compare, you type a
 code on a keyboard, an older device takes a fixed PIN, or there's no code at all (put headphones
 in pairing mode first).
 
@@ -38,7 +37,9 @@ through NetworkManager. Turn on Bluetooth tethering on the phone and connect it 
 
 ## The adapter
 
-The gear at the top opens the adapter's settings: its name (what other devices see when they look
-for this computer), how long the **Visible** switch keeps the computer visible (3 minutes, or
-always), and whether new devices can ask to pair. With airplane mode or a hardware switch blocking
+The gear at the top, beside the **Bluetooth** switch, opens the adapter's settings: its name (what
+other devices see when they look for this computer), **Visible** (whether they can find it now,
+with the time it has left) and **Visible for** (3 minutes, or always), and whether new devices can
+ask to pair. They apply when you press **Save**. The command palette's **Visible to other devices**
+switch does the same as Visible. With airplane mode or a hardware switch blocking
 the radio, the page offers to unblock it.
