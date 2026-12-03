@@ -16,6 +16,8 @@ pub struct Snapshot {
     pub lid: bool,
     /// What logind does itself with the lid and the power key.
     pub logind: Option<Logind>,
+    /// UPower answered: without it, no battery is known (rather than "no battery").
+    pub upower: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -1173,7 +1173,10 @@ fn connect_callbacks(window: &MainWindow) {
         update(&weak, |app| shortcuts::act(&w, &mut app.shortcuts, &verb, &arg))
     });
     let weak = window.as_weak();
-    window.on_power_act(move |verb, value| update(&weak, |app| power::act(&mut app.power, &verb, value)));
+    window.on_power_act(move |verb, value| {
+        let w = weak.clone();
+        update(&weak, |app| power::act(Some(&w), &mut app.power, &verb, value))
+    });
     let weak = window.as_weak();
     window.on_night_act(move |verb, value, text| {
         let w = weak.clone();

@@ -142,6 +142,11 @@ pub fn spawn(weak: slint::Weak<MainWindow>) {
         let orca = crate::power::installed("orca");
         let reader = !crate::power::pids("orca").is_empty();
         let not_loaded = crate::setup::not_loaded();
+        if write_keys(&crate::setup::file(), &choices)
+            && let Ok(hypr) = lituus_hypr::Hyprland::from_env()
+        {
+            let _ = hypr.request("reload");
+        }
         let w = weak.clone();
         let _ = weak.upgrade_in_event_loop(move |_| {
             update(&w, |app| {
@@ -157,6 +162,15 @@ pub fn spawn(weak: slint::Weak<MainWindow>) {
             })
         });
     });
+}
+
+/// The page's keys (Super =, Super -, Super Alt S) go to Lituus's file as soon as Hyprland loads
+/// it, with the choices as they are. They came with the first change on the page, though the page
+/// shows them from the start (T-153). Whether they were written now.
+fn write_keys(file: &lituus_hypr::ConfigFile, choices: &Choices) -> bool {
+    file.loaded()
+        && file.read_section(SECTION).is_none()
+        && file.write_section(SECTION, &part(choices, file.lua)).is_ok()
 }
 
 fn gsettings_get(schema: &str, key: &str) -> Option<String> {
@@ -513,6 +527,27 @@ mod tests {
             !plain.contains("QT_FONT_DPI") && !plain.contains("animations") && !plain.contains("zoom_factor"),
             "{plain}"
         );
+    }
+
+    #[test]
+    fn the_keys_are_written_once_hyprland_loads_lituus_file() {
+        let dir = std::env::temp_dir().join(format!("lituus-access-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = lituus_hypr::ConfigFile::new(&dir, true);
+        let choices = Choices::default();
+        // Not loaded: nothing is written, as before Set up….
+        std::fs::write(dir.join("hyprland.lua"), "hl.config({})\n").unwrap();
+        assert!(!write_keys(&file, &choices));
+        assert!(file.read().is_none());
+        // Loaded: the keys, without a change on the page, and only once.
+        std::fs::write(dir.join("hyprland.lua"), "hl.config({})\nrequire(\"lituus\")\n").unwrap();
+        assert!(write_keys(&file, &choices));
+        let part = file.read_section(SECTION).unwrap();
+        assert!(part.contains("lituus --zoom in") && part.contains("lituus --screen-reader"), "{part}");
+        assert!(!write_keys(&file, &Choices { zoom: 2.0, ..Choices::default() }), "already there");
+        assert!(!file.read().unwrap().contains("zoom_factor"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

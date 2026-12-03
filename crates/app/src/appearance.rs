@@ -287,7 +287,8 @@ pub fn act(weak: &slint::Weak<MainWindow>, state: &mut State, verb: &str, value:
             look.cursor_size = with_n(&CURSOR_SIZES, look.cursor_size).get(i).copied().unwrap_or(look.cursor_size)
         }
         "font" => look.font = pick(&with(&state.installed.fonts, &look.font)).unwrap_or(look.font),
-        "mono" => look.mono = pick(&with(&state.installed.monos, &look.mono)).unwrap_or(look.mono),
+        // Only gsettings keeps it: settings.ini has no monospace key (T-154).
+        "mono" if state.gsettings => look.mono = pick(&with(&state.installed.monos, &look.mono)).unwrap_or(look.mono),
         "font-size" => look.font_size = with_n(&FONT_SIZES, look.font_size).get(i).copied().unwrap_or(look.font_size),
         _ => return,
     }
@@ -622,5 +623,18 @@ mod tests {
         assert_eq!(v.gtk_themes.row_count(), 3);
         assert_eq!(v.gtk_themes.row_data(v.gtk as usize).unwrap(), "Custom");
         assert_eq!(status(&state), "Dark");
+    }
+
+    #[test]
+    fn the_monospace_font_needs_gsettings() {
+        // Without gsettings it would be saved nowhere: the choice is turned down (T-154).
+        let look = Look { mono: "JetBrains Mono".into(), ..Look::default() };
+        let mut state = State {
+            look: Some(look.clone()),
+            installed: Installed { monos: vec!["Fira Mono".into(), "JetBrains Mono".into()], ..Installed::default() },
+            ..State::default()
+        };
+        act(&slint::Weak::default(), &mut state, "mono", 0);
+        assert_eq!(state.look.as_ref(), Some(&look));
     }
 }

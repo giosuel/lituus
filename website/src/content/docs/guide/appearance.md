@@ -9,9 +9,9 @@ the cursor and the fonts. It writes them where apps read them: gsettings
 own `settings.ini`, for GTK 3 and GTK 4; and for the cursor, XCursor's default theme and Hyprland.
 Lituus's own colours aren't here: they're on its [Settings](/guide/settings/#appearance) page.
 
-When gsettings isn't there, the page says "gsettings isn't installed, so GTK 4 apps and the style
-can't be set; Lituus writes GTK 3's settings.ini instead", and shows what's in use from
-`~/.config/gtk-3.0/settings.ini`.
+When gsettings isn't there, the page says "gsettings isn't installed, so the style and the
+monospace font can't be set; Lituus writes GTK 3's and 4's settings.ini instead", greys out
+**Monospace**, and shows what's in use from `~/.config/gtk-3.0/settings.ini`.
 
 ## The style
 
@@ -66,7 +66,7 @@ Hyprland's own when Hyprland restarts." **Set up…** adds the line that loads i
 - **Interface**: any font family installed (as `fc-list` lists them); gsettings' `font-name`, and
   `gtk-font-name` in both `settings.ini` files.
 - **Monospace**: the fonts whose letters all have the same width; gsettings'
-  `monospace-font-name` only.
+  `monospace-font-name` only, so it's greyed out without gsettings.
 - **Size**: of the interface font, 8 to 18. The monospace font keeps its own size.
 
 Below them, a line in each font shows how they look.

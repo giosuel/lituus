@@ -5,8 +5,9 @@ description: The power profile, the battery and its charge limit, when the scree
 
 The Power page reads the batteries from UPower, the profile from power-profiles-daemon, and how
 systemd-logind handles the lid and the power button. Each is read on its own, so one that's
-missing only leaves its part out: without power-profiles-daemon there's no profile, without UPower
-no battery and no lid. What happens when you're idle is hypridle's, in
+missing only affects its part. Without power-profiles-daemon, the profiles are greyed out and the
+page says it isn't installed. Without UPower, the top of the page says "UPower isn't installed",
+and there's no battery and no lid. What happens when you're idle is hypridle's, in
 `~/.config/hypr/hypridle.conf`. On a desktop there's no **Battery** card and no lid; the rest
 works on any computer.
 
@@ -61,7 +62,8 @@ connected and whether it's on battery, then suspends (`systemctl suspend`), lock
 ## When the power button is pressed
 
 **Power button** chooses **Suspend**, **Power off** or **Nothing**: a bind on the power key that
-runs `systemctl suspend` or `systemctl poweroff`. Both binds work on the lock screen too.
+runs `systemctl suspend` or `systemctl poweroff`. Both binds work on the lock screen too. Lituus
+has Hyprland read its config again after each choice, so they apply at once.
 
 They take effect only while your Hyprland config loads Lituus's file. Until it does, the page says
 so, and **Set up…** adds the line ([Hyprland](/guide/hyprland/#lituuss-own-file)).

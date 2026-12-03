@@ -179,6 +179,7 @@ async fn reads_the_battery_the_devices_the_profile_and_logind() {
     assert_eq!(battery.time_to_full, 7800);
     assert_eq!(battery.cycles, Some(312));
     assert_eq!(battery.charge_limit, Some(ChargeLimit { enabled: true, end: 80 }));
+    assert!(snap.upower);
     assert_eq!(snap.devices.len(), 1, "{:?}", snap.devices);
     let m = &snap.devices[0];
     assert_eq!(
@@ -206,5 +207,6 @@ async fn missing_services_leave_their_parts_empty() {
     let client = Client::new(bus.connect().await);
     let snap = client.snapshot().await;
     assert_eq!(snap, lituus_power::Snapshot::default());
+    assert!(!snap.upower, "without UPower, the page says it isn't installed");
     assert!(matches!(client.set_profile("balanced").await, Err(lituus_power::Error::NoProfiles)));
 }

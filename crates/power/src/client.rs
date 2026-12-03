@@ -72,6 +72,7 @@ impl Client {
     pub async fn snapshot(&self) -> Snapshot {
         let mut snap = Snapshot { profiles: self.profiles().await, logind: self.logind().await, ..Snapshot::default() };
         if let Ok(main) = self.all(UPOWER, UPOWER_PATH, UPOWER).await {
+            snap.upower = true;
             snap.on_battery = get(&main, "OnBattery").unwrap_or(false);
             snap.lid = get(&main, "LidIsPresent").unwrap_or(false);
             for path in self.device_paths().await {
