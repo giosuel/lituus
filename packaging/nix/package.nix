@@ -46,11 +46,11 @@ rustPlatform.buildRustPackage {
     "-p"
     "lituus"
   ];
-  # The unit tests; the integration tests need D-Bus mocks of NetworkManager and BlueZ, and a
-  # keyring.
+  # The libraries' unit tests; the integration tests need D-Bus mocks of NetworkManager and
+  # BlueZ, and a keyring. The app crate's tests run in CI's test job: here they'd be built in
+  # release, whose test binary needs more memory than GitHub's runner reliably has (rustc was
+  # killed in 5 of 40 runs, December 2026).
   cargoTestFlags = [
-    "-p"
-    "lituus"
     "-p"
     "lituus-nm"
     "-p"
