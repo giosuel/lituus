@@ -247,7 +247,7 @@ fn action(id: &str, label: &str, kind: &str) -> Action {
 }
 
 pub(crate) fn toggle(id: &str, label: &str, sub: &str, on: bool) -> Toggle {
-    Toggle { id: s(id), label: s(label), sub: s(sub), on }
+    Toggle { id: s(id), label: s(label), sub: s(sub), on, enabled: true }
 }
 
 fn item(label: &str, value: impl Into<SharedString>, mono: bool) -> DetailItem {

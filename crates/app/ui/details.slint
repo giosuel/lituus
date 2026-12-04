@@ -5,7 +5,8 @@ import { Segmented } from "dialogs.slint";
 
 /// kind: "primary", "secondary", "danger".
 export struct Action { id: string, label: string, kind: string, enabled: bool }
-export struct Toggle { id: string, label: string, sub: string, on: bool }
+/// enabled: false greys the switch out, and its label with it.
+export struct Toggle { id: string, label: string, sub: string, on: bool, enabled: bool }
 export struct DetailItem { label: string, value: string, mono: bool }
 /// A small rounded label, such as one of a Bluetooth device's services; `on` lights its dot.
 export struct Chip { label: string, on: bool }
@@ -122,12 +123,12 @@ export component DetailsPane inherits Rectangle {
                                     alignment: center;
                                     spacing: 2px;
                                     horizontal-stretch: 1;
-                                    Text { text: t.label; color: Theme.text; wrap: word-wrap; }
-                                    if t.sub != "": Text { text: t.sub; color: Theme.muted; font-size: Type.note; wrap: word-wrap; }
+                                    Text { text: t.label; color: t.enabled ? Theme.text : Theme.faint; wrap: word-wrap; }
+                                    if t.sub != "": Text { text: t.sub; color: t.enabled ? Theme.muted : Theme.faint; font-size: Type.note; wrap: word-wrap; }
                                 }
                                 VerticalLayout {
                                     alignment: center;
-                                    Switch { on: t.on; label: t.label; focus-key: "toggle:" + t.id; toggled => { root.toggle(t.id); } }
+                                    Switch { on: t.on; label: t.label; enabled: t.enabled; focus-key: "toggle:" + t.id; toggled => { root.toggle(t.id); } }
                                 }
                             }
                         }
