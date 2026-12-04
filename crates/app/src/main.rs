@@ -5257,6 +5257,7 @@ mod tests {
             label: "Trusted".into(),
             sub: "Connects and uses its services without asking you first, every time".into(),
             on: false,
+            enabled: true,
         };
         let item =
             |i: usize| super::DetailItem { label: format!("Item {i}").into(), value: "value".into(), mono: false };
