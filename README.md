@@ -31,13 +31,33 @@ alongside it, and it keeps its Hyprland settings in a file of its own, never in 
 
 ## What it does
 
-| | | |
-|---|---|---|
-| **[Network](https://lituus.giosuel.io/guide/network/)**<br>Wi-Fi, wired and VPNs: WireGuard, OpenVPN, Cisco AnyConnect with web sign-in, a hotspot, and an editor for every setting. | **[Bluetooth](https://lituus.giosuel.io/guide/bluetooth/)**<br>Pairing, batteries, headset audio, sending and receiving files, and a phone's internet. | **[Sound](https://lituus.giosuel.io/guide/sound/)**<br>Outputs and inputs, a volume per app and where it plays, and sound cards' profiles. |
-| **[Displays](https://lituus.giosuel.io/guide/displays/)**<br>Drag monitors into place; modes, scale, HDR and VRR that go back by themselves unless you keep them; workspaces and profiles. | **[Input](https://lituus.giosuel.io/guide/input/)**<br>Keyboard layouts, Compose and key repeat; mice and touchpads; Hyprland's shortcuts in words. | **[Power](https://lituus.giosuel.io/guide/power/)**<br>The power profile, the battery's health and charge limit, idle times with hypridle, the lid and the power button. |
-| **[Printers](https://lituus.giosuel.io/guide/printers/)**<br>CUPS's printers and queues, their default options, and printers found on the network added in one click. | **[Appearance](https://lituus.giosuel.io/guide/appearance/)**<br>Your apps' style, dark or light, their theme, icons, cursor and fonts. | **[Wallpaper](https://lituus.giosuel.io/guide/wallpaper/)**<br>Pictures on each monitor with awww or hyprpaper, favourites, a slideshow and a command after each change. |
-| **[Night light](https://lituus.giosuel.io/guide/night-light/)**<br>Warmer screens from sunset to sunrise, at set times or all the time, with hyprsunset. | **[Apps](https://lituus.giosuel.io/guide/apps/) and [default apps](https://lituus.giosuel.io/guide/default-apps/)**<br>What your launcher shows and how each app starts; which app opens links, files and the terminal. | **[System](https://lituus.giosuel.io/guide/system/)**<br>Hardware, storage and distribution, package updates for pacman, the AUR, DNF, APT and more, and the computer's name. |
-| **[Date & language](https://lituus.giosuel.io/guide/date-language/)**<br>The time zone, the time from the internet or by hand, the language and formats. | **[Accessibility](https://lituus.giosuel.io/guide/accessibility/)**<br>Larger text, high contrast, less motion, Hyprland's zoom and the Orca screen reader. | **[Made for tiling desktops](https://lituus.giosuel.io/guide/window/)**<br><kbd>Ctrl</kbd> <kbd>K</kbd> finds any page, setting or action; a tray icon with a quick popup; colours from your wallpaper. |
+<table>
+<tr>
+<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/network/">Network</a></b><br>Wi-Fi, wired and VPNs: WireGuard, OpenVPN, Cisco AnyConnect with web sign-in, a hotspot, and an editor for every setting.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/bluetooth/">Bluetooth</a></b><br>Pairing, batteries, headset audio, sending and receiving files, and a phone's internet.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/sound/">Sound</a></b><br>Outputs and inputs, a volume per app and where it plays, and sound cards' profiles.</td>
+</tr>
+<tr>
+<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/displays/">Displays</a></b><br>Drag monitors into place; modes, scale, HDR and VRR that go back by themselves unless you keep them; workspaces and profiles.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/input/">Input</a></b><br>Keyboard layouts, Compose and key repeat; mice and touchpads; Hyprland's shortcuts in words.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/power/">Power</a></b><br>The power profile, the battery's health and charge limit, idle times with hypridle, the lid and the power button.</td>
+</tr>
+<tr>
+<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/printers/">Printers</a></b><br>CUPS's printers and queues, their default options, and printers found on the network added in one click.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/appearance/">Appearance</a></b><br>Your apps' style, dark or light, their theme, icons, cursor and fonts.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/wallpaper/">Wallpaper</a></b><br>Pictures on each monitor with awww or hyprpaper, favourites, a slideshow and a command after each change.</td>
+</tr>
+<tr>
+<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/night-light/">Night light</a></b><br>Warmer screens from sunset to sunrise, at set times or all the time, with hyprsunset.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/apps/">Apps</a> and <a href="https://lituus.giosuel.io/guide/default-apps/">default apps</a></b><br>What your launcher shows and how each app starts; which app opens links, files and the terminal.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/system/">System</a></b><br>Hardware, storage and distribution, package updates for pacman, the AUR, DNF, APT and more, and the computer's name.</td>
+</tr>
+<tr>
+<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/date-language/">Date & language</a></b><br>The time zone, the time from the internet or by hand, the language and formats.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/accessibility/">Accessibility</a></b><br>Larger text, high contrast, less motion, Hyprland's zoom and the Orca screen reader.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/window/">Made for tiling desktops</a></b><br><kbd>Ctrl</kbd> <kbd>K</kbd> finds any page, setting or action; a tray icon with a quick popup; colours from your wallpaper.</td>
+</tr>
+</table>
 
 <table>
 <tr>
