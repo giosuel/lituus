@@ -13,8 +13,9 @@ installed but not running, it offers to start it and shows the line that starts 
 
 The top of the page shows your monitors with the picture each one has now. Below is a folder of
 pictures (`~/Pictures/Wallpapers` if you have one, else `~/Pictures`) in a grid: click one to set
-it. <kbd>/</kbd> searches them. Choose another folder, go back to one you used before, and include
-its subfolders' pictures.
+it. <kbd>/</kbd> searches them, the order is **Newest first** or another you choose, and **Random**
+sets one at random. Choose another folder, go back to one you used before, and include its
+subfolders' pictures; a subfolder is a tile of its own, which opens it.
 
 The star at a picture's top right (or <kbd>F</kbd> on a picture) makes it a favourite. **Favourites**
 is the grid's first part, with your favourites from any folder; a second click on the star takes a
@@ -26,8 +27,8 @@ picture out.
 - **Fill**: fill the screen (cropping what doesn't fit), fit inside, stretch, centre (awww) or tile
   (hyprpaper). With awww, **Bar colour** fills the rest of the screen around a picture that fits
   inside or is centred.
-- **Slideshow**: **Enabled** changes the picture by itself every few minutes, in a random order or
-  in order. **Pictures** is **Favourites** or **A folder**; with A folder, **Folder** is the one it
+- **Slideshow**: **Enabled** changes the picture by itself, **Every** 5 minutes up to once a day,
+  in a random order or in order. **Pictures** is **Favourites** or **A folder**; with A folder, **Folder** is the one it
   goes through (at first the folder the grid shows), and **Choose…** picks another. hyprpaper runs
   a folder's slideshow itself; otherwise Lituus has to run in the background (in the tray, or with
   `lituus --background`). With awww, the slideshow's **Transition** and

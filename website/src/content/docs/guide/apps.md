@@ -19,8 +19,10 @@ file (one another tool left, or one changed back) isn't counted as changed.
 
 For each app you can change:
 
-- its name, description, command and icon (**Choose…** picks one from your icon theme, or a file);
-- its category, and whether it **shows in launchers**;
+- its name, description, command and icon (click the icon to pick one from your icon theme, or
+  **Choose a file…**);
+- its **Categories**, its **Search words** (what launchers find it by), and whether it **shows in
+  launchers**;
 - **Open in a terminal**, for a program that runs in one;
 - **Runs on Wayland**, for an Electron app: it adds `--ozone-platform-hint=auto`, so the app is a
   Wayland window, sharp on scaled monitors, instead of going through Xwayland;
@@ -30,8 +32,9 @@ For each app you can change:
 ## Hiding
 
 Hiding an app (`NoDisplay=true` in your copy) takes it out of your launcher. It stays installed
-and keeps opening its files, and the Hidden list shows it again. Select several apps to hide them
-at once.
+and keeps opening its files, and the Hidden list shows it again. To hide several at once, select
+them with <kbd>Ctrl</kbd>-click and <kbd>Shift</kbd>-click (or <kbd>Ctrl</kbd> <kbd>Space</kbd> and
+<kbd>Shift</kbd> <kbd>Space</kbd>). **Open** at the top of an app's details starts it.
 
 Some apps are hidden by their package (`NoDisplay=true` in the system's file), such as a setup
 wizard that another app starts. They're in the Hidden list too, and their details say that the

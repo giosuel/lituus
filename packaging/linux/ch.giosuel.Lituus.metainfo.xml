@@ -23,7 +23,7 @@
       <li>Night light, through hyprsunset: warmer screens from sunset to sunrise, at set times or all the time</li>
       <li>Apps and default apps: what your launcher shows and how each app starts, and which app opens links, each kind of file and the terminal</li>
       <li>System: hardware, storage, package updates and the computer's name</li>
-      <li>Date and language, through systemd: the time zone, the time, the language and formats</li>
+      <li>Date &amp; language, through systemd: the time zone, the time, the language and formats</li>
       <li>Accessibility: larger text, high contrast, less motion, Hyprland's zoom and the Orca screen reader</li>
       <li>A command palette (Ctrl K) that finds any page, setting or action, a tray icon with a quick popup, and colours from your wallpaper (matugen) or built-in themes</li>
     </ul>

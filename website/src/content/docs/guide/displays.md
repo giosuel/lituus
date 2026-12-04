@@ -46,7 +46,8 @@ windows on it.
 
 ## Profiles
 
-A profile is the current layout saved under a name ("Desk + TV"), to switch to again. A profile
-that switches by itself is applied when exactly its monitors are plugged in, while Lituus runs (in
-the tray, or with `lituus --background`), and it can run a command afterwards, for example
+A profile is the current layout saved under a name ("Desk + TV"), to switch to again. With
+**Switch when monitors are plugged in or out** on (the Profiles tab), a profile with **Switch by
+itself** is applied when exactly its monitors are plugged in, while Lituus runs (in the tray, or
+with `lituus --background`), and it can run a command afterwards, for example
 `pkill -SIGUSR2 waybar`. Profiles and workspaces are kept in `~/.config/lituus/displays.toml`.

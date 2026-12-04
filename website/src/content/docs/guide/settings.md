@@ -76,7 +76,7 @@ accept_files_from = []   # devices (by address) whose files are saved without as
 
 [updates]
 # A changed update command, by package manager (pacman, aur, dnf, zypper, apt, xbps, flatpak, snap)
-pacman = "sudo pacman -Syu"
+pacman = "sudo pacman -Syu --noconfirm"
 ```
 
 The Wallpaper page keeps its settings in a `[wallpaper]` section of the same file. With
@@ -106,6 +106,7 @@ The Wallpaper page keeps its settings in a `[wallpaper]` section of the same fil
 - `~/.config/mimeapps.list` (or your desktop's own one) and `~/.config/xdg-terminals.list`: default
   apps and the default terminal (Default apps).
 - `~/.local/share/lituus/certificates/`: certificates and keys from imported VPN files (VPN).
+- `~/.cups/lpoptions`: your own default printer (Printers' **Make default**).
 - Your Downloads folder: files received over Bluetooth.
 
 Connections themselves are NetworkManager's, and passwords kept "for me only" are in your keyring.

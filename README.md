@@ -16,7 +16,7 @@
 
 [**Website**](https://lituus.giosuel.io/) · [**Install**](#install) · [**Guide**](https://lituus.giosuel.io/guide/window/) · [**Releases**](https://github.com/giosuel/lituus/releases)
 
-<img src="website/src/assets/screenshots/network.png" alt="Lituus on its Wi-Fi page: the sidebar with every page, the network you're on, the networks in range, and the details of the connected one" width="880">
+<img src="website/src/assets/screenshots/network.png" alt="Lituus on its Wi-Fi page: the sidebar with its pages, the network you're on, the networks in range, and the details of the connected one" width="880">
 
 </div>
 
@@ -25,7 +25,7 @@
 Running Hyprland, and reaching for `nmtui`, `bluetoothctl`, `pavucontrol` and a text editor for
 `monitor =` lines? Lituus is the settings window those desktops are missing, in one native app:
 network, Bluetooth, displays, sound, input, power and printers, your apps' look, wallpaper and
-night light, apps and default apps, and your system. It drives the services you already have
+night light, apps and default apps, your system, date and language, and accessibility. It drives the services you already have
 (NetworkManager, BlueZ, PipeWire, CUPS, systemd and Hyprland), so their own tools keep working
 alongside it, and it keeps its Hyprland settings in a file of its own, never in your config.
 
@@ -66,7 +66,7 @@ alongside it, and it keeps its Hyprland settings in a file of its own, never in 
 </tr>
 <tr>
 <td><a href="website/src/assets/screenshots/power.png"><img src="website/src/assets/screenshots/power.png" alt="Power: the battery at 72 %, the power profile, the charge limit, the idle times and what the lid and the power button do"></a></td>
-<td><a href="website/src/assets/screenshots/palette.png"><img src="website/src/assets/screenshots/palette.png" alt="The command palette (Ctrl K) over the window, finding the dark mode setting and the pages about it"></a></td>
+<td><a href="website/src/assets/screenshots/palette.png"><img src="website/src/assets/screenshots/palette.png" alt="The command palette (Ctrl K) over the window: &quot;dark&quot; finds Lituus's own Mode and built-in theme, and the Appearance and Settings pages"></a></td>
 </tr>
 <tr>
 <td><a href="website/src/assets/screenshots/wallpaper.png"><img src="website/src/assets/screenshots/wallpaper.png" alt="Wallpaper: the two monitors with their pictures, a folder of landscapes, and how the pictures are shown"></a></td>
@@ -82,18 +82,20 @@ where.
 - **Arch Linux**: `paru -S lituus-bin` (prebuilt) or `paru -S lituus` (from source), from the AUR.
 - **Debian, Ubuntu, Fedora, openSUSE**: the `.deb` or `.rpm` from the
   [latest release](https://github.com/giosuel/lituus/releases).
-- **Any distribution**: the AppImage from the same release.
-- **Flatpak**: the bundle from the same release, for Network, Bluetooth, Sound and Printers only:
-  the sandbox can't reach Hyprland or your files.
+- **Any distribution**: the AppImage from the same release, put on your `PATH` as `lituus`.
+- **Flatpak**: the bundle from the same release, for Network, Bluetooth (without sending files),
+  Sound and Printers only: the sandbox can't reach Hyprland or your files.
 - **Nix**: `nix run github:giosuel/lituus`.
 
 Every package is for x86-64 and ARM64 (the Flatpak for x86-64). Lituus needs NetworkManager; what
 each page needs besides (BlueZ, PipeWire, Hyprland, CUPS, hypridle, …) and the exact commands are on
-the website's [Installing](https://lituus.giosuel.io/install/) page. To build it yourself:
+the website's [Installing](https://lituus.giosuel.io/install/) page. To build it yourself, with
+[Rust](https://rustup.rs) and fontconfig's development files:
 
 ```sh
 git clone https://github.com/giosuel/lituus && cd lituus
 cargo build --release
+install -Dm755 target/release/lituus ~/.local/bin/lituus
 ```
 
 ## Hyprland
@@ -120,7 +122,8 @@ page.
 scripts/test.sh
 ```
 
-runs every test, including those against mock NetworkManager, BlueZ and PipeWire services, and
+runs every test, including those against mock NetworkManager and BlueZ services and a private
+PipeWire, and
 `scripts/mock-nm.sh target/debug/lituus` runs the app against the mocks. The crates, CI, the
 two-week rule for dependencies, versions, releasing and the screenshots are on the website's
 [Development](https://lituus.giosuel.io/development/) page.

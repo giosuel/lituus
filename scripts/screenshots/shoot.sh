@@ -58,7 +58,7 @@ general {
 }
 
 listener {
-    timeout = 150
+    timeout = 120
     on-timeout = brightnessctl -s set 10
     on-resume = brightnessctl -r
 }
@@ -69,7 +69,7 @@ listener {
 }
 
 listener {
-    timeout = 330
+    timeout = 360
     on-timeout = hyprctl dispatch dpms off
     on-resume = hyprctl dispatch dpms on
 }
@@ -188,7 +188,9 @@ done
 # --- The laptop's system files (bwrap lays them over the real ones for Lituus alone) -----------
 sys=$R/sys
 mkdir -p "$sys/dmi" "$sys/pci/0000:c4:00.0" "$sys/net/wlp1s0/device" "$sys/net/wlp1s0/wireless" \
-  "$sys/block/nvme0n1/device" "$sys/power/BAT0" "$sys/sbin"
+  "$sys/block/nvme0n1/device" "$sys/power/BAT0" "$sys/backlight/amdgpu_bl1" "$sys/sbin"
+# A laptop's screen can dim (Power).
+echo 255 >"$sys/backlight/amdgpu_bl1/max_brightness"; echo 180 >"$sys/backlight/amdgpu_bl1/brightness"
 cat >"$sys/os-release" <<'EOF'
 NAME="Arch Linux"
 PRETTY_NAME="Arch Linux"
@@ -261,6 +263,7 @@ laptop=(bwrap --dev-bind / /
   --ro-bind "$sys/net" /sys/class/net
   --ro-bind "$sys/block" /sys/class/block
   --ro-bind "$sys/power" /sys/class/power_supply
+  --ro-bind "$sys/backlight" /sys/class/backlight
   --ro-bind "$sys/uptime" /proc/uptime
   --ro-bind "$sys/osrelease" /proc/sys/kernel/osrelease
   --tmpfs /sys/firmware --dir /sys/firmware/efi --dir /sys/firmware/efi/efivars

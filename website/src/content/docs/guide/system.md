@@ -27,7 +27,8 @@ with how full its partitions are.
   Lituus knows pacman (with `checkupdates` from pacman-contrib, or as of the last sync without it),
   the AUR (through paru or yay), DNF, zypper, APT (as of the last package lists), XBPS, Flatpak and
   Snap; only the ones installed are listed. They're counted when the page opens, then every 30
-  minutes while it's open.
+  minutes while it's open, and **Check again** (the round arrow beside "Checked …") counts them
+  now.
 - **This computer runs**: the kernel, the desktop and Lituus's own version.
 - **What Lituus's pages use**: the versions of NetworkManager, BlueZ, PipeWire and the wallpaper
   program, or that one isn't installed or running.
@@ -39,5 +40,5 @@ them one after another. The commands (such as `sudo pacman -Syu` or `paru -Sua`)
 
 ## For a bug report
 
-The button at the top right copies the whole page as plain text, without the computer's names and
+**Copy report** at the top right copies the whole page as plain text, without the computer's names and
 serial numbers, to paste into an issue or a forum post.

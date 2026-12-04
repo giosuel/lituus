@@ -14,7 +14,7 @@ import window from '../../assets/screenshots/network.png';
 <div class="vc-hero">
   <img class="vc-hero__mark" src="/favicon.svg" alt="" />
   <h1>Your desktop's settings,<br /><span class="vc-gradient">one window.</span></h1>
-  <p class="vc-lead">Lituus is the settings app <strong>Hyprland</strong> doesn't come with: network, Bluetooth, displays, sound, input, power and printers, your apps' look, wallpaper and night light, apps and default apps, and your system, in one native app written in Rust. It drives NetworkManager, BlueZ, PipeWire, CUPS, systemd and Hyprland, so their own tools keep working alongside it.</p>
+  <p class="vc-lead">Lituus is the settings app <strong>Hyprland</strong> doesn't come with: network, Bluetooth, displays, sound, input, power and printers, your apps' look, wallpaper and night light, apps and default apps, your system, date and language, and accessibility, in one native app written in Rust. It drives NetworkManager, BlueZ, PipeWire, CUPS, systemd and Hyprland, so their own tools keep working alongside it.</p>
   <div class="vc-badges">
     <a href="https://github.com/giosuel/lituus/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/giosuel/lituus/ci.yml?branch=main&label=CI" alt="CI status" /></a>
     <img src="https://img.shields.io/badge/Linux-x64%20%7C%20arm64-5cc8b0" alt="Linux, x64 and arm64" />
@@ -28,7 +28,7 @@ import window from '../../assets/screenshots/network.png';
     <a class="vc-button" href="https://github.com/giosuel/lituus/releases">Download</a>
   </div>
   <div class="vc-figure">
-    <Image src={window} alt="Lituus on its Wi-Fi page: the sidebar with every page, the network you're on, the networks in range, and the details of the connected one." widths={[980, 1960]} sizes="(min-width: 1012px) 980px, 100vw" />
+    <Image src={window} alt="Lituus on its Wi-Fi page: the sidebar with its pages, the network you're on, the networks in range, and the details of the connected one." widths={[980, 1960]} sizes="(min-width: 1012px) 980px, 100vw" />
   </div>
 </div>
 
@@ -59,7 +59,7 @@ Lituus is new and still at 0.x, so expect changes between releases. Network and 
     The power profile, the battery's health and charge limit, when the screens dim, lock and sleep with hypridle, the lid and the power button, and the batteries of your mice and headsets. [Power](/guide/power/)
   </Card>
   <Card title="Printers" icon="document">
-    The printers CUPS has, their queues and what they print by default; network and USB printers added in one click, driverless, with nothing to install. [Printers](/guide/printers/)
+    The printers CUPS has, their queues and what they print by default; network and USB printers added in one click, driverless ones with nothing to install. [Printers](/guide/printers/)
   </Card>
   <Card title="Appearance" icon="pencil">
     Your apps' style, dark or light, their GTK theme, icons, cursor and fonts, written where GTK, libadwaita and Hyprland read them. [Appearance](/guide/appearance/)
@@ -86,7 +86,7 @@ Lituus is new and still at 0.x, so expect changes between releases. Network and 
     Takes its accent from the colours matugen makes from your wallpaper, ML4W's included, and follows each change. Five built-in themes otherwise, dark and light. [Settings](/guide/settings/)
   </Card>
   <Card title="Made for Hyprland" icon="approve-check">
-    A normal window with the class <code>ch.giosuel.Lituus</code> for window rules, keyboard first (<kbd>Ctrl</kbd> <kbd>K</kbd> finds any page, setting or action), with a tray icon and quick popup. Its own Hyprland file, never yours. [The window](/guide/window/)
+    A normal window with the class <code>ch.giosuel.Lituus</code> for window rules, keyboard first (<kbd>Ctrl</kbd> <kbd>K</kbd> finds any page, setting or action), with a tray icon and quick popup. Its own Hyprland file, instead of edits to yours. [The window](/guide/window/)
   </Card>
 </CardGrid>
 
@@ -97,7 +97,7 @@ Lituus is new and still at 0.x, so expect changes between releases. Network and 
   <div class="vc-step">
     <span class="vc-step__n">1</span>
     <h3>Install it</h3>
-    <p>From the AUR, as a <code>.deb</code> or <code>.rpm</code>, an AppImage, a Flatpak or a Nix flake, for x86-64 and ARM64. See <a href="/install/">Installing</a>.</p>
+    <p>From the AUR, as a <code>.deb</code> or <code>.rpm</code>, an AppImage, a Flatpak or a Nix flake, for x86-64 and ARM64 (the Flatpak for x86-64). See <a href="/install/">Installing</a>.</p>
   </div>
   <div class="vc-step">
     <span class="vc-step__n">2</span>

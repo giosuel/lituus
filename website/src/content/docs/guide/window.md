@@ -26,14 +26,15 @@ palette over the page. It finds:
 - **pages**;
 - **settings**, by their name and the words they're known by, each with its value now, so a
   switch, a choice or a slider can be changed right there;
-- **actions**: connect to or disconnect from a Wi-Fi network or a VPN, connect a Bluetooth device,
-  update all packages.
+- **actions**: connect to or disconnect from a Wi-Fi network, a VPN or a Bluetooth device, update
+  all packages, rename this computer, copy the system report, add a keyboard layout, a shortcut or
+  an app, choose a wallpaper folder.
 
-![The command palette over the window, finding the dark mode setting and the pages about it](../../../assets/screenshots/palette.png)
+![The command palette over the window: "dark" finds Lituus's own Mode and built-in theme, and the Appearance and Settings pages](../../../assets/screenshots/palette.png)
 
-With nothing typed it shows the quick settings (Wi-Fi, Bluetooth, airplane mode) and what you used
-last. A page's whole name puts the page first, so **Wi-Fi** and <kbd>Enter</kbd> open the Wi-Fi page;
-**Wi** and <kbd>Enter</kbd> turn Wi-Fi off.
+With nothing typed it shows the quick settings (Wi-Fi, Bluetooth, airplane mode, the output volume)
+and what you used last. A page's whole name puts the page first, so **Wi-Fi** and <kbd>Enter</kbd>
+open the Wi-Fi page; **Wi** and <kbd>Enter</kbd> switch Wi-Fi off or on.
 
 | Key | In the palette |
 |---|---|
@@ -53,8 +54,12 @@ The bar at the bottom of the window shows the keys that work on the page you're 
 | <kbd>F6</kbd> | Move between the sidebar and the page |
 | <kbd>/</kbd> | Search the list on the page: networks, VPNs, shortcuts, pictures |
 | <kbd>↑</kbd> <kbd>↓</kbd> | Select a row |
-| <kbd>Enter</kbd> | Connect to the selected network |
+| <kbd>Enter</kbd> | Connect to or disconnect from the selected network or Bluetooth device |
 | <kbd>E</kbd> | Edit the selected connection |
+| <kbd>P</kbd> | Pair the selected device (Bluetooth) |
+| <kbd>Alt</kbd> <kbd>↑</kbd> <kbd>↓</kbd> | Move the selected layout up or down (Keyboard) |
+| <kbd>Del</kbd> | Remove the selected layout (Keyboard) |
+| <kbd>F</kbd> | Make the selected picture a favourite, or not (Wallpaper) |
 | <kbd>F2</kbd> | Rename the computer (System) |
 | <kbd>Esc</kbd> | Clear the search, close a dialog, leave the editor |
 
@@ -106,4 +111,6 @@ There's one Lituus per user: starting it again passes the request to the one tha
 | `lituus --background` | Start without a window, for login ([why](/guide/hyprland/#why-start-it-in-the-background)) |
 | `lituus --quick` | Show the quick popup, or hide it (for a bar's `on-click` or a keybind) |
 | `lituus --toggle-wifi` | Turn Wi-Fi on or off |
+| `lituus --zoom in`, `lituus --zoom out` | Zoom in or out, as Hyprland's cursor zoom ([Accessibility](/guide/accessibility/#zoom)) |
+| `lituus --screen-reader` | Turn the Orca screen reader on or off |
 | `lituus --version` | The version |
