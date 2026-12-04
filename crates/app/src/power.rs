@@ -181,9 +181,8 @@ pub fn act(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, verb: &str
         }
         "dim" | "lock" | "screens-off" | "suspend" => {
             let choices = time_choices(current(&state.idle, verb));
-            let minutes = choices.get(value as usize).copied().flatten();
             let mut idle = state.idle.clone();
-            *slot(&mut idle, verb) = minutes.map(|m| m * 60);
+            *slot(&mut idle, verb) = choices.get(value as usize).copied().flatten();
             write_idle(state, idle);
         }
         "lock-before-sleep" => {
@@ -460,18 +459,17 @@ fn current(idle: &Idle, verb: &str) -> Option<u32> {
     }
 }
 
-/// A row's choices in minutes (`None`: never): the usual ones, and the file's own when it isn't
-/// one of them.
+/// A row's choices in seconds (`None`: never): the usual ones, and the file's own when it isn't
+/// one of them, also when it isn't whole minutes (330 s from a dotfiles' file showed as Never).
 fn time_choices(now: Option<u32>) -> Vec<Option<u32>> {
-    let mut minutes: Vec<u32> = MINUTES.to_vec();
+    let mut seconds: Vec<u32> = MINUTES.iter().map(|m| m * 60).collect();
     if let Some(s) = now
-        && s % 60 == 0
-        && !minutes.contains(&(s / 60))
+        && !seconds.contains(&s)
     {
-        minutes.push(s / 60);
-        minutes.sort_unstable();
+        seconds.push(s);
+        seconds.sort_unstable();
     }
-    std::iter::once(None).chain(minutes.into_iter().map(Some)).collect()
+    std::iter::once(None).chain(seconds.into_iter().map(Some)).collect()
 }
 
 fn time_text(seconds: Option<u32>) -> String {
@@ -533,10 +531,13 @@ pub fn view(state: &State) -> PowerView {
     v.state = s(if state.snapshot.is_some() || state.unreachable { "list" } else { "loading" });
     // The hero: the battery on a laptop, else the mains.
     let profile = snap.profiles.as_ref().map(|p| profile_name(&p.active).to_owned());
-    let idle_line = state.idle.dim.or(state.idle.screens_off).map(|t| {
-        let what = if state.idle.dim.is_some() && state.backlight { "the screens dim" } else { "the screens turn off" };
-        format!("{what} after {}", time_text(Some(t)).trim_start_matches("After ").to_owned())
-    });
+    // Without a backlight nothing dims, so the time is the screens' own.
+    let idle_line = match (state.backlight, state.idle.dim, state.idle.screens_off) {
+        (true, Some(t), _) => Some(("the screens dim", t)),
+        (_, _, Some(t)) => Some(("the screens turn off", t)),
+        _ => None,
+    }
+    .map(|(what, t)| format!("{what} after {}", time_text(Some(t)).trim_start_matches("After ")));
     if let Some(b) = &snap.battery {
         let (line, tone) = match b.state {
             BatteryState::Charging if b.time_to_full > 0 => {
@@ -627,8 +628,8 @@ pub fn view(state: &State) -> PowerView {
     ] {
         let _ = verb;
         let choices = time_choices(now);
-        *names = model(choices.iter().map(|c| s(time_text(c.map(|m| m * 60)))).collect());
-        *at = choices.iter().position(|c| c.map(|m| m * 60) == now).map_or(0, |i| i as i32);
+        *names = model(choices.iter().map(|c| s(time_text(*c))).collect());
+        *at = choices.iter().position(|c| *c == now).map_or(0, |i| i as i32);
     }
     v.dim_text = s(time_text(idle.dim));
     v.lock_text = s(time_text(idle.lock));
@@ -846,7 +847,7 @@ mod tests {
     #[test]
     fn idle_times_offer_the_files_own_and_say_never() {
         assert_eq!(time_choices(None)[0], None);
-        assert!(time_choices(Some(660)).contains(&Some(11)), "11 min from a dotfiles' file");
+        assert!(time_choices(Some(660)).contains(&Some(660)), "11 min from a dotfiles' file");
         assert_eq!(time_text(Some(660)), "After 11 min");
         assert_eq!(time_text(Some(150)), "After 150 s");
         assert_eq!(time_text(None), "Never");
@@ -855,6 +856,20 @@ mod tests {
         let v = view(&state);
         assert!(!v.idle_editable, "someone else's file is read only");
         assert_eq!(v.screens_off_text, "After 11 min");
+    }
+
+    /// A time that isn't whole minutes is chosen in its row, not Never; and without a backlight,
+    /// the hero says when the screens turn off, not the dim time (the docs review, N-35).
+    #[test]
+    fn seconds_are_a_choice_and_the_hero_says_the_screens_time() {
+        let idle = Idle { dim: Some(150), lock: Some(300), screens_off: Some(330), ..Idle::default() };
+        let state = State { idle, idle_file: true, ..State::default() };
+        let v = view(&state);
+        let chosen = v.screens_off_choices.row_data(v.screens_off as usize).unwrap();
+        assert_eq!((chosen.as_str(), v.screens_off_text.as_str()), ("After 330 s", "After 330 s"));
+        assert!(v.sub.contains("the screens turn off after 330 s"), "{}", v.sub);
+        let lit = view(&State { backlight: true, ..state });
+        assert!(lit.sub.contains("the screens dim after 150 s"), "{}", lit.sub);
     }
 
     #[test]
