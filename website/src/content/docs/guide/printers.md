@@ -13,6 +13,8 @@ When CUPS isn't running, the page says so and gives the command that starts it
 printer…** is greyed out.
 Lituus never installs drivers or services itself.
 
+![The Printers page: three printers, the default one's queue and its default options](../../../assets/screenshots/printers.png)
+
 ## The printers
 
 The list has every printer CUPS has, with what it's doing ("Ready", "Printing", "Paused", "Out of

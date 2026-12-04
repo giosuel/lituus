@@ -1,0 +1,145 @@
+[
+ {
+  "id": 0,
+  "name": "eDP-1",
+  "description": "BOE NE140QDM-NX1",
+  "make": "BOE",
+  "model": "NE140QDM-NX1",
+  "serial": "",
+  "width": 2880,
+  "height": 1800,
+  "physicalWidth": 300,
+  "physicalHeight": 190,
+  "refreshRate": 120.0,
+  "x": 0,
+  "y": 540,
+  "activeWorkspace": {
+   "address": "0x0",
+   "id": 2,
+   "type": "regular",
+   "name": "2"
+  },
+  "specialWorkspace": {
+   "address": "",
+   "type": "",
+   "name": ""
+  },
+  "reserved": [
+   0,
+   0,
+   0,
+   0
+  ],
+  "scale": 2.0,
+  "transform": 0,
+  "focused": false,
+  "dpmsStatus": true,
+  "vrr": false,
+  "solitary": "0",
+  "solitaryBlockedBy": [
+   "NO_CANDIDATE"
+  ],
+  "activelyTearing": false,
+  "tearingBlockedBy": [
+   "NOT_TORN"
+  ],
+  "directScanoutTo": "0",
+  "directScanoutBlockedBy": [
+   "NO_CANDIDATE"
+  ],
+  "disabled": false,
+  "currentFormat": "XRGB8888",
+  "mirrorOf": "none",
+  "availableModes": [
+   "2880x1800@120.00Hz",
+   "2880x1800@60.00Hz",
+   "1920x1200@60.00Hz",
+   "1280x800@60.00Hz"
+  ],
+  "colorManagementPreset": "srgb",
+  "sdrBrightness": 1.0,
+  "sdrSaturation": 1.0,
+  "sdrMinLuminance": 0.2,
+  "sdrMaxLuminance": 80,
+  "hardwareCursorsInUse": true,
+  "hardwareDetails": {
+   "backend": "drm",
+   "hdr": false,
+   "chroma": true,
+   "bt2020": false,
+   "vrrCapable": true
+  }
+ },
+ {
+  "id": 1,
+  "name": "DP-1",
+  "description": "Dell Inc. DELL U2723QE 7HXK4Y3",
+  "make": "Dell Inc.",
+  "model": "DELL U2723QE",
+  "serial": "7HXK4Y3",
+  "width": 3840,
+  "height": 2160,
+  "physicalWidth": 600,
+  "physicalHeight": 340,
+  "refreshRate": 60.0,
+  "x": 1440,
+  "y": 0,
+  "activeWorkspace": {
+   "address": "0x0",
+   "id": 1,
+   "type": "regular",
+   "name": "1"
+  },
+  "specialWorkspace": {
+   "address": "",
+   "type": "",
+   "name": ""
+  },
+  "reserved": [
+   0,
+   0,
+   0,
+   0
+  ],
+  "scale": 1.5,
+  "transform": 0,
+  "focused": true,
+  "dpmsStatus": true,
+  "vrr": false,
+  "solitary": "0",
+  "solitaryBlockedBy": [
+   "NO_CANDIDATE"
+  ],
+  "activelyTearing": false,
+  "tearingBlockedBy": [
+   "NOT_TORN"
+  ],
+  "directScanoutTo": "0",
+  "directScanoutBlockedBy": [
+   "NO_CANDIDATE"
+  ],
+  "disabled": false,
+  "currentFormat": "XRGB8888",
+  "mirrorOf": "none",
+  "availableModes": [
+   "3840x2160@60.00Hz",
+   "3840x2160@30.00Hz",
+   "2560x1440@59.95Hz",
+   "1920x1080@60.00Hz",
+   "1280x720@60.00Hz"
+  ],
+  "colorManagementPreset": "srgb",
+  "sdrBrightness": 1.0,
+  "sdrSaturation": 1.0,
+  "sdrMinLuminance": 0.2,
+  "sdrMaxLuminance": 80,
+  "hardwareCursorsInUse": true,
+  "hardwareDetails": {
+   "backend": "drm",
+   "hdr": false,
+   "chroma": true,
+   "bt2020": false,
+   "vrrCapable": false
+  }
+ }
+]

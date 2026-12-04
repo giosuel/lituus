@@ -16,6 +16,8 @@ The top of the page says what Night light does now ("On until 07:12", "Off until
 when it's on all the time), with the temperature. The **Night light** switch next to it turns it
 on and off.
 
+![The Night light page: on until sunrise at 4000 K, the colour, and the schedule from the time zone's sunset and sunrise](../../../assets/screenshots/night-light.png)
+
 ## Colour
 
 **Temperature** goes from **Daylight** (6500 K) on the left to **Warmer** (2500 K) on the right,
@@ -32,7 +34,7 @@ or with Night light off, and then the screens go back to what the schedule has t
   a **Latitude and longitude** in degrees, south and west below zero. The time zone is the one in
   `TZ`, else the one `/etc/localtime` points to; it's changed on
   [Date & language](/guide/date-language/). A zone with no place (UTC) says "The time zone has no
-  place; type one".
+  place: choose Manual to enter one".
 - **Fixed times**: **From** and **To**, typed as `21:00` and `07:00` (the defaults). A **To**
   earlier than **From** goes over midnight.
 - **All the time**: on day and night. The schedule you had stays, for when you choose it again.

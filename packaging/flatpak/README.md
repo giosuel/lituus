@@ -20,9 +20,9 @@ The release workflow builds the bundle on every packaging PR (as a dry run) and 
 | Permission | Why |
 | --- | --- |
 | `--socket=wayland`, `--socket=fallback-x11`, `--share=ipc`, `--device=dri` | The window, with GPU rendering |
-| `--system-talk-name=org.freedesktop.NetworkManager` | Everything the app shows and changes. NetworkManager still asks polkit for anything that affects other users |
+| `--system-talk-name=org.freedesktop.NetworkManager` | The Network pages, the hotspot, airplane mode and the quick popup's networks. NetworkManager still asks polkit for anything that affects other users |
 | `--system-talk-name=org.bluez` | The Bluetooth page: adapters, devices and pairing |
-| `--socket=pulseaudio` | A Bluetooth headset's audio choice (high quality, headset, off), which PipeWire keeps. Lituus plays and records nothing |
+| `--socket=pulseaudio` | The Sound page and the quick popup's volume, and a Bluetooth headset's audio choice (high quality, headset, off), which PipeWire keeps. Lituus plays and records nothing itself |
 | `--talk-name=org.freedesktop.secrets`, `org.kde.kwalletd6`, `org.kde.kwalletd5` | Passwords kept "for me only", in GNOME Keyring or KWallet |
 | `--talk-name=org.freedesktop.Notifications` | Connected, disconnected and failed notifications |
 | `--talk-name=org.kde.StatusNotifierWatcher` | Registering the tray icon with the bar (Waybar, KDE, …) |
@@ -45,6 +45,9 @@ folders above. To drop one, for example the KWallet names on a GNOME desktop:
 - **Hotspot clients:** the list of connected devices comes from NetworkManager's lease file in
   `/var/lib/NetworkManager`, which the sandbox can't see, so the list stays empty. The hotspot
   itself works.
+- **Bluetooth files:** sending and receiving go through obexd, BlueZ's file service on the session
+  bus (`org.bluez.obex`), which the sandbox can't reach; received files would also need Downloads.
+  Pairing, devices and audio work.
 - **OpenVPN:** the sandbox can't see whether NetworkManager's OpenVPN plugin is installed, so the
   app doesn't check: without the plugin, NetworkManager refuses the connection when it's saved or
   started. WireGuard is built into NetworkManager.
@@ -56,7 +59,9 @@ folders above. To drop one, for example the KWallet names on a GNOME desktop:
   folders above arrives as a `/run/user/<uid>/doc/…` path, which NetworkManager can't read. Put
   certificates in `~/.local/share/lituus/certificates` first. (Imported `.ovpn` files are
   copied there already.)
-- **Starting in the background** with Hyprland: `exec-once = flatpak run ch.giosuel.Lituus --background`.
+- **Starting in the background** with Hyprland: `hl.exec_cmd("flatpak run ch.giosuel.Lituus --background")`
+  in `hyprland.lua` (`exec-once = flatpak run ch.giosuel.Lituus --background` in `hyprland.conf`).
+  Keybinds and the bar run `flatpak run ch.giosuel.Lituus --quick`, and so on.
 
 ## Submitting to Flathub
 
@@ -64,7 +69,7 @@ folders above. To drop one, for example the KWallet names on a GNOME desktop:
 2. Add the Flathub manifest and the crate sources:
 
     ```sh
-    packaging/flatpak/flathub-manifest.sh v0.3.0 > ../flathub/ch.giosuel.Lituus.yml
+    packaging/flatpak/flathub-manifest.sh v0.5.0 > ../flathub/ch.giosuel.Lituus.yml
     cp packaging/flatpak/cargo-sources.json ../flathub/
     ```
 
@@ -78,11 +83,13 @@ Flathub's linter (`test.sh` runs it) still reports, and a submission needs:
   `…-xdg-config-lituus-ro-access` and `…-xdg-data-lituus-create-access`. The linter flags any
   `xdg-config/<folder>` access, but these are the point: following another app's colours, and
   putting certificates where NetworkManager can read them. Ask for them in the submission PR.
-- **Screenshots** in the metainfo (`metainfo-missing-screenshots`), hosted at a stable URL.
 - **A `<release>` entry**: the release workflow writes one for each stable tag, so a manifest from
   `flathub-manifest.sh` for a stable tag has it.
 - **The app ID's domain**: Flathub checks that `https://giosuel.ch` answers. Inside the test
   container it can't reach this server (`appid-url-not-reachable`), which is only the container.
+
+The metainfo's screenshots are the website's (`website/src/assets/screenshots/`, made by
+`scripts/screenshots/shoot.sh`), linked on `main` through raw.githubusercontent.com.
 
 Expect review questions about the system bus access to NetworkManager (it's what the app is for)
 and the keyring names.

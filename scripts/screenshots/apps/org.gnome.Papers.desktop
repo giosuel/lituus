@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Papers
+GenericName=Document Viewer
+Comment=View, search or annotate documents
+Exec=papers %U
+Icon=org.gnome.Papers
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/pdf;image/vnd.djvu;application/epub+zip;

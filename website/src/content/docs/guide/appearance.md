@@ -9,9 +9,12 @@ the cursor and the fonts. It writes them where apps read them: gsettings
 own `settings.ini`, for GTK 3 and GTK 4; and for the cursor, XCursor's default theme and Hyprland.
 Lituus's own colours aren't here: they're on its [Settings](/guide/settings/#appearance) page.
 
-When gsettings isn't there, the page says "gsettings isn't installed, so the style and the
-monospace font can't be set; Lituus writes GTK 3's and 4's settings.ini instead", greys out
+When gsettings isn't there (or GNOME's settings for it, `gsettings-desktop-schemas`, aren't), the
+page says "gsettings isn't installed, so the style and the monospace font can't be set; Lituus
+writes GTK 3's and 4's settings.ini instead", greys out
 **Monospace**, and shows what's in use from `~/.config/gtk-3.0/settings.ini`.
+
+![The Appearance page: the style, the themes for apps, icons and the cursor, and the fonts with a preview](../../../assets/screenshots/appearance.png)
 
 ## The style
 

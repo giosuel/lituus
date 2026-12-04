@@ -31,11 +31,30 @@ notice adds the line for you. It shows the line and the file first, keeps a copy
 Hyprland reload. A config that's a link into your dotfiles stays a link. This is the only time
 Lituus writes to your config, and only after you confirm.
 
+Once your config loads Lituus's file, three keys from [Accessibility](/guide/accessibility/#zoom)
+work too, whether you use that page or not: <kbd>Super</kbd> <kbd>=</kbd> and
+<kbd>Super</kbd> <kbd>-</kbd> zoom in and out, and <kbd>Super</kbd> <kbd>Alt</kbd> <kbd>S</kbd>
+turns the screen reader on and off. Check that your own config doesn't use them for something
+else.
+
+The binds Lituus writes run `lituus`, so it has to be on your `PATH` under that name: packages put
+it there; for the AppImage, see [Installing](/install/#appimage).
+
 ## Without Hyprland
 
 Displays, Keyboard, Mouse & touchpad and Shortcuts work through Hyprland. When it isn't running
-(on another desktop, say), they're greyed out in the sidebar, and a tooltip says why. The other
-pages work on any desktop.
+(on another desktop, say), they're greyed out in the sidebar, and a tooltip says why.
+
+Other pages stay open, but some of their settings work only on Hyprland:
+
+- **Night light**: hyprsunset runs only on Hyprland.
+- **Power**: what the lid and the power button do (they're Hyprland binds).
+- **Appearance**: the cursor for Hyprland itself; apps still get theirs.
+- **Accessibility**: the zoom and its keys, and Reduce motion's animations.
+- **Wallpaper**: hyprpaper is found through Hyprland; awww works on other Wayland desktops too.
+
+Network, Bluetooth, Sound, Printers, Apps, Default apps, System and Date & language work on any
+desktop.
 
 ## The Lua config (Hyprland 0.55 and newer)
 
@@ -67,7 +86,7 @@ hl.bind("SUPER + N", hl.dsp.exec_cmd("lituus"))
 hl.bind("SUPER + SHIFT + N", hl.dsp.exec_cmd("lituus --quick"))
 hl.bind("XF86WLAN", hl.dsp.exec_cmd("lituus --toggle-wifi"))
 
--- At the very end: the settings from Displays, Input and Shortcuts.
+-- At the very end: what Lituus's pages set for Hyprland.
 require("lituus")
 ```
 
@@ -91,7 +110,7 @@ bind = SUPER, N, exec, lituus
 bind = SUPER SHIFT, N, exec, lituus --quick
 bind = , XF86WLAN, exec, lituus --toggle-wifi
 
-# At the very end: the settings from Displays, Input and Shortcuts.
+# At the very end: what Lituus's pages set for Hyprland.
 source = ~/.config/hypr/lituus.conf
 ```
 
@@ -107,6 +126,8 @@ window. That matters for a few things that happen while no window is open:
   whenever it connects, including right after you log in.
 - Display profiles that switch by themselves do so when you plug monitors in.
 - With awww, the wallpaper slideshow is run by Lituus.
+- Night light's sunset and sunrise move a little every day, and Lituus writes the new times.
+- A device that sends a file or asks to pair brings the window up, so you can answer.
 
 Running `lituus` (from the keybind) opens the window of the one that's already running. See
 [The window](/guide/window/) for the tray icon and the quick popup.
@@ -115,7 +136,8 @@ Running `lituus` (from the keybind) opens the window of the one that's already r
 
 NetworkManager asks polkit before changing connections that are shared with all users, and
 renaming the computer on the System page asks too, as does every change on the
-[Date & language](/guide/date-language/) page. On Hyprland that needs a polkit agent running,
+[Date & language](/guide/date-language/) page, and changing printers when you aren't CUPS's
+admin ([Printers](/guide/printers/#who-can-change-printers)). On Hyprland that needs a polkit agent running,
 for example:
 
 ```ini

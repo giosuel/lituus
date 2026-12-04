@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal
+GenericName=Terminal Emulator
+Comment=Use the command line
+Exec=terminal
+Icon=terminal
+Terminal=false
+Categories=System;TerminalEmulator;

@@ -2,8 +2,8 @@
 -- Paste into ~/.config/hypr/hyprland.lua, or save it next to it as lituus-extras.lua and add:
 --   require("lituus-extras")
 -- Not as lituus.lua: that's Lituus's own file, with what you change on Displays, Keyboard, Mouse &
--- touchpad and Shortcuts. Its line, require("lituus"), goes at the very end of hyprland.lua, after
--- your own settings and binds (Set up… on those pages adds it).
+-- touchpad, Shortcuts, Power, Appearance and Accessibility. Its line, require("lituus"), goes at the
+-- very end of hyprland.lua, after your own settings and binds (Set up… on those pages adds it).
 -- Using hyprland.conf instead? See hyprland.conf in this folder.
 
 local lituus = [[^(ch\.giosuel\.Lituus)$]]

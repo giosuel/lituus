@@ -22,21 +22,29 @@ to config file** saves the ones in use.
 - **Num Lock on at login**.
 - **Repeat delay** and **repeat rate**, with a field to hold a key in and test them.
 
-Your other xkb options stay as they are.
+![The Keyboard page: two layouts and the keys that switch them, key repeat, Caps Lock and the Compose key](../../../assets/screenshots/keyboard.png)
+
+Your other keyboard options (the rest of Hyprland's `kb_options`) stay as they are.
 
 ## Mouse & touchpad
 
 Settings for every mouse (speed, acceleration, natural scrolling, scroll speed, left-handed) and
-every touchpad (the same, plus tap to click, disable while typing, scrolling with two fingers or the
-edge, and clicking with button areas or fingers). **Give a device its own settings…** sets one
+every touchpad (speed, natural scrolling, tap to click, disable while typing, scrolling with two
+fingers or the edge, and clicking with button areas or fingers). Hyprland has one speed, one
+acceleration and one left-handed setting for both, so changing them for mice changes them for
+touchpads too. **Give a device its own settings…** sets one
 mouse or touchpad apart from the others. Connected devices are listed with how they're connected
 (USB, Bluetooth, built in).
+
+![The Mouse & touchpad page: the settings every mouse uses, a Bluetooth mouse and a touchpad](../../../assets/screenshots/mouse.png)
 
 ## Shortcuts
 
 The keyboard shortcuts in your Hyprland config, in groups and in words ("Close window", "Go to
 workspace 3"), with their keys, their options, and the file and line each comes from.
 <kbd>/</kbd> searches them by key or action.
+
+![The Shortcuts page: Hyprland's shortcuts in words, grouped, each with its keys and a switch](../../../assets/screenshots/shortcuts.png)
 
 - **Change…** (in a row's **⋯** menu, or by opening the row) shows the shortcut in a dialog: new
   keys (press them; Hyprland's own shortcuts are paused while Lituus listens), the action (run a

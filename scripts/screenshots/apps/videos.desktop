@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Videos
+GenericName=Video Player
+Comment=Play movies
+Exec=videos %U
+Icon=videos
+Terminal=false
+Categories=AudioVideo;Video;Player;
+MimeType=video/mp4;video/webm;video/x-matroska;

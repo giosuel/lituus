@@ -9,7 +9,7 @@ and a dev shell. CI builds it on every PR.
 ```sh
 nix run github:giosuel/lituus                         # try it
 nix profile install github:giosuel/lituus             # install it
-nix run github:giosuel/lituus/v0.3.0                  # a release
+nix run github:giosuel/lituus/v0.5.0                  # a release
 nix develop                                              # cargo, clippy, the libraries
 ```
 

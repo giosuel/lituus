@@ -6,6 +6,8 @@ description: Arranging monitors on Hyprland, Apply and Revert, workspaces bound 
 The Displays page sets up your monitors through Hyprland, so it needs Hyprland running. Its three
 tabs at the top are **Monitor**, **Workspaces** and **Profiles**.
 
+![The Displays page: a laptop's screen and a monitor in place, and the laptop screen's resolution, refresh rate, scale and position](../../../assets/screenshots/displays.png)
+
 ## Monitors
 
 The monitors are drawn as Hyprland places them: drag one to move it (it snaps to the others'
@@ -44,7 +46,8 @@ windows on it.
 
 ## Profiles
 
-A profile is the current layout saved under a name ("Desk + TV"), to switch to again. A profile
-that switches by itself is applied when exactly its monitors are plugged in, while Lituus runs (in
-the tray, or with `lituus --background`), and it can run a command afterwards, for example
+A profile is the current layout saved under a name ("Desk + TV"), to switch to again. With
+**Switch when monitors are plugged in or out** on (the Profiles tab), a profile with **Switch by
+itself** is applied when exactly its monitors are plugged in, while Lituus runs (in the tray, or
+with `lituus --background`), and it can run a command afterwards, for example
 `pkill -SIGUSR2 waybar`. Profiles and workspaces are kept in `~/.config/lituus/displays.toml`.
