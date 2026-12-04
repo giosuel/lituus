@@ -78,11 +78,13 @@ Flathub's linter (`test.sh` runs it) still reports, and a submission needs:
   `…-xdg-config-lituus-ro-access` and `…-xdg-data-lituus-create-access`. The linter flags any
   `xdg-config/<folder>` access, but these are the point: following another app's colours, and
   putting certificates where NetworkManager can read them. Ask for them in the submission PR.
-- **Screenshots** in the metainfo (`metainfo-missing-screenshots`), hosted at a stable URL.
 - **A `<release>` entry**: the release workflow writes one for each stable tag, so a manifest from
   `flathub-manifest.sh` for a stable tag has it.
 - **The app ID's domain**: Flathub checks that `https://giosuel.ch` answers. Inside the test
   container it can't reach this server (`appid-url-not-reachable`), which is only the container.
+
+The metainfo's screenshots are the website's (`website/src/assets/screenshots/`, made by
+`scripts/screenshots/shoot.sh`), linked on `main` through raw.githubusercontent.com.
 
 Expect review questions about the system bus access to NetworkManager (it's what the app is for)
 and the keyring names.

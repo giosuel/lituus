@@ -16,6 +16,8 @@ The top of the page says what Night light does now ("On until 07:12", "Off until
 when it's on all the time), with the temperature. The **Night light** switch next to it turns it
 on and off.
 
+![The Night light page: on until sunrise at 4000 K, the colour, and the schedule from the time zone's sunset and sunrise](../../../assets/screenshots/night-light.png)
+
 ## Colour
 
 **Temperature** goes from **Daylight** (6500 K) on the left to **Warmer** (2500 K) on the right,

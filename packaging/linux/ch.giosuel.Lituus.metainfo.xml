@@ -12,16 +12,56 @@
     </p>
     <ul>
       <li>Network, through NetworkManager: Wi-Fi, wired, WireGuard, OpenVPN and Cisco AnyConnect (with NetworkManager's OpenConnect plugin), a hotspot, and every connection setting</li>
-      <li>Bluetooth, through BlueZ: pairing, devices, headset audio, files and a phone's internet</li>
-      <li>Sound, through PipeWire: outputs, inputs, a volume per app, and sound cards' profiles</li>
+      <li>Bluetooth, through BlueZ: pairing, devices and their batteries, headset audio, files and a phone's internet</li>
       <li>Displays, through Hyprland: the layout, modes, scale, HDR, workspaces and profiles that switch on hotplug</li>
+      <li>Sound, through PipeWire: outputs, inputs, a volume per app, and sound cards' profiles</li>
       <li>Input, through Hyprland: keyboard layouts and key repeat, mice and touchpads, and your shortcuts</li>
-      <li>Wallpaper, through awww or hyprpaper: pictures from a folder on each monitor, transitions and a slideshow</li>
+      <li>Power: the power profile, the battery's health and charge limit, idle times through hypridle, the lid and the power button</li>
+      <li>Printers, through CUPS: queues, default options, and printers on the network added in one click</li>
+      <li>Appearance: dark or light, the apps' theme, icons, cursor and fonts</li>
+      <li>Wallpaper, through awww or hyprpaper: pictures on each monitor, favourites, transitions and a slideshow</li>
+      <li>Night light, through hyprsunset: warmer screens from sunset to sunrise, at set times or all the time</li>
       <li>Apps and default apps: what your launcher shows and how each app starts, and which app opens links, each kind of file and the terminal</li>
       <li>System: hardware, storage, package updates and the computer's name</li>
-      <li>Colours from your wallpaper (matugen), or built-in themes</li>
+      <li>Date and language, through systemd: the time zone, the time, the language and formats</li>
+      <li>Accessibility: larger text, high contrast, less motion, Hyprland's zoom and the Orca screen reader</li>
+      <li>A command palette (Ctrl K) that finds any page, setting or action, a tray icon with a quick popup, and colours from your wallpaper (matugen) or built-in themes</li>
     </ul>
   </description>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Wi-Fi: the network you're on, the networks in range and their details</caption>
+      <image>https://raw.githubusercontent.com/giosuel/lituus/main/website/src/assets/screenshots/network.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Displays: monitors dragged into place, with their modes and scale</caption>
+      <image>https://raw.githubusercontent.com/giosuel/lituus/main/website/src/assets/screenshots/displays.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Sound: outputs, inputs and a volume for each app playing</caption>
+      <image>https://raw.githubusercontent.com/giosuel/lituus/main/website/src/assets/screenshots/sound.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Bluetooth: your devices with their batteries, and the devices nearby</caption>
+      <image>https://raw.githubusercontent.com/giosuel/lituus/main/website/src/assets/screenshots/bluetooth.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Power: the battery, the power profile, idle times, the lid and the power button</caption>
+      <image>https://raw.githubusercontent.com/giosuel/lituus/main/website/src/assets/screenshots/power.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Wallpaper: a picture on each monitor, from a folder</caption>
+      <image>https://raw.githubusercontent.com/giosuel/lituus/main/website/src/assets/screenshots/wallpaper.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Apps: what your launcher shows, and how each app starts</caption>
+      <image>https://raw.githubusercontent.com/giosuel/lituus/main/website/src/assets/screenshots/apps.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The command palette finds any page, setting or action</caption>
+      <image>https://raw.githubusercontent.com/giosuel/lituus/main/website/src/assets/screenshots/palette.png</image>
+    </screenshot>
+  </screenshots>
   <launchable type="desktop-id">ch.giosuel.Lituus.desktop</launchable>
   <url type="homepage">https://lituus.giosuel.io</url>
   <url type="vcs-browser">https://github.com/giosuel/lituus</url>
@@ -34,5 +74,35 @@
     <display_length compare="ge">720</display_length>
   </requires>
   <releases>
+    <release version="0.5.0" date="2026-12-01">
+      <description>
+        <p>Six new pages: Power, Appearance, Night light, Date and language, Accessibility and Printers. Sound and the quick popup show the apps playing, and Set up… does the whole setup at once.</p>
+      </description>
+    </release>
+    <release version="0.4.1" date="2026-11-25">
+      <description>
+        <p>Fixes from a whole review of the code and the running app.</p>
+      </description>
+    </release>
+    <release version="0.4.0" date="2026-11-24">
+      <description>
+        <p>Ctrl K is a command palette: pages, settings with their values, and actions, from the keyboard.</p>
+      </description>
+    </release>
+    <release version="0.3.0" date="2026-11-24">
+      <description>
+        <p>One look on every page, Set up… for Hyprland's config, and several monitors on Wallpaper.</p>
+      </description>
+    </release>
+    <release version="0.2.0" date="2026-11-24">
+      <description>
+        <p>New pages: Apps and Default apps. System counts and runs package updates.</p>
+      </description>
+    </release>
+    <release version="0.1.0" date="2026-11-23">
+      <description>
+        <p>The first release: network, Bluetooth, displays, sound, input and wallpaper.</p>
+      </description>
+    </release>
   </releases>
 </component>

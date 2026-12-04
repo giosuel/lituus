@@ -7,6 +7,8 @@ The Wallpaper page sets pictures through the program that draws them: **awww** (
 0.12 and newer) or **hyprpaper** (0.8 and newer). With neither installed, it says so. With one
 installed but not running, it offers to start it and shows the line that starts it with Hyprland.
 
+![The Wallpaper page: the two monitors with their pictures, a folder of landscapes, and how the pictures are shown](../../../assets/screenshots/wallpaper.png)
+
 ## Pictures
 
 The top of the page shows your monitors with the picture each one has now. Below is a folder of

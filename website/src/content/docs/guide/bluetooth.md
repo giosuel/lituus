@@ -7,6 +7,8 @@ The Bluetooth page drives BlueZ, so `bluetoothctl` keeps working alongside it. I
 Bluetooth service running; when it isn't, the page says so and gives the command that starts it
 (`sudo systemctl enable --now bluetooth`).
 
+![The Bluetooth page: your devices with their batteries, the devices nearby, and a mouse's details](../../../assets/screenshots/bluetooth.png)
+
 ## Pairing and connecting
 
 The page looks for devices nearby while it's open, and stops when you leave it. Pairing says first how the device pairs: both screens show a code to compare, you type a

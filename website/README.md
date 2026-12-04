@@ -17,7 +17,8 @@ npm run check-links   # broken internal links in dist/ (CI runs this)
 - `astro.config.mjs`: the sidebar. The guide's pages are listed there in the app's order, so a new
   one needs adding to the list.
 - `src/styles/custom.css`: the app's colours and the landing page's look.
-- `public/hero.svg`: the window illustration on the landing page.
+- `src/assets/screenshots/`: the app's screenshots, for the guide, the landing page, the README
+  and the store listing. `scripts/screenshots/shoot.sh` makes them (see the Development page).
 - `site.config.mjs`: the only place that knows the URL and base path. Write internal links
   root-relative (`/guide/hyprland/`).
 

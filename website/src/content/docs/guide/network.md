@@ -7,6 +7,8 @@ The Network pages (Wi-Fi, Wired, VPN and Hotspot) drive NetworkManager, so `nmcl
 other tools keep working alongside Lituus, and what they change shows up at once. **+** at the top
 of the Wi-Fi, Wired and VPN pages adds a connection of any kind.
 
+![The Wi-Fi page: the network you're on, the networks in range, and the details of the connected one](../../../assets/screenshots/network.png)
+
 ## Wi-Fi
 
 The networks in range, with their signal and security. <kbd>/</kbd> searches them, and the Wi-Fi

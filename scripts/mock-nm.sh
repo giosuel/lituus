@@ -2,7 +2,8 @@
 # Runs a command against a mock NetworkManager on a private bus, with the networks from the
 # mockups (connected to "Lumen Home", a few others in range, an unplugged Ethernet port), a mock
 # BlueZ with the mockups' Bluetooth devices (MOCK_BLUEZ=0 leaves it out), a mock hostnamed,
-# timedated and localed:
+# timedated and localed (MOCK_POWER=1 adds UPower, power-profiles-daemon and logind, MOCK_AVAHI=1 a
+# mock Avahi with two printers):
 #   scripts/mock-nm.sh lituus-cli list
 #   scripts/mock-nm.sh target/debug/lituus
 # The command sees the mock as its system bus; the real one is never touched. Needs dbus-daemon
@@ -189,6 +190,50 @@ mock.AddMethod("org.freedesktop.Avahi.Server", "ResolveService", "iisssiu", "iis
                "txt = [b'ty=Canon TS5300 series', b'URF=V1.4', b'UUID=c1'] if args[2].startswith('Canon') else [b'ty=Old Laser', b'pdl=application/postscript']\n"
                "ret = (args[0], args[1], args[2], args[3], args[4], args[2].split()[0].lower() + '.local', 0, '192.168.1.50', dbus.UInt16(631), "
                "[dbus.ByteArray(t) for t in txt], dbus.UInt32(0))")
+PY
+fi
+# MOCK_POWER=1: UPower with a laptop's battery and a mouse's, power-profiles-daemon, and logind's
+# lid and power-button handling, for the Power page (scripts/screenshots/shoot.sh).
+if [ "${MOCK_POWER:-0}" = 1 ]; then
+  power=""
+  for template in upower power_profiles_daemon logind; do
+    "$python" -m dbusmock --session --template "$template" >>"${MOCK_NM_LOG:-/dev/null}" 2>&1 &
+    power="$power $!"
+  done
+  trap 'kill $mock ${bluez:-} ${hostnamed:-} ${timedated:-} ${localed:-} ${avahi:-} $power 2>/dev/null' EXIT
+  for name in org.freedesktop.UPower net.hadess.PowerProfiles org.freedesktop.login1; do
+    for _ in $(seq 100); do
+      gdbus call --session -d org.freedesktop.DBus -o /org/freedesktop/DBus -m org.freedesktop.DBus.NameHasOwner "$name" \
+        2>/dev/null | grep -q true && break
+      sleep 0.05
+    done
+  done
+  "$python" - <<'PY'
+import dbus
+bus = dbus.SessionBus()
+mock = "org.freedesktop.DBus.Mock"
+upower = dbus.Interface(bus.get_object("org.freedesktop.UPower", "/org/freedesktop/UPower"), mock)
+
+
+def props(path, values):
+    """The template's own properties through SetDeviceProperties, newer ones added to the object."""
+    device = dbus.Interface(bus.get_object("org.freedesktop.UPower", path), mock)
+    for name, value in values.items():
+        try:
+            device.AddProperty("org.freedesktop.UPower.Device", name, value)
+        except dbus.DBusException:
+            upower.SetDeviceProperties(dbus.ObjectPath(path), {name: value})
+
+
+battery = upower.AddDischargingBattery("mock_BAT0", "5B11F3", 72.0, dbus.Int64(13200))
+props(battery, {"NativePath": "BAT0", "EnergyFull": 52.1, "EnergyFullDesign": 57.0, "ChargeCycles": dbus.Int32(312),
+                "ChargeThresholdSupported": True, "ChargeThresholdEnabled": True, "ChargeEndThreshold": dbus.UInt32(80)})
+mouse = upower.AddDischargingBattery("mock_mouse", "MX Master 3S", 64.0, dbus.Int64(0))
+props(mouse, {"Type": dbus.UInt32(5), "PowerSupply": False, "NativePath": "hidpp_battery_0"})
+logind = dbus.Interface(bus.get_object("org.freedesktop.login1", "/org/freedesktop/login1"), mock)
+for name, value in [("HandleLidSwitch", "suspend"), ("HandleLidSwitchExternalPower", "suspend"),
+                    ("HandleLidSwitchDocked", "ignore"), ("HandlePowerKey", "poweroff")]:
+    logind.AddProperty("org.freedesktop.login1.Manager", name, value)
 PY
 fi
 mock_bus="$DBUS_SESSION_BUS_ADDRESS"

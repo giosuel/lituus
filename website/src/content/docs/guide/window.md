@@ -29,6 +29,8 @@ palette over the page. It finds:
 - **actions**: connect to or disconnect from a Wi-Fi network or a VPN, connect a Bluetooth device,
   update all packages.
 
+![The command palette over the window, finding the dark mode setting and the pages about it](../../../assets/screenshots/palette.png)
+
 With nothing typed it shows the quick settings (Wi-Fi, Bluetooth, airplane mode) and what you used
 last. A page's whole name puts the page first, so **Wi-Fi** and <kbd>Enter</kbd> open the Wi-Fi page;
 **Wi** and <kbd>Enter</kbd> turn Wi-Fi off.
@@ -72,6 +74,8 @@ showing the signal of the network you're on.
 - **Left-click** for the quick popup: the Wi-Fi switch and the nearest networks, the VPNs, the
   Bluetooth devices, the volume with the apps playing, [Night light](/guide/night-light/) (while
   hyprsunset is installed), and airplane mode. `lituus --quick` opens or hides it too.
+
+![The quick popup: the Wi-Fi networks, the volume with the apps playing, Night light and airplane mode](../../../assets/screenshots/quick.png)
 
 With a tray, closing the window keeps Lituus running there. Both can be turned off in
 [Settings](/guide/settings/). The window rules that place the popup are on the

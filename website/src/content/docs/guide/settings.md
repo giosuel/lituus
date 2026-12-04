@@ -6,6 +6,8 @@ description: Lituus's own settings, its colours from your wallpaper or a built-i
 **Settings**, at the bottom of the sidebar, is for Lituus itself. Everything on it is saved to
 `~/.config/lituus/config.toml`.
 
+![The Settings page: the built-in themes, dark or light, the hero gradient and the colour files](../../../assets/screenshots/settings.png)
+
 ## Appearance
 
 Lituus's own look. How your other apps look (their style, GTK theme, icons, cursor and fonts) is

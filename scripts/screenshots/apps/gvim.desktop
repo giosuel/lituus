@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=GVim
+GenericName=Text Editor
+Comment=Edit text files
+Exec=gvim -f %F
+Icon=gvim
+Terminal=false
+Categories=Utility;TextEditor;
+MimeType=text/plain;text/x-c;text/x-python;

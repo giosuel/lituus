@@ -7,6 +7,8 @@ The Apps page lists the apps your app launcher (rofi, wofi, fuzzel and the like)
 desktop files, grouped by category. Search by name, command or file name, or show only the apps
 you **changed**, **hid** or **added**, or the ones with **problems**.
 
+![The Apps page: the apps you changed, and btop's details with the changes from the package's file](../../../assets/screenshots/apps.png)
+
 ## Your own copy
 
 Lituus never edits a system file. The first change to an app copies its desktop file to

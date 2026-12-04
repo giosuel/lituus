@@ -16,6 +16,8 @@ The top of the page shows the battery's charge and what it's doing ("On battery 
 power-profiles-daemon offers, such as **Power saver**, **Balanced** and **Performance**. When the
 daemon holds performance back, the page says why: the laptop is on a lap, or it's hot.
 
+![The Power page: the battery at 72 %, the power profile, the charge limit, the idle times, and what the lid and the power button do](../../../assets/screenshots/power.png)
+
 ## Battery
 
 **Health** is what the battery holds when full now, against what it held new ("91 % · 52.1 of 57

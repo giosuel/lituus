@@ -67,7 +67,7 @@ hl.bind("SUPER + N", hl.dsp.exec_cmd("lituus"))
 hl.bind("SUPER + SHIFT + N", hl.dsp.exec_cmd("lituus --quick"))
 hl.bind("XF86WLAN", hl.dsp.exec_cmd("lituus --toggle-wifi"))
 
--- At the very end: the settings from Displays, Input and Shortcuts.
+-- At the very end: what Lituus's pages set for Hyprland.
 require("lituus")
 ```
 
@@ -91,7 +91,7 @@ bind = SUPER, N, exec, lituus
 bind = SUPER SHIFT, N, exec, lituus --quick
 bind = , XF86WLAN, exec, lituus --toggle-wifi
 
-# At the very end: the settings from Displays, Input and Shortcuts.
+# At the very end: what Lituus's pages set for Hyprland.
 source = ~/.config/hypr/lituus.conf
 ```
 

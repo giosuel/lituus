@@ -6,6 +6,8 @@ description: Which app opens links, each kind of file and a terminal, as the XDG
 The Default apps page sets which app opens links and files (what `xdg-open` and other apps use),
 and which terminal apps open.
 
+![The Default apps page: the app for the web, email, files, the terminal and text, kinds of files below, and one file type set apart](../../../assets/screenshots/default-apps.png)
+
 ## Kinds of files
 
 - **Everyday**: web browser (links and web pages), email (`mailto:` links), files (folders, and

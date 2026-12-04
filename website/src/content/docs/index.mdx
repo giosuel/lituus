@@ -6,6 +6,8 @@ editUrl: false
 ---
 
 import { Card, CardGrid, Aside } from '@astrojs/starlight/components';
+import { Image } from 'astro:assets';
+import window from '../../assets/screenshots/network.png';
 
 <div class="vc-landing">
 
@@ -26,7 +28,7 @@ import { Card, CardGrid, Aside } from '@astrojs/starlight/components';
     <a class="vc-button" href="https://github.com/giosuel/lituus/releases">Download</a>
   </div>
   <div class="vc-figure">
-    <img src="/hero.svg" alt="The Lituus window: a sidebar with Wi-Fi, Wired, VPN and Hotspot, the list of networks, and the details of the connected one." />
+    <Image src={window} alt="Lituus on its Wi-Fi page: the sidebar with every page, the network you're on, the networks in range, and the details of the connected one." widths={[980, 1960]} sizes="(min-width: 1012px) 980px, 100vw" />
   </div>
 </div>
 

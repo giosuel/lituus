@@ -6,6 +6,8 @@ description: Arranging monitors on Hyprland, Apply and Revert, workspaces bound 
 The Displays page sets up your monitors through Hyprland, so it needs Hyprland running. Its three
 tabs at the top are **Monitor**, **Workspaces** and **Profiles**.
 
+![The Displays page: a laptop's screen and a monitor in place, and the laptop screen's resolution, refresh rate, scale and position](../../../assets/screenshots/displays.png)
+
 ## Monitors
 
 The monitors are drawn as Hyprland places them: drag one to move it (it snaps to the others'

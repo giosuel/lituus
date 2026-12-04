@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Blender
+GenericName=3D Modeler
+Comment=3D modeling, animation, rendering and post-production
+Exec=blender %f
+Icon=blender
+Terminal=false
+Categories=Graphics;3DGraphics;
+MimeType=application/x-blender;

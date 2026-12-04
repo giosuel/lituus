@@ -13,6 +13,8 @@ When gsettings isn't there, the page says "gsettings isn't installed, so the sty
 monospace font can't be set; Lituus writes GTK 3's and 4's settings.ini instead", greys out
 **Monospace**, and shows what's in use from `~/.config/gtk-3.0/settings.ini`.
 
+![The Appearance page: the style, the themes for apps, icons and the cursor, and the fonts with a preview](../../../assets/screenshots/appearance.png)
+
 ## The style
 
 **Default**, **Dark** and **Light**, at the top right, set the apps' style: gsettings'

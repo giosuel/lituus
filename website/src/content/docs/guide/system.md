@@ -5,6 +5,8 @@ description: The computer's names, hardware and storage, its distribution, packa
 
 The System page shows what this computer is and runs, as far as Lituus can read it without root.
 
+![The System page: the computer's name, its hardware, storage and distribution, and 14 updates for pacman](../../../assets/screenshots/system.png)
+
 ## Names
 
 The top of the page shows the computer's two names: its **name**, any text you like ("Giosuel's
