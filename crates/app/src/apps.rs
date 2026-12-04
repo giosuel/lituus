@@ -54,6 +54,8 @@ pub struct Data {
     /// The icons' files drawn for the lists, at `scale`.
     pub drawn: HashMap<PathBuf, Drawn>,
     pub scale: f32,
+    /// Each copy of a package's file that could be read: the keys it changes (none: the same).
+    pub differs: HashMap<String, Vec<String>>,
 }
 
 #[derive(Default)]
@@ -361,7 +363,34 @@ fn read(dirs: Dirs, scale: f32, known: &HashMap<PathBuf, Drawn>) -> Data {
             drawn.insert(file.clone(), (modified, pixels));
         }
     }
-    Data { dirs, apps, icons, theme, problems, electron, drawn, scale }
+    let differs = apps.iter().filter_map(|a| Some((a.id.clone(), differences(a)?))).collect();
+    Data { dirs, apps, icons, theme, problems, electron, drawn, scale, differs }
+}
+
+/// The keys a copy of a package's file changes in it; none for an app that isn't such a copy, or
+/// one that can't be read.
+fn differences(a: &App) -> Option<Vec<String>> {
+    if !a.own {
+        return None;
+    }
+    let (p, o) = (std::fs::read_to_string(a.package.as_ref()?).ok()?, std::fs::read_to_string(&a.path).ok()?);
+    Some(edit::differences(&p, &o).into_iter().map(|(k, _, _)| k).collect())
+}
+
+/// A copy of a package's file that changes something in it: what "Changed" counts. A copy that
+/// says the same (left by another tool, or changed back) isn't one (T-167). A copy that couldn't
+/// be compared counts, as before.
+fn changed(differs: &HashMap<String, Vec<String>>, a: &App) -> bool {
+    a.own && a.package.is_some() && differs.get(&a.id).is_none_or(|k| !k.is_empty())
+}
+
+/// Hidden by the user, not by its package: an app they added, or a copy whose NoDisplay differs
+/// from the package's. The owner's Add Bluetooth Device, whose package hides it, was "Hidden by
+/// you" for a copy that said the same (T-167).
+fn hidden_by_you(differs: &HashMap<String, Vec<String>>, a: &App) -> bool {
+    a.no_display
+        && a.own
+        && (a.package.is_none() || differs.get(&a.id).is_none_or(|k| k.iter().any(|k| k == "NoDisplay")))
 }
 
 fn is_svg(file: &Path) -> bool {
@@ -529,6 +558,7 @@ fn refresh(state: &mut State, ids: &[String]) {
         let at = d.apps.iter().position(|a| &a.id == id);
         d.icons.remove(id);
         d.electron.remove(id);
+        d.differs.remove(id);
         let problem_at = d.problems.iter().position(|(i, _)| i == id);
         d.problems.retain(|(i, _)| i != id);
         let Some(app) = desktop::find(&d.dirs, id) else {
@@ -547,6 +577,9 @@ fn refresh(state: &mut State, ids: &[String]) {
             d.icons.insert(id.clone(), file);
         }
         d.electron.insert(id.clone(), app.flatpak.is_empty() && edit::is_electron(&app.exec, &path));
+        if let Some(keys) = differences(&app) {
+            d.differs.insert(id.clone(), keys);
+        }
         for (n, p) in problems(std::slice::from_ref(&app), &d.icons, &path).into_iter().enumerate() {
             let i = problem_at.map_or(d.problems.len(), |i| (i + n).min(d.problems.len()));
             d.problems.insert(i, p);
@@ -655,7 +688,7 @@ pub fn act(weak: &slint::Weak<MainWindow>, state: &mut State, verb: &str, arg: &
         "show-all" => {
             let mut ids = Vec::new();
             if let Some(d) = &state.data {
-                for a in d.apps.iter().filter(|a| a.no_display && a.own) {
+                for a in d.apps.iter().filter(|a| hidden_by_you(&d.differs, a)) {
                     let _ = edit::change(&d.dirs, &a.id, &a.path, |f| f.set(ENTRY, "NoDisplay", None));
                     ids.push(a.id.clone());
                 }
@@ -1201,7 +1234,7 @@ fn matches(a: &App, q: &str) -> bool {
 fn rows(state: &State) -> Vec<(String, Vec<App>)> {
     let Some(d) = &state.data else { return Vec::new() };
     let keep = |a: &App| match state.filter.as_str() {
-        "changed" => a.own && a.package.is_some(),
+        "changed" => changed(&d.differs, a),
         "hidden" => a.no_display,
         "added" => a.own && a.package.is_none(),
         "problems" => problem_of(d, &a.id).is_some(),
@@ -1263,13 +1296,16 @@ fn app_choice(app: &App, icon: Image) -> AppChoice {
     }
 }
 
-fn source(a: &App) -> String {
+fn source(a: &App, differs: &HashMap<String, Vec<String>>) -> String {
     if !a.flatpak.is_empty() {
         format!("Flatpak · {}", a.flatpak)
     } else if a.own && a.package.is_none() {
         "Added by you".into()
-    } else if a.own {
+    } else if changed(differs, a) {
         "changed by you".into()
+    } else if a.own {
+        // A copy that says the same as the package's file (T-167).
+        "your copy, unchanged".into()
     } else {
         "from the system".into()
     }
@@ -1332,7 +1368,8 @@ pub fn view(state: &mut State) -> AppsView {
     let problems = d.problems.clone();
     let shown = apps.iter().filter(|a| !a.no_display).count();
     let hidden = apps.len() - shown;
-    let changed = apps.iter().filter(|a| a.own && a.package.is_some()).count();
+    let differs = d.differs.clone();
+    let changed = apps.iter().filter(|a| self::changed(&differs, a)).count();
     let added = apps.iter().filter(|a| a.own && a.package.is_none()).count();
     v.hero_title =
         s(if shown == 1 { "1 app in your launcher".to_owned() } else { format!("{shown} apps in your launcher") });
@@ -1393,7 +1430,7 @@ pub fn view(state: &mut State) -> AppsView {
         let mut out = Vec::new();
         for a in list {
             let p = problems.iter().find(|(i, _)| *i == a.id).map(|(_, p)| p.clone());
-            let (badge, tone) = match (&p, a.own && a.package.is_some()) {
+            let (badge, tone) = match (&p, self::changed(&differs, &a)) {
                 (Some(Problem::NotFound { .. }), _) => ("Can't start", "warn"),
                 (Some(Problem::Outdated), _) => ("Outdated", "warn"),
                 (_, true) => ("Changed", "accent"),
@@ -1404,7 +1441,7 @@ pub fn view(state: &mut State) -> AppsView {
                 (Some(Problem::NotFound { .. }), "problems") => "Its program is gone".to_owned(),
                 (Some(Problem::Outdated), "problems") => "The package's file changed".to_owned(),
                 (Some(Problem::NoIcon), "problems") => "No icon".to_owned(),
-                _ => join(&[kind_of(&a), source(&a)]),
+                _ => join(&[kind_of(&a), source(&a, &differs)]),
             };
             out.push(AppRow {
                 id: s(&a.id),
@@ -1423,7 +1460,7 @@ pub fn view(state: &mut State) -> AppsView {
     }
     v.sections = model(sections);
     v.list_note = s(if filter == "hidden" { "Hidden apps still open their files and links." } else { "" });
-    v.show_all = filter == "hidden" && apps.iter().any(|a| a.no_display && a.own);
+    v.show_all = filter == "hidden" && apps.iter().any(|a| hidden_by_you(&differs, a));
     v.selecting = selecting;
     v.checked = state.checked.len() as i32;
     let checked_apps: Vec<App> =
@@ -1454,12 +1491,12 @@ pub fn view(state: &mut State) -> AppsView {
     v.has_app = true;
     v.id = s(&a.id);
     v.title = s(&a.name);
-    v.line = s(join(&[kind_of(&a), source(&a)]));
+    v.line = s(join(&[kind_of(&a), source(&a, &differs)]));
     v.path = s(lituus_xdg::shorten_home(&a.path));
     v.shown = !a.no_display;
     v.shown_note = s(if !a.no_display {
         "Off hides it from rofi, wofi, fuzzel and the like; it stays installed and still opens links."
-    } else if a.own {
+    } else if hidden_by_you(&differs, &a) {
         "Hidden by you: your copy says NoDisplay=true. It stays installed; turn it on to show it again."
     } else {
         "Its package hides it from launchers. Turn it on to show it anyway (in your own copy)."
@@ -1526,10 +1563,18 @@ pub fn view(state: &mut State) -> AppsView {
                 .collect(),
         );
         v.can_restore = true;
-        v.footer = s(format!(
-            "Your copy is read instead of {}. When the package changes its file, Lituus offers to put your changes on the new one.",
-            pkg.display()
-        ));
+        v.footer = s(if v.changes.row_count() == 0 {
+            format!(
+                "Your copy, {}, says the same as {}: it changes nothing.",
+                lituus_xdg::shorten_home(&a.path),
+                pkg.display()
+            )
+        } else {
+            format!(
+                "Your copy is read instead of {}. When the package changes its file, Lituus offers to put your changes on the new one.",
+                pkg.display()
+            )
+        });
     } else if a.own {
         v.footer = s(format!(
             "Added by you: {}. Remove it under Problems or delete the file.",
@@ -1812,6 +1857,49 @@ mod tests {
         // Cursor added by the user can't start: removing it deletes its file.
         act(&weak, &mut state, "fix", "cursor.desktop\u{1f}remove");
         assert!(!root.join("home/.local/share/applications/cursor.desktop").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The owner's Add Bluetooth Device (T-167): KDE's file hides it, and a copy says the same.
+    #[test]
+    fn a_copy_that_says_the_same_is_neither_changed_nor_hidden_by_you() {
+        let root = std::env::temp_dir().join(format!("lituus-apps-same-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let file = "[Desktop Entry]\nType=Application\nName=Add Bluetooth Device\nExec=true\nNoDisplay=true\n";
+        write(&root, "usr/share/applications/org.kde.bluedevilwizard.desktop", file);
+        write(&root, "home/.local/share/applications/org.kde.bluedevilwizard.desktop", file);
+        let dirs = Dirs {
+            config_home: root.join("home/.config"),
+            config_dirs: vec![],
+            data_home: root.join("home/.local/share"),
+            data_dirs: vec![root.join("usr/share")],
+            desktops: vec![],
+        };
+        let mut state = State { data: Some(read(dirs, 1.0, &HashMap::new())), ..Default::default() };
+        let weak = slint::Weak::default();
+        let id = "org.kde.bluedevilwizard.desktop";
+        let v = view(&mut state);
+        assert_eq!(v.filters.row_data(1).unwrap().count, "0", "not Changed");
+        assert_eq!(v.hero_line, "1 hidden");
+        act(&weak, &mut state, "filter", "hidden");
+        let v = view(&mut state);
+        assert!(!v.show_all, "Show all is for what you hid");
+        assert_eq!(v.sections.row_data(0).unwrap().rows.row_data(0).unwrap().badge, "");
+        act(&weak, &mut state, "select", id);
+        let v = view(&mut state);
+        assert!(v.shown_note.starts_with("Its package hides it"), "{}", v.shown_note);
+        assert!(v.footer.contains("says the same as"), "{}", v.footer);
+        assert!(v.line.ends_with("your copy, unchanged"), "{}", v.line);
+        // Shown anyway: now a change, and Changed.
+        act(&weak, &mut state, "shown", "");
+        let v = view(&mut state);
+        let changes: Vec<String> = v.changes.iter().map(|c| format!("{} {} {}", c.label, c.old, c.new)).collect();
+        assert_eq!(changes, ["Hidden On Off"]);
+        assert_eq!(v.filters.row_data(1).unwrap().count, "1");
+        // Hidden again by you: the copy says what the package says, so it's its package's doing.
+        act(&weak, &mut state, "shown", "");
+        let v = view(&mut state);
+        assert!(v.shown_note.starts_with("Its package hides it"), "{}", v.shown_note);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

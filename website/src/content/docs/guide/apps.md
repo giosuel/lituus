@@ -12,7 +12,8 @@ you **changed**, **hid** or **added**, or the ones with **problems**.
 Lituus never edits a system file. The first change to an app copies its desktop file to
 `~/.local/share/applications`, which apps read first, and every change after goes to that copy;
 the rest of the file (other keys, translations, comments) stays as it is. **Restore original**
-deletes the copy, and the system's file counts again.
+deletes the copy, and the system's file counts again. A copy that says the same as the system's
+file (one another tool left, or one changed back) isn't counted as changed.
 
 For each app you can change:
 
@@ -29,6 +30,11 @@ For each app you can change:
 Hiding an app (`NoDisplay=true` in your copy) takes it out of your launcher. It stays installed
 and keeps opening its files, and the Hidden list shows it again. Select several apps to hide them
 at once.
+
+Some apps are hidden by their package (`NoDisplay=true` in the system's file), such as a setup
+wizard that another app starts. They're in the Hidden list too, and their details say that the
+package hides them; turning **Show in launchers** on shows them anyway, in your own copy. **Show
+all again** leaves them hidden.
 
 ## Adding an app
 
