@@ -111,7 +111,7 @@ The repository is a flake:
 ```sh
 nix run github:giosuel/lituus            # try it
 nix profile install github:giosuel/lituus
-nix run github:giosuel/lituus/v0.3.0     # a particular release
+nix run github:giosuel/lituus/v0.5.0     # a particular release
 ```
 
 On NixOS or with home-manager, add `github:giosuel/lituus` as an input and use its
