@@ -68,8 +68,8 @@ hl.bind("SUPER + ALT + S", hl.dsp.exec_cmd("lituus --screen-reader"))
 
 In `lituus.conf` they're `env = QT_FONT_DPI,120`, `animations:enabled = false`,
 `cursor:zoom_factor = 1.5` and `bind = SUPER, equal, exec, lituus --zoom in`. Lituus writes the
-part each time you change the text size, high contrast, reduce motion or the zoom, so the keys are
-there from the first such change.
+part as soon as your Hyprland config loads Lituus's file, so the keys work from then on, and again
+each time you change the text size, high contrast, reduce motion or the zoom.
 
 The choices are also kept in the `[accessibility]` section of `~/.config/lituus/config.toml`
 (`text`, `contrast`, `reduce_motion`, `zoom`). When the page opens, it shows what gsettings and

@@ -141,6 +141,9 @@ fn confirm(weak: &slint::Weak<MainWindow>) {
                 }
                 crate::power::read_files(&mut app.power, &crate::config::load(&crate::config::path()));
                 app.appearance.reread = true;
+                // Accessibility writes its keys once Lituus's file is loaded (T-153), and its
+                // banner goes.
+                app.access.reread = true;
             });
             crate::input::refresh(&w);
             crate::displays::refresh(&w);

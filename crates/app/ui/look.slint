@@ -76,9 +76,11 @@ component FontsCard inherits ScrollCard {
             first: true;
             Select { min-width: 160px; preferred-width: 260px; horizontal-stretch: 0; select-height: Size.field; label: "Interface font"; options: root.page.fonts; selected: root.page.font; chosen(i) => { root.act("font", i); } }
         }
+        // Only gsettings keeps it: without it, greyed out, as Accessibility's Text size (T-154).
         SettingRow {
             label: "Monospace";
-            Select { min-width: 160px; preferred-width: 260px; horizontal-stretch: 0; select-height: Size.field; label: "Monospace font"; options: root.page.monos; selected: root.page.mono; chosen(i) => { root.act("mono", i); } }
+            description: root.page.gsettings ? "" : "Needs gsettings";
+            Select { min-width: 160px; preferred-width: 260px; horizontal-stretch: 0; select-height: Size.field; label: "Monospace font"; enabled: root.page.gsettings; options: root.page.monos; selected: root.page.mono; chosen(i) => { root.act("mono", i); } }
         }
         SettingRow {
             label: "Size";
@@ -143,7 +145,7 @@ export component AppearancePage inherits VerticalLayout {
             vertical-stretch: 0;
             tone: "info";
             dismissible: false;
-            text: "gsettings isn't installed, so GTK 4 apps and the style can't be set; Lituus writes GTK 3's settings.ini instead.";
+            text: "gsettings isn't installed, so the style and the monospace font can't be set; Lituus writes GTK 3's and 4's settings.ini instead.";
         }
         if root.page.state == "list" && body.two-columns: HorizontalLayout {
             spacing: 14px;

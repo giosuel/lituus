@@ -160,8 +160,9 @@ fn send(state: &State, command: Command) {
     }
 }
 
-/// What a click on the page does: (verb, value). Changes to the files are made here.
-pub fn act(state: &mut State, verb: &str, value: i32) {
+/// What a click on the page does: (verb, value). Changes to the files are made here; `weak` (none
+/// in tests) is for what Hyprland answers.
+pub fn act(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, verb: &str, value: i32) {
     match verb {
         "dismiss" => state.error = None,
         "profile" => {
@@ -229,10 +230,26 @@ pub fn act(state: &mut State, verb: &str, value: i32) {
             let text = binds(state, file.lua);
             if let Err(e) = file.write_section(SECTION, &text) {
                 state.error = Some(format!("Couldn't save the change: {e}."));
+            } else if let Some(weak) = weak
+                && let Ok(hypr) = lituus_hypr::Hyprland::from_env()
+            {
+                let weak = weak.clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = apply(&hypr) {
+                        post(&weak, move |state| state.error = Some(e));
+                    }
+                });
             }
         }
         _ => {}
     }
+}
+
+/// Hyprland reads its config again, so the lid's and the power button's binds apply at once, as
+/// Shortcuts' do with a hyprland.conf. Before, they waited for Hyprland's own reload, which doesn't
+/// come when autoreload is off (T-150).
+fn apply(hypr: &lituus_hypr::Hyprland) -> Result<(), String> {
+    hypr.request("reload").map(|_| ()).map_err(|e| format!("Saved, but Hyprland didn't read it again: {e}."))
 }
 
 /// Set up…'s step for hypridle.conf: someone else's file, to be taken over.
@@ -493,7 +510,12 @@ pub fn status(state: &State) -> String {
     if let Some(b) = &snap.battery {
         return format!("{:.0}%", b.percent);
     }
-    snap.profiles.as_ref().map(|p| profile_name(&p.active).to_owned()).unwrap_or_default()
+    match &snap.profiles {
+        Some(p) => profile_name(&p.active).to_owned(),
+        // Neither service: "missing", as Night light says for hyprsunset (U1-7).
+        None if !snap.upower => "missing".into(),
+        None => String::new(),
+    }
 }
 
 fn device_icon(kind: DeviceKind) -> &'static str {
@@ -546,6 +568,22 @@ pub fn view(state: &State) -> PowerView {
         v.has_charge_limit = b.charge_limit.is_some();
         v.charge_limit = b.charge_limit.is_some_and(|l| l.enabled);
         v.charge_limit_label = s(format!("Limit charging to {} %", b.charge_limit.map(|l| l.end).unwrap_or(80)));
+    } else if state.snapshot.is_some() && !snap.upower {
+        // Without UPower, nothing says whether there's a battery: "No battery · desktop" said a
+        // laptop had none (T-152). What's missing, without an install command (D-84, D-86).
+        v.no_upower = true;
+        v.hero = HeroInfo {
+            icon: s("battery"),
+            name: s("Not available"),
+            meta: s("UPower isn't installed"),
+            tone: s("warn"),
+            detail: s(""),
+        };
+        v.sub = s(format!(
+            "{} profile{}",
+            profile.clone().unwrap_or_else(|| "No".into()),
+            idle_line.map(|l| format!(" · {l}")).unwrap_or_default()
+        ));
     } else {
         v.hero = HeroInfo {
             icon: s("plug"),
@@ -569,6 +607,12 @@ pub fn view(state: &State) -> PowerView {
             "high-operating-temperature" => "Performance is held back: the computer is hot",
             _ => "Performance is held back",
         });
+    } else if state.snapshot.is_some() {
+        // Without power-profiles-daemon, its profiles are shown greyed out, with an alert (D-86),
+        // rather than left out without a word (T-152).
+        v.no_profiles = true;
+        v.profiles = model(["power-saver", "balanced", "performance"].iter().map(|a| s(profile_name(a))).collect());
+        v.profile = -1;
     }
     // When idle.
     let idle = &state.idle;
@@ -733,6 +777,7 @@ mod tests {
                 lid_docked: "ignore".into(),
                 power_key: "poweroff".into(),
             }),
+            upower: true,
             ..Snapshot::default()
         }
     }
@@ -767,6 +812,35 @@ mod tests {
         assert_eq!((v.hero.name.as_str(), v.hero.meta.as_str()), ("Plugged in", "No battery · desktop"));
         assert!(!v.has_battery && !v.has_lid);
         assert_eq!(status(&state), "Balanced");
+    }
+
+    #[test]
+    fn missing_power_services_are_said_and_greyed_out() {
+        // No UPower: not "No battery · desktop", which a laptop isn't.
+        let mut snap = laptop();
+        snap.battery = None;
+        snap.devices.clear();
+        snap.upower = false;
+        let state = State { snapshot: Some(snap.clone()), ..State::default() };
+        let v = view(&state);
+        assert_eq!(
+            (v.hero.name.as_str(), v.hero.meta.as_str(), v.hero.tone.as_str()),
+            ("Not available", "UPower isn't installed", "warn")
+        );
+        assert!(v.no_upower && !v.no_profiles);
+        assert_eq!(status(&state), "Balanced");
+        // No power-profiles-daemon either: its profiles greyed out, none chosen.
+        snap.profiles = None;
+        let state = State { snapshot: Some(snap), ..State::default() };
+        let v = view(&state);
+        assert!(v.no_profiles);
+        assert_eq!(v.profile, -1);
+        assert_eq!(v.profiles.row_count(), 3);
+        assert_eq!(v.sub, "No profile");
+        assert_eq!(status(&state), "missing");
+        // Still reading: nothing is said missing yet.
+        let v = view(&State::default());
+        assert!(!v.no_upower && !v.no_profiles);
     }
 
     #[test]
@@ -819,6 +893,28 @@ mod tests {
             ..State::default()
         };
         assert_eq!(binds(&none, true).lines().count(), 1);
+    }
+
+    #[test]
+    fn new_binds_have_hyprland_read_its_config_again() {
+        use std::io::{Read, Write};
+        let dir = std::env::temp_dir().join(format!("lituus-power-reload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(dir.join(".socket.sock")).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0; 64];
+            let n = socket.read(&mut request).unwrap();
+            socket.write_all(b"ok").unwrap();
+            String::from_utf8_lossy(&request[..n]).into_owned()
+        });
+        assert_eq!(apply(&lituus_hypr::Hyprland::at(&dir)), Ok(()));
+        assert_eq!(server.join().unwrap(), "reload");
+        // Without the socket, the page says the change is saved but not applied.
+        std::fs::remove_dir_all(&dir).unwrap();
+        let e = apply(&lituus_hypr::Hyprland::at(&dir)).unwrap_err();
+        assert!(e.starts_with("Saved, but Hyprland didn't read it again"), "{e}");
     }
 
     #[test]

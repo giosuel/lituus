@@ -20,6 +20,10 @@ export struct PowerView {
     /// power-profiles-daemon's profiles, and the active one (-1: none, or it isn't running).
     profiles: [string],
     profile: int,
+    /// power-profiles-daemon doesn't answer: its usual profiles, greyed out, with an alert.
+    no-profiles: bool,
+    /// UPower doesn't answer: no battery is known.
+    no-upower: bool,
     degraded: string,
     /// A laptop's battery.
     has-battery: bool,
@@ -151,7 +155,13 @@ component BatteriesCard inherits ScrollCard {
             CardTitle { text: "Batteries"; horizontal-stretch: 1; }
             Text { text: "From UPower"; color: Theme.muted; font-size: Type.note; vertical-alignment: center; }
         }
-        if root.page.devices.length == 0: Text { text: "No mouse, keyboard or headset reports its battery."; color: Theme.faint; font-size: Type.body; height: 44px; vertical-alignment: center; }
+        // Without UPower: an alert, and no install command (D-84, D-86).
+        if root.page.no-upower: Notice {
+            tone: "warn";
+            dismissible: false;
+            text: "UPower isn't installed.";
+        }
+        if root.page.devices.length == 0 && !root.page.no-upower: Text { text: "No mouse, keyboard or headset reports its battery."; color: Theme.faint; font-size: Type.body; height: 44px; vertical-alignment: center; }
         for d[i] in root.page.devices: SettingRow {
             label: d.name;
             description: d.sub;
@@ -268,6 +278,7 @@ export component PowerPage inherits VerticalLayout {
             width: self.preferred-width;
             height: 34px;
             label: "Power profile";
+            enabled: !root.page.no-profiles;
             options: root.page.profiles;
             selected: root.page.profile;
             changed(i) => { root.act("profile", i); }
@@ -285,6 +296,7 @@ export component PowerPage inherits VerticalLayout {
         bar-inset: -16px;
         if root.page.error != "": Notice { vertical-stretch: 0; tone: "danger"; text: root.page.error; dismissed => { root.act("dismiss", 0); } }
         if root.page.degraded != "": Notice { vertical-stretch: 0; tone: "warn"; text: root.page.degraded; }
+        if root.page.no-profiles && root.page.state == "list": Notice { vertical-stretch: 0; tone: "warn"; dismissible: false; text: "power-profiles-daemon isn't installed: the power profiles need it."; }
         if root.page.state == "list" && body.two-columns: HorizontalLayout {
             spacing: 14px;
             vertical-stretch: 1;
