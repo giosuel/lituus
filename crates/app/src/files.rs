@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use lituus_bt::obex::safe_name;
@@ -24,16 +25,53 @@ pub enum Command {
         accept: bool,
         always: bool,
     },
-    /// The device was forgotten: its files are asked about again.
-    Forget {
-        address: String,
-    },
 }
 
 /// A device was forgotten: "Always accept files" from it ends too (the Fable review's S1-1).
 pub fn forget(state: &State, address: &str) {
-    if let Some(commands) = &state.commands {
-        let _ = commands.send(Command::Forget { address: address.to_owned() });
+    let _ = state.accept_from.set(address, false);
+}
+
+/// Who files are always accepted from, by Bluetooth address, kept in config.toml: the thread
+/// that answers pushes reads it, and a device's "Always accept files" switch on the Bluetooth
+/// page shows and changes it (T-188). A clone is the same list.
+#[derive(Clone, Default)]
+pub struct AcceptFrom {
+    list: Arc<Mutex<Vec<String>>>,
+    /// Where it's saved; none in tests.
+    path: Option<PathBuf>,
+}
+
+impl AcceptFrom {
+    pub(crate) fn new(list: Vec<String>, path: Option<PathBuf>) -> Self {
+        let list = list.into_iter().filter(|a| !a.is_empty()).collect();
+        Self { list: Arc::new(Mutex::new(list)), path }
+    }
+
+    /// Files from this address are taken without asking. An unknown (empty) one never is (S1-3).
+    pub fn has(&self, address: &str) -> bool {
+        !address.is_empty()
+            && self.list.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|a| a.eq_ignore_ascii_case(address))
+    }
+
+    /// Adds the address or takes it off, and saves the list if that changed it. The change holds
+    /// even when config.toml can't be written, until Lituus quits: turning it off is what keeps
+    /// files from being taken without asking.
+    pub fn set(&self, address: &str, on: bool) -> std::io::Result<()> {
+        let mut list = self.list.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = list.len();
+        if on && !address.is_empty() && !list.iter().any(|a| a.eq_ignore_ascii_case(address)) {
+            list.push(address.to_owned());
+        } else if !on {
+            list.retain(|a| !a.eq_ignore_ascii_case(address));
+        }
+        match &self.path {
+            // Saved while it's locked, so two changes are saved in the order they were made.
+            Some(path) if list.len() != before => {
+                crate::config::set_list(path, "bluetooth", "accept_files_from", &list)
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -52,20 +90,15 @@ enum Decision {
 
 /// Only a device paired with this computer, and not blocked, may send files (D-91; the Fable
 /// review's S1-2): from any other device nearby, a push is refused. An unknown (empty) address
-/// is never paired, and never always accepted (S1-3).
-fn decide(paired: bool, always: &[String], address: &str, size: u64) -> Decision {
+/// is never paired, and never always accepted (S1-3). `always`: the sender is on the list.
+fn decide(paired: bool, always: bool, address: &str, size: u64) -> Decision {
     if !paired || address.is_empty() {
         Decision::Refuse
-    } else if size <= ALWAYS_UP_TO && always.iter().any(|a| a.eq_ignore_ascii_case(address)) {
+    } else if always && size <= ALWAYS_UP_TO {
         Decision::Take
     } else {
         Decision::Ask
     }
-}
-
-/// Keeps the always-accept list in config.toml.
-fn save_always(always: &[String]) {
-    let _ = crate::config::set_list(&crate::config::path(), "bluetooth", "accept_files_from", always);
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -101,6 +134,7 @@ pub struct State {
     pub always: bool,
     /// The last thing to tell: the files received, or why sending failed.
     pub note: Option<String>,
+    pub accept_from: AcceptFrom,
     commands: Option<mpsc::UnboundedSender<Command>>,
 }
 
@@ -186,7 +220,15 @@ fn ask(window: &MainWindow, incoming: Incoming) {
 /// Starts the thread; without obexd (or a session bus) files simply can't be sent or received.
 pub fn spawn(weak: slint::Weak<MainWindow>, always: Vec<String>) {
     let (tx, mut rx) = mpsc::unbounded_channel();
-    crate::APP.with(|app| app.borrow_mut().files.commands = Some(tx));
+    let accept_from = AcceptFrom::new(always, Some(crate::config::path()));
+    let always = accept_from.clone();
+    crate::APP.with(|app| {
+        let mut app = app.borrow_mut();
+        app.files.commands = Some(tx);
+        // Also without obexd: the page's switches show the list all the same.
+        app.files.accept_from = accept_from.clone();
+        app.bt.accept_from = accept_from;
+    });
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a tokio runtime");
         runtime.block_on(async move {
@@ -196,7 +238,6 @@ pub fn spawn(weak: slint::Weak<MainWindow>, always: Vec<String>) {
             let _ = obex.register_agent().await;
             // Who's paired, asked on each push; without BlueZ nothing is.
             let bluez = lituus_bt::Client::system().await.ok();
-            let mut always: Vec<String> = always.into_iter().filter(|a| !a.is_empty()).collect();
             let mut waiting: Option<IncomingFile> = None;
             let mut receiving = Receiving::default();
             // What's being sent, and its obexd session.
@@ -215,14 +256,10 @@ pub fn spawn(weak: slint::Weak<MainWindow>, always: Vec<String>) {
                             let sender = snapshot.as_ref().and_then(|s| s.devices.iter().find(|d| d.address.eq_ignore_ascii_case(&file.address)));
                             let paired = sender.is_some_and(|d| d.paired && !d.blocked);
                             let device = sender.map(|d| d.alias.clone()).filter(|a| !a.is_empty()).unwrap_or_else(|| file.address.clone());
-                            match decide(paired, &always, &file.address, file.size) {
+                            match decide(paired, always.has(&file.address), &file.address, file.size) {
                                 Decision::Refuse => {
                                     // One no longer paired (or blocked) isn't always accepted either.
-                                    let before = always.len();
-                                    always.retain(|a| !a.eq_ignore_ascii_case(&file.address));
-                                    if always.len() != before {
-                                        save_always(&always);
-                                    }
+                                    let _ = always.set(&file.address, false);
                                     file.reject();
                                     let from = if device.is_empty() { "an unknown device".to_owned() } else { device };
                                     let note = format!("Refused a file from {from}: only paired devices can send files");
@@ -267,9 +304,8 @@ pub fn spawn(weak: slint::Weak<MainWindow>, always: Vec<String>) {
                         Command::Answer { accept, always: keep } => {
                             if let Some(file) = waiting.take() {
                                 if accept {
-                                    if keep && !file.address.is_empty() && !always.iter().any(|a| a.eq_ignore_ascii_case(&file.address)) {
-                                        always.push(file.address.clone());
-                                        save_always(&always);
+                                    if keep {
+                                        let _ = always.set(&file.address, true);
                                     }
                                     let name = file.name.clone();
                                     if let Some(note) = receiving.accept(file, &name) {
@@ -307,13 +343,6 @@ pub fn spawn(weak: slint::Weak<MainWindow>, always: Vec<String>) {
                                 post(&weak, move |s| s.note = Some(note));
                             }
                         },
-                        Command::Forget { address } => {
-                            let before = always.len();
-                            always.retain(|a| !a.eq_ignore_ascii_case(&address));
-                            if always.len() != before {
-                                save_always(&always);
-                            }
-                        }
                         Command::Cancel => {
                             for t in sending.iter().filter(|t| !t.done()) {
                                 let _ = obex.cancel(&t.path).await;
@@ -655,12 +684,40 @@ mod tests {
     /// an unknown address is never anyone's (D-91; the Fable review's S1-1 to S1-3, S2-8).
     #[test]
     fn only_paired_devices_send_files() {
-        let always = vec!["AA:BB:CC:DD:EE:FF".to_owned()];
-        assert_eq!(decide(false, &always, "AA:BB:CC:DD:EE:FF", 10), Decision::Refuse);
-        assert_eq!(decide(true, &always, "aa:bb:cc:dd:ee:ff", 10), Decision::Take);
-        assert_eq!(decide(true, &always, "AA:BB:CC:DD:EE:FF", 2 << 30), Decision::Ask);
-        assert_eq!(decide(true, &always, "11:22:33:44:55:66", 10), Decision::Ask);
-        assert_eq!(decide(true, &["".to_owned()], "", 10), Decision::Refuse);
+        let always = AcceptFrom::new(vec!["AA:BB:CC:DD:EE:FF".to_owned(), String::new()], None);
+        let decide = |paired, address: &str, size| decide(paired, always.has(address), address, size);
+        assert_eq!(decide(false, "AA:BB:CC:DD:EE:FF", 10), Decision::Refuse);
+        assert_eq!(decide(true, "aa:bb:cc:dd:ee:ff", 10), Decision::Take);
+        assert_eq!(decide(true, "AA:BB:CC:DD:EE:FF", 2 << 30), Decision::Ask);
+        assert_eq!(decide(true, "11:22:33:44:55:66", 10), Decision::Ask);
+        assert_eq!(decide(true, "", 10), Decision::Refuse);
+    }
+
+    /// The list is turned on and off by address, in any case, saved only when it changes, and
+    /// one clone is the same list (the thread's and the page's, T-188).
+    #[test]
+    fn the_always_accept_list_is_turned_on_and_off() {
+        let d = std::env::temp_dir().join(format!("lituus-files-accept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("config.toml");
+        let page = AcceptFrom::new(Vec::new(), Some(path.clone()));
+        let thread = page.clone();
+        page.set("AA:BB:CC:DD:EE:FF", true).unwrap();
+        assert!(thread.has("aa:bb:cc:dd:ee:ff"));
+        thread.set("aa:bb:cc:dd:ee:ff", true).unwrap();
+        page.set("", true).unwrap();
+        assert_eq!(crate::config::load(&path).bluetooth.accept_files_from, ["AA:BB:CC:DD:EE:FF"]);
+        page.set("aa:bb:cc:dd:ee:ff", false).unwrap();
+        assert!(!thread.has("AA:BB:CC:DD:EE:FF"));
+        assert!(crate::config::load(&path).bluetooth.accept_files_from.is_empty());
+        // Unchanged, nothing is written: a folder where the file should be would fail.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        page.set("11:22:33:44:55:66", false).unwrap();
+        assert!(page.set("11:22:33:44:55:66", true).is_err());
+        assert!(page.has("11:22:33:44:55:66"), "it holds until Lituus quits");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// A file is described by its name, the sender's MIME type only without an extension (S1-4).

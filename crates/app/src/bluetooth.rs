@@ -170,6 +170,8 @@ pub struct State {
     pub audio: Vec<audio::Card>,
     /// What NetworkManager offers for phones' internet, by Bluetooth address (upper case).
     pub tether: std::collections::HashMap<String, Tether>,
+    /// Who files are always accepted from: the same list as the files thread's.
+    pub accept_from: crate::files::AcceptFrom,
 }
 
 /// A phone's internet over Bluetooth, as NetworkManager has it.
@@ -593,22 +595,39 @@ fn details(device: &Device, adapter: &Adapter, state: &State) -> Details {
                     None => "Turn on Bluetooth tethering on the phone and connect it first".to_owned(),
                 }),
                 on: tether.is_some_and(|t| t.active.is_some()),
+                enabled: true,
             });
         }
-        toggles.extend([
-            Toggle {
-                id: s("trusted"),
-                label: s("Trusted"),
-                sub: s("Connects and uses its services without asking you first"),
-                on: device.trusted,
-            },
-            Toggle {
-                id: s("blocked"),
-                label: s("Blocked"),
-                sub: s("Refuse every connection from this device"),
-                on: device.blocked,
-            },
-        ]);
+        toggles.push(Toggle {
+            id: s("trusted"),
+            label: s("Trusted"),
+            sub: s("Connects and uses its services without asking you first"),
+            on: device.trusted,
+            enabled: true,
+        });
+        // Ticked in the dialog for a file it sends, and turned off again here (T-188, S1-1). Only
+        // for a device that can send files; a blocked one sends nothing.
+        if device.uuids.iter().any(|u| u == lituus_bt::uuid::OBEX_PUSH) {
+            let on = state.accept_from.has(&device.address);
+            toggles.push(Toggle {
+                id: s("accept-files"),
+                label: s("Always accept files"),
+                sub: s(if on {
+                    "Files it sends go to Downloads without asking, up to 1 GB each"
+                } else {
+                    "Each file it sends is asked about"
+                }),
+                on,
+                enabled: !device.blocked,
+            });
+        }
+        toggles.push(Toggle {
+            id: s("blocked"),
+            label: s("Blocked"),
+            sub: s("Refuse every connection from this device"),
+            on: device.blocked,
+            enabled: true,
+        });
         d.toggles = model(toggles);
         items.push(item("Address", &device.address, true));
         items.push(item("Type", kind, false));
@@ -1232,6 +1251,13 @@ pub fn act(window: &MainWindow, verb: &str, argument: &str) {
                         }
                     }
                     "blocked" => state.send(Command::Block { device: device.path, on: !device.blocked }),
+                    "accept-files" if !device.blocked => {
+                        let on = !state.accept_from.has(&device.address);
+                        if let Err(e) = state.accept_from.set(&device.address, on) {
+                            let text = format!("Changed until Lituus quits: config.toml couldn't be saved ({e}).");
+                            state.message = Some(Message { title: String::new(), text, tone: "danger", retry: None });
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1643,6 +1669,40 @@ mod tests {
         );
         assert_eq!(toggles(&state)[0], ("tether".into(), "Connected · 192.168.44.12 · metered".into(), true));
         assert_eq!(toggles(&state)[1].0, "trusted");
+    }
+
+    /// "Always accept files" is in the details of a paired device that sends files, between
+    /// Trusted and Blocked, says whether its files are asked about, and is greyed out while the
+    /// device is blocked (T-188, the Fable review's S1-1).
+    #[test]
+    fn always_accept_files_is_a_switch_in_a_phones_details() {
+        let mut state = state();
+        let phone = state.snapshot.as_mut().unwrap().devices.iter_mut().find(|d| d.alias == "Pixel 8").unwrap();
+        phone.uuids = vec![uuid::OBEX_PUSH.into()];
+        let (path, address) = (phone.path.clone(), phone.address.clone());
+        let toggles = |state: &State| {
+            let (page, ..) = page(state, Instant::now());
+            page.details
+                .toggles
+                .iter()
+                .map(|t| (t.id.to_string(), t.sub.to_string(), t.on, t.enabled))
+                .collect::<Vec<_>>()
+        };
+        let ids = |state: &State| toggles(state).into_iter().map(|t| t.0).collect::<Vec<_>>();
+        // Headphones send no files.
+        assert_eq!(ids(&state), ["trusted", "blocked"]);
+        state.selected = Some(path);
+        assert_eq!(ids(&state), ["trusted", "accept-files", "blocked"]);
+        assert_eq!(
+            toggles(&state)[1],
+            ("accept-files".into(), "Each file it sends is asked about".into(), false, true)
+        );
+        state.accept_from = crate::files::AcceptFrom::new(vec![address.to_lowercase()], None);
+        let on = "Files it sends go to Downloads without asking, up to 1 GB each";
+        assert_eq!(toggles(&state)[1], ("accept-files".into(), on.into(), true, true));
+        state.snapshot.as_mut().unwrap().devices.iter_mut().find(|d| d.alias == "Pixel 8").unwrap().blocked = true;
+        assert_eq!(toggles(&state)[1], ("accept-files".into(), on.into(), true, false));
+        assert!(toggles(&state).iter().filter(|t| t.0 != "accept-files").all(|t| t.3));
     }
 
     fn rows(page: &BtPage) -> Vec<(String, Vec<String>)> {
