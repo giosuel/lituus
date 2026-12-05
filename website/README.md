@@ -1,8 +1,7 @@
 # Lituus website
 
 The public site at https://lituus.giosuel.io: landing page, installing, guides and developer
-docs. Built with [Astro](https://astro.build) and [Starlight](https://starlight.astro.build), set
-up like Imaginarium's website.
+docs. Built with [Astro](https://astro.build) and [Starlight](https://starlight.astro.build).
 
 ```sh
 cd website
@@ -17,7 +16,8 @@ npm run check-links   # broken internal links in dist/ (CI runs this)
 - `astro.config.mjs`: the sidebar. The guide's pages are listed there in the app's order, so a new
   one needs adding to the list.
 - `src/styles/custom.css`: the app's colours and the landing page's look.
-- `public/hero.svg`: the window illustration on the landing page.
+- `src/assets/screenshots/`: the app's screenshots, for the guide, the landing page, the README
+  and the store listing. `scripts/screenshots/shoot.sh` makes them (see the Development page).
 - `site.config.mjs`: the only place that knows the URL and base path. Write internal links
   root-relative (`/guide/hyprland/`).
 

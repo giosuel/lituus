@@ -6,6 +6,8 @@ description: Lituus's own settings, its colours from your wallpaper or a built-i
 **Settings**, at the bottom of the sidebar, is for Lituus itself. Everything on it is saved to
 `~/.config/lituus/config.toml`.
 
+![The Settings page: the built-in themes, dark or light, the hero gradient and the colour files](../../../assets/screenshots/settings.png)
+
 ## Appearance
 
 Lituus's own look. How your other apps look (their style, GTK theme, icons, cursor and fonts) is
@@ -74,7 +76,7 @@ accept_files_from = []   # devices (by address) whose files are saved without as
 
 [updates]
 # A changed update command, by package manager (pacman, aur, dnf, zypper, apt, xbps, flatpak, snap)
-pacman = "sudo pacman -Syu"
+pacman = "sudo pacman -Syu --noconfirm"
 ```
 
 The Wallpaper page keeps its settings in a `[wallpaper]` section of the same file. With
@@ -104,6 +106,7 @@ The Wallpaper page keeps its settings in a `[wallpaper]` section of the same fil
 - `~/.config/mimeapps.list` (or your desktop's own one) and `~/.config/xdg-terminals.list`: default
   apps and the default terminal (Default apps).
 - `~/.local/share/lituus/certificates/`: certificates and keys from imported VPN files (VPN).
+- `~/.cups/lpoptions`: your own default printer (Printers' **Make default**).
 - Your Downloads folder: files received over Bluetooth.
 
 Connections themselves are NetworkManager's, and passwords kept "for me only" are in your keyring.

@@ -13,10 +13,13 @@ BlueZ, PipeWire, Hyprland, …) is in libraries of their own, with no UI.
 | `crates/bt` | BlueZ over D-Bus: adapters and devices, their change stream, the pairing agent and obexd |
 | `crates/keyring` | Passwords in the Secret Service or KWallet, for "for me only" |
 | `crates/sound` | PipeWire through its PulseAudio protocol: outputs, inputs, apps and cards |
+| `crates/power` | UPower's batteries, power-profiles-daemon's profile, logind's lid and power key, hypridle's idle times |
+| `crates/print` | Printers through CUPS (IPP over cupsd's socket), and Avahi's printers on the network |
 | `crates/hypr` | Hyprland over its sockets: monitors, input devices, binds, and Lituus's own config file |
 | `crates/wallpaper` | awww and hyprpaper, hyprpaper.conf, and the pictures in a folder |
 | `crates/xdg` | Desktop files, mimeapps.list files and file types |
 | `crates/system` | The computer's hardware and distribution, package updates and the default terminal |
+| `crates/fs` | Writing the user's files whole or not at all, and reading them without mistaking an error for an empty file |
 | `crates/cli` | `lituus-cli`, which prints what Lituus reads from NetworkManager; not shipped |
 | `xtask` | Repository tooling (`cargo xtask dep-age`) |
 | `packaging/` | Desktop file, metainfo, icon, AppImage script, AUR, Flatpak and Nix packages |
@@ -50,9 +53,39 @@ scripts/mock-nm.sh target/debug/lituus          # the app, on mock networks
 scripts/mock-nm.sh target/debug/lituus-cli list # what Lituus reads from NetworkManager
 ```
 
+`scripts/cups-test.sh` runs the printer tests against a real cupsd in a podman container
+(`scripts/cups-test.sh up DIR` leaves it running for the app).
+
 CI runs these on every PR, plus the dependency check below, the desktop-file and AppStream
 validators, the Nix flake, and `lituus-hypr`'s tests against a real Hyprland. A ruleset only needs
 to require its aggregate **CI result** job.
+
+## Screenshots
+
+The screenshots in the README, on this site and in the store listing (`website/src/assets/screenshots/`)
+come from the app itself, against made-up services, so they can be made again after a change:
+
+```sh
+cargo build --release
+CUPS=1 scripts/screenshots/shoot.sh target/release/lituus website/src/assets/screenshots
+scripts/screenshots/shoot.sh target/release/lituus /tmp/shots sound power   # only these
+```
+
+It runs Lituus at 1440 × 900, drawn at twice the size, under Xvfb with openbox, against:
+
+- the mocks of `scripts/mock-nm.sh`, with UPower, power-profiles-daemon and logind too
+  (`MOCK_POWER=1`);
+- a stand-in Hyprland (`fake-hyprland.py`) with a laptop's screen and a monitor, a keyboard, a
+  mouse and a touchpad, Hyprland's own default config, and Lituus's lines from `extras/`;
+- a private PipeWire with speakers, a monitor's sound, a microphone and two apps playing;
+- a ThinkPad's system files (os-release, DMI, processor, memory, drive, battery) laid over the
+  real ones with bwrap, for the System page;
+- landscapes and app icons drawn by `assets.py`, and the apps in `scripts/screenshots/apps/`;
+- with `CUPS=1`, `scripts/cups-test.sh`'s cupsd with three printers.
+
+It needs Xvfb, openbox, xdotool, ImageMagick, bubblewrap, rsvg-convert, python-dbusmock and
+PipeWire with WirePlumber and `pipewire-pulse`. Nothing in the screenshots is real: no network,
+device or name belongs to anyone.
 
 ## Dependency versions
 

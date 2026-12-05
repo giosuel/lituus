@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Maps
+GenericName=Maps
+Comment=Find places around the world
+Exec=maps %u
+Icon=maps
+Terminal=false
+Categories=Utility;
+MimeType=x-scheme-handler/geo;

@@ -116,3 +116,14 @@ main:has(.vc-landing) .content-panel:first-of-type { display: none; }
   --sl-card-border: var(--sl-color-accent);
   --sl-card-bg: var(--sl-color-accent-low);
 }
+
+/* ------------------------------------------------------------------ screenshots */
+
+/* The guide's screenshots (src/assets/screenshots, made by scripts/screenshots/shoot.sh): the
+   window's edge and corners, as on a desktop. */
+.sl-markdown-content p > img[src*="/_astro/"] {
+  display: block; width: 100%; height: auto;
+  border: 1px solid var(--sl-color-hairline-light); border-radius: 12px;
+}
+/* The quick popup is a narrow window of its own. */
+.sl-markdown-content p > img[src*="/quick."] { width: 380px; max-width: 100%; margin-inline: auto; }

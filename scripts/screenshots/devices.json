@@ -1,0 +1,49 @@
+{
+ "mice": [
+  {
+   "address": "0x55d1c2a0e8f0",
+   "name": "logitech-mx-master-3s",
+   "defaultSpeed": 0.0,
+   "scrollFactor": -1.0
+  },
+  {
+   "address": "0x55d1c2a0f900",
+   "name": "elan0670:00-04f3:3150-touchpad",
+   "defaultSpeed": 0.0,
+   "scrollFactor": -1.0
+  }
+ ],
+ "keyboards": [
+  {
+   "address": "0x55d1c29f6b10",
+   "name": "at-translated-set-2-keyboard",
+   "rules": "",
+   "model": "",
+   "layout": "us,de",
+   "variant": ",",
+   "options": "grp:win_space_toggle,compose:ralt",
+   "active_layout_index": 0,
+   "active_keymap": "English (US)",
+   "capsLock": false,
+   "numLock": false,
+   "main": true
+  },
+  {
+   "address": "0x55d1c29f7c20",
+   "name": "logitech-mx-keys-s",
+   "rules": "",
+   "model": "",
+   "layout": "us,de",
+   "variant": ",",
+   "options": "grp:win_space_toggle,compose:ralt",
+   "active_layout_index": 0,
+   "active_keymap": "English (US)",
+   "capsLock": false,
+   "numLock": false,
+   "main": false
+  }
+ ],
+ "tablets": [],
+ "touch": [],
+ "switches": []
+}

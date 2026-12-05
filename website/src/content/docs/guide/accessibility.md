@@ -14,6 +14,8 @@ off only Hyprland's animations. Until your config loads Lituus's file, the page 
 config doesn't load Lituus's file yet**: "Reduce motion, the zoom and their keys are lost when
 Hyprland restarts." **Set up…** adds the line that loads it.
 
+![The Accessibility page: text size, high contrast, less motion and the cursor size, Hyprland's zoom, and the screen reader](../../../assets/screenshots/accessibility.png)
+
 ## Seeing
 
 - **Text size**: 100 % to 200 %, for GTK and Qt apps' text, without changing the screens' scale.

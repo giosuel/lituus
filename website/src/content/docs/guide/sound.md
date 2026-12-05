@@ -8,6 +8,8 @@ The Sound page talks to PipeWire through its PulseAudio service, `pipewire-pulse
 isn't running, the page says so and gives the command that starts it
 (`systemctl --user enable --now pipewire-pulse`). Everything changes live.
 
+![The Sound page: the speakers' volume, the output and input, and two apps playing, each with its volume and output](../../../assets/screenshots/sound.png)
+
 ## Devices and apps
 
 The page's first view has Output and Input on the left and the apps on the right. In a narrow

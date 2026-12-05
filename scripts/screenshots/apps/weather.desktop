@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Weather
+GenericName=Weather
+Comment=Monitor the current conditions and forecast
+Exec=weather
+Icon=weather
+Terminal=false
+Categories=Utility;

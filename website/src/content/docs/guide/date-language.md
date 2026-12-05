@@ -19,6 +19,8 @@ The top of the page shows the time, the date and the time zone, and whether the 
 "synced", "not synced yet" or "set by hand". The sidebar shows the time too. The page is read
 again each time it's opened, and the clock every 20 seconds.
 
+![The Date & language page: the time set automatically, the time zone, the language and formats with a preview](../../../assets/screenshots/date-language.png)
+
 ## Date and time
 
 - **Set automatically**: the time from the internet, through systemd-timesyncd. Without

@@ -7,6 +7,8 @@ The Network pages (Wi-Fi, Wired, VPN and Hotspot) drive NetworkManager, so `nmcl
 other tools keep working alongside Lituus, and what they change shows up at once. **+** at the top
 of the Wi-Fi, Wired and VPN pages adds a connection of any kind.
 
+![The Wi-Fi page: the network you're on, the networks in range, and the details of the connected one](../../../assets/screenshots/network.png)
+
 ## Wi-Fi
 
 The networks in range, with their signal and security. <kbd>/</kbd> searches them, and the Wi-Fi
@@ -14,8 +16,8 @@ switch at the top turns Wi-Fi on or off. <kbd>Enter</kbd> connects to the select
 secured one asks for its password first. **Connect to hidden network…** is below the list.
 
 The selected network's details have **Disconnect**, **Edit**, **Share** (its name and password as
-a QR code, to scan with a phone) and **Forget**, and the switches for connecting automatically and
-for a metered connection.
+a QR code, to scan with a phone) and **Forget**, the switch for connecting automatically, and
+**Metered connection**: **Automatic**, **Yes** or **No**.
 
 WPA Enterprise networks (802.1X, such as eduroam) take PEAP, TTLS, TLS or PWD, with the CA
 certificate and the server's domain checked, so a fake access point can't take your password.
@@ -35,8 +37,11 @@ virtual machines, say) or a **bond**, with the devices they're made of.
   NetworkManager can read them.
 - **Cisco AnyConnect** needs NetworkManager's OpenConnect plugin. The same plugin connects to
   GlobalProtect, Pulse / Ivanti, Juniper, Fortinet, F5 and Array. Signing in opens the plugin's
-  own window, which also shows web sign-in pages such as Microsoft 365's. **Import…** turns the
-  profiles of openconnect-saml (or openconnect-sso) into connections.
+  own window, which also shows web sign-in pages such as Microsoft 365's.
+
+**+** › **Import…** (or **Import a file…** while there's no VPN yet) reads a WireGuard `.conf` or an
+OpenVPN `.ovpn` file, or turns the profiles of openconnect-saml (or openconnect-sso) into
+connections.
 
 A Wi-Fi or wired connection can bring a VPN up with it: **Start VPN with this network** in its
 editor.

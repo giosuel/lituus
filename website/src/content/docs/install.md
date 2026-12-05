@@ -21,23 +21,27 @@ when something they need is missing or not running:
   `obexd`, which is part of `bluez` on Arch and `bluez-obexd` on Debian and Ubuntu.
 - **Sound**, and a Bluetooth headset's choice between high quality and headset, need PipeWire's
   PulseAudio service, `pipewire-pulse`.
-- **Displays, Keyboard, Mouse & touchpad and Shortcuts** need Hyprland.
+- **Displays, Keyboard, Mouse & touchpad and Shortcuts** need Hyprland, and so do parts of other
+  pages: Night light, what the lid and the power button do, the cursor's size for Hyprland, and
+  Accessibility's zoom, animations and keys. See [Without Hyprland](/guide/hyprland/#without-hyprland).
 - **Power** shows the profile with power-profiles-daemon and the batteries with UPower; the idle
   times need hypridle (and `brightnessctl` to dim the screens), and locking needs hyprlock,
   swaylock or gtklock. See [Power](/guide/power/).
 - **Printers** needs CUPS, with Avahi to find printers on the network and cups-pk-helper for users
   who aren't CUPS's admins. See [Printers](/guide/printers/#who-can-change-printers).
 - **Appearance** writes through gsettings (part of GLib: `glib2` on Arch, `libglib2.0-bin` on Debian
-  and Ubuntu); without it, only GTK's `settings.ini` files change.
+  and Ubuntu), which needs the desktop's settings (`gsettings-desktop-schemas`) and dconf to keep
+  them (`dconf` on Arch, `dconf-gsettings-backend` on Debian and Ubuntu); without gsettings, only
+  GTK's `settings.ini` files change.
 - **Wallpaper** needs awww (0.12 or newer) or hyprpaper (0.8 or newer).
-- **Night light** needs hyprsunset.
+- **Night light** needs hyprsunset, which runs only on Hyprland.
 - **The default terminal** on Default apps is `xdg-terminal-exec`'s. Websites added as apps need
   a Chromium-based browser.
 - **Renaming the computer** goes through systemd-hostnamed, and asks for an admin password through
   a polkit agent, as connections shared with all users do. **Date & language** does the same through
   systemd-timedated and systemd-localed; the time from the internet needs systemd-timesyncd.
-- **Accessibility** needs gsettings for the text size and contrast, Hyprland for the zoom, and
-  Orca for the screen reader.
+- **Accessibility** needs gsettings (as Appearance does) for the text size and contrast, Hyprland
+  for the zoom and reduced motion, and Orca for the screen reader.
 - **Choosing files** (certificates, `.conf` and `.ovpn` files, files to send) opens your desktop's
   file dialog through the XDG desktop portal. On Hyprland that's `xdg-desktop-portal-gtk` (or
   `-kde`) next to `xdg-desktop-portal-hyprland`. Without one, type the path instead.
@@ -72,6 +76,13 @@ chmod +x Lituus-<version>-x86_64.AppImage   # aarch64.AppImage on ARM
 ./Lituus-<version>-x86_64.AppImage
 ```
 
+To keep it, put it on your `PATH` as `lituus`. The binds Lituus writes to Hyprland (the lid, the
+zoom and screen-reader keys) run `lituus`, as do the keybinds and the bar examples on these pages:
+
+```sh
+install -Dm755 Lituus-<version>-x86_64.AppImage ~/.local/bin/lituus
+```
+
 ## Flatpak
 
 A bundle for x86-64. The freedesktop runtime it needs comes from Flathub, so add Flathub first if
@@ -93,6 +104,7 @@ things work differently there:
 
 - The settings are in `~/.var/app/ch.giosuel.Lituus/config/lituus/config.toml`.
 - The hotspot can't list the devices connected to it.
+- Bluetooth can't send or receive files: the sandbox can't reach obexd, BlueZ's file service.
 - Lituus can't see whether NetworkManager's OpenVPN plugin is installed; without it, OpenVPN
   connections fail when they're saved or started. WireGuard needs no plugin.
 - Lituus can't open Cisco AnyConnect's sign-in window, which is part of NetworkManager's plugin,
@@ -100,7 +112,10 @@ things work differently there:
   one of them runs; otherwise use one of the other packages for AnyConnect.
 - Certificates you pick in the editor should be in `~/.local/share/lituus/certificates`, where
   NetworkManager can read them.
-- With Hyprland, start it with `exec-once = flatpak run ch.giosuel.Lituus --background`.
+- With Hyprland, start it with `hl.exec_cmd("flatpak run ch.giosuel.Lituus --background")` in
+  `hyprland.lua` (`exec-once = flatpak run ch.giosuel.Lituus --background` in `hyprland.conf`), and
+  write `flatpak run ch.giosuel.Lituus` wherever these pages write `lituus`: in keybinds
+  (`… --quick`) and in your bar.
 
 The full list is in [`packaging/flatpak/`](https://github.com/giosuel/lituus/tree/main/packaging/flatpak).
 
@@ -111,7 +126,7 @@ The repository is a flake:
 ```sh
 nix run github:giosuel/lituus            # try it
 nix profile install github:giosuel/lituus
-nix run github:giosuel/lituus/v0.3.0     # a particular release
+nix run github:giosuel/lituus/v0.5.0     # a particular release
 ```
 
 On NixOS or with home-manager, add `github:giosuel/lituus` as an input and use its
@@ -121,7 +136,8 @@ On NixOS or with home-manager, add `github:giosuel/lituus` as an input and use i
 ## Tarball
 
 `Lituus-<version>-linux-x64.tar.gz` (or `-arm64`) holds the `lituus` binary, plus the desktop
-file, AppStream metainfo and icon under `packaging/linux/`, for packagers.
+file, AppStream metainfo and icon under `packaging/linux/`, for packagers. Used as it is, put
+`lituus` on your `PATH`, as for the AppImage.
 
 ## From source
 
@@ -132,7 +148,7 @@ Debian and Ubuntu, `fontconfig-devel` on Fedora).
 git clone https://github.com/giosuel/lituus
 cd lituus
 cargo build --release
-./target/release/lituus
+install -Dm755 target/release/lituus ~/.local/bin/lituus   # on your PATH, as the binds need
 ```
 
 To check your downloads against the `SHA256SUMS` attached to the release:
