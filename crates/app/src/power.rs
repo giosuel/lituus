@@ -125,9 +125,14 @@ async fn run(weak: slint::Weak<MainWindow>, rx: Receiver<Command>) {
             }
         }
     });
+    // The last snapshot shown: an equal one isn't handed over (and rendered) again (R3-8).
+    let mut last = None;
     loop {
         let snapshot = client.snapshot().await;
-        post(&weak, move |state| state.snapshot = Some(snapshot));
+        if last.as_ref() != Some(&snapshot) {
+            last = Some(snapshot.clone());
+            post(&weak, move |state| state.snapshot = Some(snapshot));
+        }
         tokio::select! {
             change = changes.next() => {
                 if change.is_none() {

@@ -1,6 +1,6 @@
 //! The connection to NetworkManager: one snapshot on request, or a new one after every change.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use futures_util::future::{try_join_all, try_join3};
@@ -125,8 +125,15 @@ impl Client {
     }
 
     /// The current snapshot, then a new one after every change NetworkManager reports. Bursts of
-    /// changes give one snapshot. When NetworkManager stops, the stream yields
-    /// [`Error::NotRunning`], and continues once it's back.
+    /// changes give one snapshot, and a snapshot equal to the last isn't given again. When
+    /// NetworkManager stops, the stream yields [`Error::NotRunning`], and continues once it's
+    /// back.
+    ///
+    /// A change reads again the manager, the devices and the active connections (a few calls
+    /// each), but of the access points and the saved connections only those the signals came
+    /// from: one access point's `Strength` read every access point in range and every saved
+    /// profile again, several times a minute (R3-8). NetworkManager doesn't reuse object paths,
+    /// so a path not seen before is always read.
     pub async fn watch(&self) -> Result<impl Stream<Item = Result<Snapshot, Error>> + Send + 'static, Error> {
         let from_nm = MatchRule::builder().msg_type(MessageType::Signal).sender(BUS_NAME)?.build();
         // Only the signals that say something changed: NetworkManager's own, and the standard
@@ -154,22 +161,41 @@ impl Client {
             .arg(0, BUS_NAME)?
             .build();
         let signals = stream::select(changes, MessageStream::for_match_rule(owner, &self.conn, Some(16)).await?);
-        let client = self.clone();
-        Ok(stream::unfold((client, Box::pin(signals), true), |(client, mut signals, first)| async move {
-            if !first {
-                // Wait for a change, then for the burst to end, but no longer than BURST: changes
-                // that never pause (traffic counted on many devices) would hold back every
-                // snapshot.
-                // A message or a stream error alike means "look again"; the end means the
-                // connection is gone.
-                let _ = signals.next().await?;
-                let end = tokio::time::Instant::now() + BURST;
-                while tokio::time::Instant::now() < end
-                    && let Ok(Some(_)) = tokio::time::timeout(QUIET, signals.next()).await
-                {}
+        let watch = Watch { client: self.clone(), signals: Box::pin(signals), cache: Cache::default(), last: None };
+        Ok(stream::unfold((watch, true), |(mut watch, first)| async move {
+            let mut dirty = Dirty::default();
+            loop {
+                if !first || watch.last.is_some() {
+                    // Wait for a change, then for the burst to end, but no longer than BURST:
+                    // changes that never pause (traffic counted on many devices) would hold back
+                    // every snapshot. The end of the stream means the connection is gone.
+                    dirty.note(watch.signals.next().await?);
+                    let end = tokio::time::Instant::now() + BURST;
+                    while tokio::time::Instant::now() < end
+                        && let Ok(Some(message)) = tokio::time::timeout(QUIET, watch.signals.next()).await
+                    {
+                        dirty.note(message);
+                    }
+                }
+                if dirty.all {
+                    watch.cache = Cache::default();
+                }
+                let snapshot = watch.client.read_with(&mut watch.cache, &dirty.paths).await.map_err(Error::from_dbus);
+                dirty = Dirty::default();
+                match snapshot {
+                    // Nothing that shows changed (a `LastScan`, or a property set to what it was).
+                    Ok(snapshot) if watch.last.as_ref() == Some(&snapshot) => continue,
+                    Ok(snapshot) => {
+                        watch.last = Some(snapshot.clone());
+                        return Some((Ok(snapshot), (watch, false)));
+                    }
+                    Err(error) => {
+                        watch.last = None;
+                        watch.cache = Cache::default();
+                        return Some((Err(error), (watch, false)));
+                    }
+                }
             }
-            let snapshot = client.snapshot().await;
-            Some((snapshot, (client, signals, false)))
         }))
     }
 
@@ -307,6 +333,14 @@ impl Client {
     }
 
     async fn read(&self) -> zbus::Result<Snapshot> {
+        self.read_with(&mut Cache::default(), &HashSet::new()).await
+    }
+
+    /// Reads a snapshot, taking the access points and the saved connections that aren't in
+    /// `dirty` from the cache, and keeping what it read there.
+    async fn read_with(&self, cache: &mut Cache, dirty: &HashSet<String>) -> zbus::Result<Snapshot> {
+        let cache_in = &*cache;
+        let cached_ap = |path: &str| cache_in.access_points.get(path).filter(|_| !dirty.contains(path)).cloned();
         let nm = Props::get_all(&self.conn, MANAGER, IFACE).await?;
         let settings = Props::get_all(&self.conn, SETTINGS, "org.freedesktop.NetworkManager.Settings").await?;
         let device_paths: Vec<zbus::zvariant::OwnedObjectPath> = self.call(MANAGER, IFACE, "GetDevices", &()).await?;
@@ -314,20 +348,40 @@ impl Client {
             self.call(SETTINGS, "org.freedesktop.NetworkManager.Settings", "ListConnections", &()).await?;
         let active_paths = nm.paths("ActiveConnections");
         let (devices, connections, active) = try_join3(
-            try_join_all(device_paths.iter().map(|p| skip_vanished(self.device(p.as_str())))),
+            try_join_all(device_paths.iter().map(|p| skip_vanished(self.device(p.as_str(), &cached_ap)))),
             // A profile this user may not read is left out (as libnm does) and counted, rather
             // than failing the whole snapshot: `Some(None)`.
             try_join_all(connection_paths.iter().map(|p| {
-                skip_vanished(async move {
-                    match self.saved_connection(p.as_str()).await {
-                        Err(error) if private(&error) => Ok(None),
-                        read => read.map(Some),
+                let cached = cache_in.connections.get(p.as_str()).filter(|_| !dirty.contains(p.as_str())).cloned();
+                async move {
+                    if let Some(cached) = cached {
+                        return Ok(Some(cached));
                     }
-                })
+                    skip_vanished(async move {
+                        match self.saved_connection(p.as_str()).await {
+                            Err(error) if private(&error) => Ok(None),
+                            read => read.map(Some),
+                        }
+                    })
+                    .await
+                }
             })),
             try_join_all(active_paths.iter().map(|p| skip_vanished(self.active_connection(p)))),
         )
         .await?;
+        // What's still there, for the next read.
+        cache.connections = connection_paths
+            .iter()
+            .zip(&connections)
+            .filter_map(|(path, read)| Some((path.to_string(), read.clone()?)))
+            .collect();
+        cache.access_points = devices
+            .iter()
+            .flatten()
+            .filter_map(|d| d.wifi.as_ref())
+            .flat_map(|w| &w.access_points)
+            .map(|ap| (ap.path.clone(), ap.clone()))
+            .collect();
         Ok(Snapshot {
             version: nm.string("Version").unwrap_or_default(),
             networking_enabled: nm.bool("NetworkingEnabled").unwrap_or(true),
@@ -343,14 +397,14 @@ impl Client {
         })
     }
 
-    async fn device(&self, path: &str) -> zbus::Result<Device> {
+    async fn device(&self, path: &str, cached_ap: &impl Fn(&str) -> Option<AccessPoint>) -> zbus::Result<Device> {
         let props = Props::get_all(&self.conn, path, "org.freedesktop.NetworkManager.Device").await?;
         let kind = DeviceKind::from(props.u32("DeviceType").unwrap_or(0));
         // Older NetworkManager versions have the MAC address only on the type's own interface.
         let mut hw_address = props.string("HwAddress").unwrap_or_default();
         let (wifi, wired) = match kind {
             DeviceKind::Wifi => {
-                let (wifi, address) = self.wifi_device(path).await?;
+                let (wifi, address) = self.wifi_device(path, cached_ap).await?;
                 hw_address = if hw_address.is_empty() { address } else { hw_address };
                 (Some(wifi), None)
             }
@@ -411,11 +465,24 @@ impl Client {
     }
 
     /// The Wi-Fi details, and the MAC address the wireless interface reports.
-    async fn wifi_device(&self, path: &str) -> zbus::Result<(WifiDevice, String)> {
+    async fn wifi_device(
+        &self,
+        path: &str,
+        cached_ap: &impl Fn(&str) -> Option<AccessPoint>,
+    ) -> zbus::Result<(WifiDevice, String)> {
         let props = Props::get_all(&self.conn, path, WIRELESS).await?;
         let ap_paths: Vec<zbus::zvariant::OwnedObjectPath> =
             self.call(path, WIRELESS, "GetAllAccessPoints", &()).await?;
-        let aps = try_join_all(ap_paths.iter().map(|p| skip_vanished(self.access_point(p.as_str())))).await?;
+        let aps = try_join_all(ap_paths.iter().map(|p| {
+            let cached = cached_ap(p.as_str());
+            async move {
+                match cached {
+                    Some(ap) => Ok(Some(ap)),
+                    None => skip_vanished(self.access_point(p.as_str())).await,
+                }
+            }
+        }))
+        .await?;
         let wifi = WifiDevice {
             access_points: aps.into_iter().flatten().collect(),
             active_access_point: props.path("ActiveAccessPoint"),
@@ -549,6 +616,47 @@ impl Client {
             specific_object: p.path("SpecificObject"),
             vpn: p.bool("Vpn").unwrap_or(false),
         })
+    }
+}
+
+/// What a watch keeps between its reads.
+struct Watch<S> {
+    client: Client,
+    signals: std::pin::Pin<Box<S>>,
+    cache: Cache,
+    /// The last snapshot given, so that an equal one isn't given again.
+    last: Option<Snapshot>,
+}
+
+/// The access points and saved connections last read, by path: a change reads only those its
+/// signals came from. A saved connection this user may not read is kept as `None`.
+#[derive(Default)]
+struct Cache {
+    access_points: HashMap<String, AccessPoint>,
+    connections: HashMap<String, Option<SavedConnection>>,
+}
+
+/// What a burst of signals said changed: the objects they came from, or everything (NetworkManager
+/// came or went, or the stream failed).
+#[derive(Default)]
+struct Dirty {
+    paths: HashSet<String>,
+    all: bool,
+}
+
+impl Dirty {
+    fn note(&mut self, message: zbus::Result<zbus::Message>) {
+        let Ok(message) = message else {
+            self.all = true;
+            return;
+        };
+        let header = message.header();
+        if header.interface().is_some_and(|i| i.as_str() == "org.freedesktop.DBus") {
+            // NameOwnerChanged: another NetworkManager, whose objects are new.
+            self.all = true;
+        } else if let Some(path) = header.path() {
+            self.paths.insert(path.to_string());
+        }
     }
 }
 
