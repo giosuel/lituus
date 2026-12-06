@@ -28,7 +28,8 @@ cursor and fonts in use.
 
 - **Apps (GTK)**: the theme of GTK 3 apps (gsettings' `gtk-theme`, and `gtk-theme-name` in GTK 3's
   `settings.ini`). The list has the themes with a GTK 3 style (a `gtk-3.0/gtk.css`) in
-  `~/.local/share/themes`, `~/.themes` and `/usr/share/themes`.
+  `~/.local/share/themes`, `~/.themes` and `/usr/share/themes`, and the two GTK 3 has built
+  in, Adwaita and HighContrast.
 - **Icons**: the icon theme (`icon-theme`, `gtk-icon-theme-name`), from `~/.local/share/icons`,
   `~/.icons` and `/usr/share/icons`.
 - **Cursor**: for Hyprland (hyprcursor) and for apps (XCursor). Both kinds of theme are listed:

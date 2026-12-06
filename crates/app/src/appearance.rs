@@ -14,6 +14,8 @@ const SCHEMA: &str = "org.gnome.desktop.interface";
 /// The styles, as color-scheme says them, in the page's order.
 const SCHEMES: [&str; 3] = ["default", "prefer-dark", "prefer-light"];
 const CURSOR_SIZES: [u32; 6] = [16, 24, 32, 48, 64, 96];
+/// The themes GTK 3 has built in (in its resources, not in a themes folder).
+const GTK_BUILT_IN: [&str; 2] = ["Adwaita", "HighContrast"];
 const FONT_SIZES: [u32; 9] = [8, 9, 10, 11, 12, 13, 14, 16, 18];
 /// Lituus's section of its Hyprland file.
 const SECTION: &str = "Appearance";
@@ -236,9 +238,15 @@ pub fn read_installed(dirs: &Dirs, home: &Path) -> Installed {
     };
     let themes = roots("themes", ".themes");
     let icons = roots("icons", ".icons");
+    // A GTK 3 theme has a gtk.css; Default and Emacs have only key bindings (gtk-keys.css). GTK 3's
+    // own themes are built into it, with no folder: without them in the list there was no way
+    // back to Adwaita once another theme was chosen (R7-3).
+    let mut gtk = names(&themes, &|p| p.join("gtk-3.0/gtk.css").is_file());
+    gtk.extend(GTK_BUILT_IN.iter().map(|t| (*t).to_owned()));
+    gtk.sort_by_key(|n| n.to_lowercase());
+    gtk.dedup();
     Installed {
-        // A GTK 3 theme has a gtk.css; Default and Emacs have only key bindings (gtk-keys.css).
-        gtk: names(&themes, &|p| p.join("gtk-3.0/gtk.css").is_file()),
+        gtk,
         icons: names(&icons, &|p| {
             std::fs::read_to_string(p.join("index.theme")).is_ok_and(|t| {
                 t.lines().any(|l| l.trim().strip_prefix("Directories=").is_some_and(|d| !d.trim().is_empty()))
@@ -628,7 +636,9 @@ mod tests {
             desktops: vec![],
         };
         let found = read_installed(&dirs, &root);
-        assert_eq!(found.gtk, ["adw-gtk3-dark"]);
+        // GTK 3's own themes have no folder (they're built into it), and are offered all the same:
+        // without them there was no way back to Adwaita once another theme was chosen (R7-3).
+        assert_eq!(found.gtk, ["adw-gtk3-dark", "Adwaita", "HighContrast"]);
         assert_eq!(found.icons, ["Papirus-Dark"]);
         assert_eq!(found.cursors, ["Bibata-Modern-Ice"]);
         std::fs::remove_dir_all(&root).unwrap();
