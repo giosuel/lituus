@@ -142,6 +142,48 @@ async fn reads_the_battery_the_devices_the_profile_and_logind() {
         ],
     )
     .await;
+    // A second battery (a ThinkPad's external BAT1), and UPower's DisplayDevice, both together
+    // (R7-6): Type 2, Charging, 37 %.
+    let bat1: String = bus
+        .call(upower.0, upower.1, MOCK, "AddDischargingBattery", &("mock_BAT1", "Mock Battery", 10.0f64, 0i64))
+        .await;
+    bus.device_props(
+        &bat1,
+        &[
+            ("NativePath", Value::from("BAT1")),
+            ("ChargeThresholdSupported", Value::from(true)),
+            ("ChargeThresholdEnabled", Value::from(true)),
+            ("ChargeEndThreshold", Value::from(80u32)),
+        ],
+    )
+    .await;
+    let () = bus
+        .call(
+            upower.0,
+            upower.1,
+            MOCK,
+            "SetupDisplayDevice",
+            &(2u32, 1u32, 37.0f64, 74.0f64, 200.0f64, 10.0f64, 0i64, 7800i64, true, "battery", 1u32),
+        )
+        .await;
+    // The mock has no EnableChargeThreshold: each battery gets one that sets its property.
+    for path in [&bat, &bat1] {
+        let () = bus
+            .call(
+                upower.0,
+                path,
+                MOCK,
+                "AddMethod",
+                &(
+                    "org.freedesktop.UPower.Device",
+                    "EnableChargeThreshold",
+                    "b",
+                    "",
+                    "self.Set('org.freedesktop.UPower.Device', 'ChargeThresholdEnabled', args[0])",
+                ),
+            )
+            .await;
+    }
     let mouse: String = bus
         .call(upower.0, upower.1, MOCK, "AddDischargingBattery", &("mock_mouse", "MX Master 3S", 80.0f64, 0i64))
         .await;
@@ -174,11 +216,24 @@ async fn reads_the_battery_the_devices_the_profile_and_logind() {
 
     let client = Client::new(bus.connect().await);
     let snap = client.snapshot().await;
-    let battery = snap.battery.as_ref().expect("the laptop's battery");
-    assert_eq!((battery.name.as_str(), battery.percent, battery.state), ("BAT0", 64.0, BatteryState::Charging));
+    assert_eq!(snap.batteries.len(), 2, "{:?}", snap.batteries);
+    let battery = snap.batteries.iter().find(|b| b.name == "BAT0").expect("the laptop's battery");
+    assert_eq!((battery.percent, battery.state), (64.0, BatteryState::Charging));
     assert_eq!(battery.time_to_full, 7800);
     assert_eq!(battery.cycles, Some(312));
     assert_eq!(battery.charge_limit, Some(ChargeLimit { enabled: true, end: 80 }));
+    // The charge shown is both together, as UPower's DisplayDevice says.
+    let charge = snap.charge.expect("the batteries' charge");
+    assert_eq!((charge.percent, charge.state, charge.time_to_full), (37.0, BatteryState::Charging, 7800));
+    // The charge limit is turned off on both.
+    let paths: Vec<String> = snap.batteries.iter().map(|b| b.path.clone()).collect();
+    client.set_charge_limit(&paths, false).await.unwrap();
+    let after = client.snapshot().await;
+    assert!(
+        after.batteries.iter().all(|b| b.charge_limit == Some(ChargeLimit { enabled: false, end: 80 })),
+        "{:?}",
+        after.batteries
+    );
     assert!(snap.upower);
     assert_eq!(snap.devices.len(), 1, "{:?}", snap.devices);
     let m = &snap.devices[0];

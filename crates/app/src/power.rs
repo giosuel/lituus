@@ -13,13 +13,14 @@ use lituus_power::hypridle::{self, Idle};
 use lituus_power::{BatteryState, Client, DeviceKind, Snapshot};
 use slint::SharedString;
 
-use crate::{HeroInfo, MainWindow, PowerDevice, PowerView, model, update};
+use crate::{HeroInfo, MainWindow, PowerDevice, PowerStat, PowerView, model, update};
 
 /// What the page asks the power services for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Profile(String),
-    ChargeLimit(String, bool),
+    /// The charge limit on or off, on each of these batteries.
+    ChargeLimit(Vec<String>, bool),
 }
 
 #[derive(Default)]
@@ -141,7 +142,7 @@ async fn run(weak: slint::Weak<MainWindow>, rx: Receiver<Command>) {
                 let Some(command) = command else { return };
                 let result = match &command {
                     Command::Profile(p) => client.set_profile(p).await,
-                    Command::ChargeLimit(path, on) => client.set_charge_limit(path, *on).await,
+                    Command::ChargeLimit(paths, on) => client.set_charge_limit(paths, *on).await,
                 };
                 // A service's message can run to many lines (a traceback): its first says what went wrong.
                 let error = result.err().map(|e| {
@@ -173,10 +174,12 @@ pub fn act(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, verb: &str
             }
         }
         "charge-limit" => {
-            if let Some(b) = state.snapshot.as_ref().and_then(|s| s.battery.as_ref())
-                && let Some(limit) = b.charge_limit
-            {
-                send(state, Command::ChargeLimit(b.path.clone(), !limit.enabled));
+            // On every battery that can limit its charging (R7-6): on unless all are already.
+            let batteries = state.snapshot.as_ref().map(|s| s.batteries.as_slice()).unwrap_or_default();
+            let limited: Vec<_> = batteries.iter().filter(|b| b.charge_limit.is_some()).collect();
+            if !limited.is_empty() {
+                let on = !limited.iter().all(|b| b.charge_limit.is_some_and(|l| l.enabled));
+                send(state, Command::ChargeLimit(limited.iter().map(|b| b.path.clone()).collect(), on));
             }
         }
         "dim" | "lock" | "screens-off" | "suspend" => {
@@ -505,8 +508,8 @@ fn profile_name(p: &str) -> &str {
 /// The sidebar's status: the battery, or the profile.
 pub fn status(state: &State) -> String {
     let Some(snap) = &state.snapshot else { return String::new() };
-    if let Some(b) = &snap.battery {
-        return format!("{:.0}%", b.percent);
+    if let Some(c) = &snap.charge {
+        return format!("{:.0}%", c.percent);
     }
     match &snap.profiles {
         Some(p) => profile_name(&p.active).to_owned(),
@@ -538,25 +541,35 @@ pub fn view(state: &State) -> PowerView {
         _ => None,
     }
     .map(|(what, t)| format!("{what} after {}", time_text(Some(t)).trim_start_matches("After ")));
-    if let Some(b) = &snap.battery {
-        let (line, tone) = match b.state {
-            BatteryState::Charging if b.time_to_full > 0 => {
-                (format!("Charging · {} to full", duration(b.time_to_full)), "accent")
+    if let Some(c) = &snap.charge {
+        // The batteries together, as UPower's DisplayDevice has them (R7-6).
+        let (line, tone) = match c.state {
+            BatteryState::Charging if c.time_to_full > 0 => {
+                (format!("Charging · {} to full", duration(c.time_to_full)), "accent")
             }
             BatteryState::Charging => ("Charging".to_owned(), "accent"),
-            BatteryState::Discharging if b.time_to_empty > 0 => {
-                (format!("On battery · {} left", duration(b.time_to_empty)), "muted")
+            BatteryState::Discharging if c.time_to_empty > 0 => {
+                (format!("On battery · {} left", duration(c.time_to_empty)), "muted")
             }
+            BatteryState::Discharging => ("On battery".to_owned(), "muted"),
             BatteryState::Full => ("Fully charged".to_owned(), "accent"),
             BatteryState::PendingCharge => ("Plugged in, not charging".to_owned(), "muted"),
-            _ => ("On battery".to_owned(), "muted"),
+            // Unknown, Empty, PendingDischarge: on battery or not, as UPower says (R8-9). Some
+            // laptops say Unknown on the mains at their charge limit.
+            _ if snap.on_battery => ("On battery".to_owned(), "muted"),
+            _ => ("Plugged in".to_owned(), "muted"),
         };
+        let batteries = &snap.batteries;
         v.hero = HeroInfo {
             icon: s("battery"),
-            name: s(format!("{:.0} %", b.percent)),
+            name: s(format!("{:.0} %", c.percent)),
             meta: s(line),
             tone: s(tone),
-            detail: s(format!("{} · health {:.0} %", b.name, b.health)),
+            // Two batteries drain one after the other: each one's charge.
+            detail: s(match batteries.as_slice() {
+                [b] => format!("{} · health {:.0} %", b.name, b.health),
+                _ => batteries.iter().map(|b| format!("{} {:.0} %", b.name, b.percent)).collect::<Vec<_>>().join(" · "),
+            }),
         };
         v.sub = s(format!(
             "{} profile{}",
@@ -564,11 +577,45 @@ pub fn view(state: &State) -> PowerView {
             idle_line.map(|l| format!(" · {l}")).unwrap_or_default()
         ));
         v.has_battery = true;
-        v.health = s(format!("{:.0} % · {:.1} of {:.0} Wh", b.health, b.energy_full, b.energy_full_design));
-        v.cycles = s(b.cycles.map(|c| c.to_string()).unwrap_or_else(|| "Not known".into()));
-        v.has_charge_limit = b.charge_limit.is_some();
-        v.charge_limit = b.charge_limit.is_some_and(|l| l.enabled);
-        v.charge_limit_label = s(format!("Limit charging to {} %", b.charge_limit.map(|l| l.end).unwrap_or(80)));
+        // Health and cycles for each battery, named when there are several.
+        let named = |what: &str, b: &lituus_power::Battery| {
+            if batteries.len() > 1 { format!("{what} of {}", b.name) } else { what.to_owned() }
+        };
+        v.battery_stats = model(
+            batteries
+                .iter()
+                .flat_map(|b| {
+                    [
+                        PowerStat {
+                            label: s(named("Health", b)),
+                            value: s(format!(
+                                "{:.0} % · {:.1} of {:.0} Wh",
+                                b.health, b.energy_full, b.energy_full_design
+                            )),
+                            mono: false,
+                        },
+                        PowerStat {
+                            label: s(named("Charge cycles", b)),
+                            value: s(b.cycles.map(|c| c.to_string()).unwrap_or_else(|| "Not known".into())),
+                            mono: true,
+                        },
+                    ]
+                })
+                .collect(),
+        );
+        // The limit is set on each battery that has one; it's on when it's on for all.
+        let limits: Vec<_> = batteries.iter().filter_map(|b| b.charge_limit).collect();
+        v.has_charge_limit = !limits.is_empty();
+        v.charge_limit = !limits.is_empty() && limits.iter().all(|l| l.enabled);
+        let mut ends: Vec<u32> = limits.iter().map(|l| l.end).collect();
+        ends.dedup();
+        v.charge_limit_label = s(match ends.as_slice() {
+            [] => "Limit charging to 80 %".to_owned(),
+            [end] => format!("Limit charging to {end} %"),
+            _ => {
+                format!("Limit charging to {} %", ends.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(" and "))
+            }
+        });
     } else if state.snapshot.is_some() && !snap.upower {
         // Without UPower, nothing says whether there's a battery: "No battery · desktop" said a
         // laptop had none (T-152). What's missing, without an install command (D-84, D-86).
@@ -741,7 +788,7 @@ mod tests {
         assert!(!alive(child.id()));
         let _ = child.wait();
     }
-    use lituus_power::{Battery, ChargeLimit, DeviceBattery, Logind, Profiles};
+    use lituus_power::{Battery, Charge, ChargeLimit, DeviceBattery, Logind, Profiles};
     use slint::Model;
 
     fn laptop() -> Snapshot {
@@ -751,7 +798,7 @@ mod tests {
                 available: vec!["power-saver".into(), "balanced".into(), "performance".into()],
                 degraded: String::new(),
             }),
-            battery: Some(Battery {
+            batteries: vec![Battery {
                 path: "/bat".into(),
                 name: "BAT0".into(),
                 percent: 64.0,
@@ -763,6 +810,12 @@ mod tests {
                 cycles: Some(312),
                 charge_limit: Some(ChargeLimit { enabled: true, end: 80 }),
                 ..Battery::default()
+            }],
+            charge: Some(Charge {
+                percent: 64.0,
+                state: BatteryState::Charging,
+                time_to_full: 7800,
+                ..Charge::default()
             }),
             devices: vec![DeviceBattery {
                 name: "MX Master 3S".into(),
@@ -794,7 +847,9 @@ mod tests {
             v.profiles.iter().map(|p| p.to_string()).collect::<Vec<_>>(),
             ["Power saver", "Balanced", "Performance"]
         );
-        assert_eq!(v.health, "91 % · 52.1 of 57 Wh");
+        let stats: Vec<(String, String)> =
+            v.battery_stats.iter().map(|r| (r.label.to_string(), r.value.to_string())).collect();
+        assert_eq!(stats, [("Health".into(), "91 % · 52.1 of 57 Wh".into()), ("Charge cycles".into(), "312".into())]);
         assert!(v.has_charge_limit && v.charge_limit);
         assert_eq!(v.charge_limit_label, "Limit charging to 80 %");
         assert_eq!(v.devices.row_count(), 1);
@@ -806,7 +861,8 @@ mod tests {
     #[test]
     fn a_desktop_shows_the_mains_and_the_profile() {
         let mut snap = laptop();
-        snap.battery = None;
+        snap.batteries.clear();
+        snap.charge = None;
         snap.lid = false;
         let state = State { snapshot: Some(snap), ..State::default() };
         let v = view(&state);
@@ -819,7 +875,8 @@ mod tests {
     fn missing_power_services_are_said_and_greyed_out() {
         // No UPower: not "No battery · desktop", which a laptop isn't.
         let mut snap = laptop();
-        snap.battery = None;
+        snap.batteries.clear();
+        snap.charge = None;
         snap.devices.clear();
         snap.upower = false;
         let state = State { snapshot: Some(snap.clone()), ..State::default() };
@@ -870,6 +927,55 @@ mod tests {
         assert!(v.sub.contains("the screens turn off after 330 s"), "{}", v.sub);
         let lit = view(&State { backlight: true, ..state });
         assert!(lit.sub.contains("the screens dim after 150 s"), "{}", lit.sub);
+    }
+
+    /// A ThinkPad's two batteries: the charge is both together, each one's shown, and the
+    /// charge limit goes on or off on both (R7-6).
+    #[test]
+    fn two_batteries_show_their_charge_together_and_both_are_limited() {
+        let (tx, rx) = channel();
+        let mut snap = laptop();
+        let bat0 = Battery {
+            path: "/bat0".into(),
+            name: "BAT0".into(),
+            percent: 100.0,
+            health: 95.0,
+            charge_limit: Some(ChargeLimit { enabled: true, end: 80 }),
+            ..Battery::default()
+        };
+        let bat1 = Battery {
+            path: "/bat1".into(),
+            name: "BAT1".into(),
+            percent: 10.0,
+            health: 85.0,
+            charge_limit: Some(ChargeLimit { enabled: false, end: 80 }),
+            ..Battery::default()
+        };
+        snap.batteries = vec![bat0, bat1];
+        snap.charge = Some(Charge { percent: 32.0, state: BatteryState::Discharging, ..Charge::default() });
+        let mut state = State { snapshot: Some(snap), commands: Some(tx), ..State::default() };
+        let v = view(&state);
+        assert_eq!((v.hero.name.as_str(), v.hero.detail.as_str()), ("32 %", "BAT0 100 % · BAT1 10 %"));
+        assert_eq!(status(&state), "32%");
+        let labels: Vec<String> = v.battery_stats.iter().map(|r| r.label.to_string()).collect();
+        assert_eq!(labels, ["Health of BAT0", "Charge cycles of BAT0", "Health of BAT1", "Charge cycles of BAT1"]);
+        // On for one only: off, and turning it on turns it on for both.
+        assert!(v.has_charge_limit && !v.charge_limit);
+        act(None, &mut state, "charge-limit", 0);
+        assert_eq!(rx.try_recv(), Ok(Command::ChargeLimit(vec!["/bat0".into(), "/bat1".into()], true)));
+    }
+
+    /// The battery's state says nothing of the mains (Unknown at a charge limit): whether it's on
+    /// battery is UPower's OnBattery (R8-9).
+    #[test]
+    fn an_unknown_state_says_plugged_in_or_on_battery_as_upower_does() {
+        let mut snap = laptop();
+        snap.charge = Some(Charge { percent: 80.0, state: BatteryState::Unknown, ..Charge::default() });
+        let state = State { snapshot: Some(snap.clone()), ..State::default() };
+        assert_eq!(view(&state).hero.meta, "Plugged in");
+        snap.on_battery = true;
+        let state = State { snapshot: Some(snap), ..State::default() };
+        assert_eq!(view(&state).hero.meta, "On battery");
     }
 
     #[test]

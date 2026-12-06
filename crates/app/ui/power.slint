@@ -11,6 +11,9 @@ import { Hero, HeroSubject, HeroInfo, Card, ScrollCard, SettingRow, EmptyState, 
 /// A device's battery: icon, name, how it's connected (or Charging), and the charge (0 to 1).
 export struct PowerDevice { icon: string, name: string, sub: string, percent: float }
 
+/// A row of the Battery card: a battery's health or charge cycles (in a monospaced font).
+export struct PowerStat { label: string, value: string, mono: bool }
+
 /// state: "loading" or "list".
 export struct PowerView {
     state: string,
@@ -25,10 +28,9 @@ export struct PowerView {
     /// UPower doesn't answer: no battery is known.
     no-upower: bool,
     degraded: string,
-    /// A laptop's battery.
+    /// A laptop's batteries: each one's health and charge cycles.
     has-battery: bool,
-    health: string,
-    cycles: string,
+    battery-stats: [PowerStat],
     has-charge-limit: bool,
     charge-limit: bool,
     charge-limit-label: string,
@@ -199,14 +201,11 @@ component BatteryCard inherits Card {
             first: true;
             Switch { on: root.page.charge-limit; label: root.page.charge-limit-label; toggled => { root.act("charge-limit", 0); } }
         }
-        SettingRow {
-            label: "Health";
-            first: !root.page.has-charge-limit;
-            Text { text: root.page.health; color: Theme.text; font-size: Type.body; vertical-alignment: center; }
-        }
-        SettingRow {
-            label: "Charge cycles";
-            Text { text: root.page.cycles; color: Theme.text; font-size: Type.body; font-family: "JetBrains Mono"; vertical-alignment: center; }
+        for stat[i] in root.page.battery-stats: SettingRow {
+            label: stat.label;
+            first: i == 0 && !root.page.has-charge-limit;
+            if stat.mono: Text { text: stat.value; color: Theme.text; font-size: Type.body; font-family: "JetBrains Mono"; vertical-alignment: center; }
+            if !stat.mono: Text { text: stat.value; color: Theme.text; font-size: Type.body; vertical-alignment: center; }
         }
     }
 }

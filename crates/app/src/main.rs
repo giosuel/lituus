@@ -4550,11 +4550,12 @@ mod tests {
                 available: vec!["power-saver".into(), "balanced".into(), "performance".into()],
                 degraded: String::new(),
             }),
-            battery: Some(lituus_power::Battery {
+            batteries: vec![lituus_power::Battery {
                 percent: 64.0,
                 charge_limit: Some(lituus_power::ChargeLimit { enabled: true, end: 80 }),
                 ..Default::default()
-            }),
+            }],
+            charge: Some(lituus_power::Charge { percent: 64.0, ..Default::default() }),
             lid: true,
             ..Default::default()
         });
@@ -4598,7 +4599,8 @@ mod tests {
         state.idle_file = false;
         state.not_loaded = false;
         // A desktop has no lid and no battery card.
-        state.snapshot.as_mut().unwrap().battery = None;
+        state.snapshot.as_mut().unwrap().batteries.clear();
+        state.snapshot.as_mut().unwrap().charge = None;
         state.snapshot.as_mut().unwrap().lid = false;
         window.set_power(super::power::view(&state));
         assert!(ElementHandle::find_by_accessible_label(&window, "On battery").next().is_none());

@@ -12,7 +12,7 @@ and there's no battery and no lid. What happens when you're idle is hypridle's, 
 works on any computer.
 
 The top of the page shows the battery's charge and what it's doing ("On battery · 3 h left",
-"Plugged in, not charging"), or "Plugged in" without a battery. Beside it are the profiles
+"Plugged in, not charging", "Plugged in"), or "Plugged in" without a battery. Beside it are the profiles
 power-profiles-daemon offers, such as **Power saver**, **Balanced** and **Performance**. When the
 daemon holds performance back, the page says why: the laptop is on a lap, or it's hot.
 
@@ -24,6 +24,10 @@ daemon holds performance back, the page says why: the laptop is on a lap, or it'
 Wh"). **Charge cycles** says "Not known" when the battery doesn't report them. When UPower says
 the laptop can limit charging, **Limit charging to 80 %** turns that on or off. The percentage is
 the one UPower reports; it isn't set here.
+
+A laptop with two batteries (some ThinkPads) shows both together at the top, as UPower adds them
+up, with each one's charge under it, since one drains before the other. The card has each one's
+health and charge cycles, and the charge limit goes on or off for both.
 
 ## When idle
 
