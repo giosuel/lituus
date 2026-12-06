@@ -91,8 +91,10 @@ A change of cursor also writes `~/.icons/default/index.theme` and the Appearance
 `~/.config/hypr/lituus.lua` (or `lituus.conf`).
 
 In `settings.ini`, Lituus changes only those keys and keeps the rest of the file; with no file, it
-makes one. Nothing goes to `config.toml`: the page reads what's in use each time it opens. When a
-write fails, the page says which, for example "Couldn't set gtk-theme through gsettings."
+makes one. Nothing goes to `config.toml`: the page reads what's in use each time it opens.
+Changes made in quick succession are written one after the other, in the order you made them.
+When a write fails, the others are still made, and the page says which failed, for example
+"Couldn't set color-scheme through gsettings."
 
 Hyprland's cursor changes at once. Apps that are already open may keep the old look until you
 start them again.
