@@ -1,7 +1,7 @@
 //! The Night light page (D-57, S-177 to S-179) and the quick popup's row: hyprsunset warms the
 //! screens. The temperature changes at once through its IPC (`hyprctl hyprsunset`); the schedule
 //! goes to hyprsunset.conf as two profiles (one, all the time), read when hyprsunset starts, so
-//! it's started again after a change. Sunset and sunrise come from the time zone's place in zone1970.tab (or a
+//! it's started again after a change. Sunset and sunrise come from the time zone's place in zone.tab (or a
 //! location typed in), and are written again as the days get longer or shorter, while Lituus runs.
 
 use std::path::PathBuf;
@@ -157,16 +157,16 @@ fn zone() -> String {
         .unwrap_or_default()
 }
 
-/// The zone's place, from tzdata's zone1970.tab (its main city).
+/// The zone's place (its main city), from tzdata's zone.tab or zone1970.tab.
 fn place(zone: &str) -> Option<(f64, f64)> {
-    let tab = std::fs::read_to_string("/usr/share/zoneinfo/zone1970.tab").ok()?;
-    tab.lines().filter(|l| !l.starts_with('#')).find_map(|l| {
-        let cols: Vec<&str> = l.split('\t').collect();
-        (cols.get(2) == Some(&zone)).then(|| coordinates(cols.get(1)?)).flatten()
-    })
+    place_in(&crate::datetime::zone_tabs(), zone)
 }
 
-/// ISO 6709 as zone1970.tab writes it: "+4723+00832" (±DDMM±DDDMM, or with seconds).
+fn place_in(tabs: &[String], zone: &str) -> Option<(f64, f64)> {
+    crate::datetime::zone_rows(tabs).into_iter().find(|(name, _)| name == zone).and_then(|(_, at)| coordinates(&at))
+}
+
+/// ISO 6709 as zone.tab writes it: "+4723+00832" (±DDMM±DDDMM, or with seconds).
 fn coordinates(text: &str) -> Option<(f64, f64)> {
     let split = text[1..].find(['+', '-'])? + 1;
     let (lat, lon) = text.split_at(split);
@@ -666,6 +666,22 @@ mod tests {
         assert!((lat - 40.714).abs() < 0.01 && (lon + 74.006).abs() < 0.01, "{lat} {lon}");
         assert_eq!(parse_offset("+0100"), 60);
         assert_eq!(parse_offset("-0430"), -270);
+    }
+
+    /// zone1970.tab leaves out the zones that have kept another's clock since 1970 (there,
+    /// Europe/Oslo is Europe/Berlin's row): Oslo, Stockholm, Amsterdam and 100 more had "no
+    /// place". zone.tab has every country's zone with its own place (R7-2).
+    #[test]
+    fn a_zone_zone1970_leaves_out_has_its_place() {
+        let tabs = [
+            "NO\t+5955+01045\tEurope/Oslo\nDE\t+5230+01322\tEurope/Berlin\tmost of Germany\n".to_owned(),
+            "# zone1970.tab\nDE,DK,NO,SE,SJ\t+5230+01322\tEurope/Berlin\tmost of Germany\nCH,DE,LI\t+4723+00832\tEurope/Zurich\n"
+                .to_owned(),
+        ];
+        let (lat, lon) = place_in(&tabs, "Europe/Oslo").expect("Oslo has a place");
+        assert!((lat - 59.917).abs() < 0.01 && (lon - 10.75).abs() < 0.01, "{lat} {lon}");
+        assert!(place_in(&tabs, "Europe/Zurich").is_some(), "zone1970.tab's zones are still found");
+        assert_eq!(place_in(&tabs, "UTC"), None);
     }
 
     #[test]

@@ -157,7 +157,7 @@ fn read_all() -> Read {
         locales: installed_locales(),
         languages: iso_names(&iso("iso_639-3.json"), "639-3"),
         countries: iso_names(&iso("iso_3166-1.json"), "3166-1"),
-        zones: zones(),
+        zones: zones(&zone),
         agent: agent_running(),
         clock,
         locale,
@@ -240,13 +240,48 @@ fn iso_names(json: &str, key: &str) -> HashMap<String, String> {
     names
 }
 
-/// The zones of tzdata's zone1970.tab, and UTC, each with its offset now ("UTC+1").
-fn zones() -> Vec<(String, String)> {
-    let text = std::fs::read_to_string("/usr/share/zoneinfo/zone1970.tab").unwrap_or_default();
-    let mut names: Vec<String> =
-        text.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split('\t').nth(2)).map(str::to_owned).collect();
+/// tzdata's tables of zones and their places. zone.tab first: it has every country's zones
+/// (Europe/Oslo, Europe/Amsterdam…). zone1970.tab leaves out the hundred or so that have kept
+/// another zone's clock since 1970, so the picker didn't offer them and Night light found no place
+/// for them (R7-2); it's read after zone.tab, for a zone only it has.
+const ZONE_TABS: [&str; 2] = ["/usr/share/zoneinfo/zone.tab", "/usr/share/zoneinfo/zone1970.tab"];
+
+/// The texts of `ZONE_TABS` that are there.
+pub(crate) fn zone_tabs() -> Vec<String> {
+    ZONE_TABS.iter().filter_map(|p| std::fs::read_to_string(p).ok()).collect()
+}
+
+/// The zones in these tables, each once, in their order: (name, place as ISO 6709, "+5955+01045").
+pub(crate) fn zone_rows(tabs: &[String]) -> Vec<(String, String)> {
+    let mut seen = std::collections::HashSet::new();
+    tabs.iter()
+        .flat_map(|tab| tab.lines())
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| {
+            let mut cols = l.split('\t');
+            let (place, name) = (cols.nth(1)?, cols.next()?);
+            Some((name.to_owned(), place.to_owned()))
+        })
+        .filter(|(name, _)| seen.insert(name.clone()))
+        .collect()
+}
+
+/// The picker's zones: tzdata's (`zone_rows`), sorted, then UTC. The zone in use is always among
+/// them, also when it's in neither table (a link name such as Asia/Calcutta), so it has its ticked
+/// row (R10-2).
+fn zone_names(tabs: &[String], current: &str) -> Vec<String> {
+    let mut names: Vec<String> = zone_rows(tabs).into_iter().map(|(name, _)| name).collect();
+    if !current.is_empty() && current != "UTC" && !names.iter().any(|n| n == current) {
+        names.push(current.to_owned());
+    }
     names.sort();
     names.push("UTC".into());
+    names
+}
+
+/// The picker's zones (`zone_names`), each with its offset now ("UTC+1").
+fn zones(current: &str) -> Vec<(String, String)> {
+    let names = zone_names(&zone_tabs(), current);
     // One shell for all of them: a `date` each.
     let script = "for z in \"$@\"; do TZ=\"$z\" date +%z; done";
     let offsets: Vec<String> = Command::new("sh")
@@ -923,6 +958,26 @@ mod tests {
         assert_eq!(epoch("2026", "Mar", "29", "01:00:00"), Some(1_774_746_000));
         // UTC has no changes.
         assert_eq!(parse_change("", nov), None);
+    }
+
+    /// The picker offers every country's zone once: zone.tab's (Europe/Oslo, Europe/Amsterdam…),
+    /// then those only zone1970.tab has (R7-2).
+    #[test]
+    fn every_countrys_zone_is_offered_once() {
+        let tabs = [
+            "NO\t+5955+01045\tEurope/Oslo\nDE\t+5230+01322\tEurope/Berlin\tmost of Germany\n".to_owned(),
+            "# zone1970.tab\nDE,DK,NO,SE,SJ\t+5230+01322\tEurope/Berlin\nCH,DE,LI\t+4723+00832\tEurope/Zurich\n"
+                .to_owned(),
+        ];
+        let names: Vec<String> = zone_rows(&tabs).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["Europe/Oslo", "Europe/Berlin", "Europe/Zurich"]);
+        // Sorted, UTC last; the zone in use is listed also when it's in neither table (R10-2).
+        assert_eq!(zone_names(&tabs, "Europe/Oslo"), ["Europe/Berlin", "Europe/Oslo", "Europe/Zurich", "UTC"]);
+        assert_eq!(
+            zone_names(&tabs, "Asia/Calcutta"),
+            ["Asia/Calcutta", "Europe/Berlin", "Europe/Oslo", "Europe/Zurich", "UTC"]
+        );
+        assert_eq!(zone_names(&tabs, "UTC").len(), 4);
     }
 
     #[test]
