@@ -1163,6 +1163,11 @@ fn along(pos: i32, len: i32, o: i32, olen: i32, more: impl Iterator<Item = i32>)
 /// What keeps Apply off: an invalid scale, a mirror of a monitor that's off or mirrors one
 /// itself (Hyprland refuses those), or monitors on top of each other.
 fn problem(state: &State) -> Option<String> {
+    // Nothing would be left to see the countdown and Keep on (Hyprland takes it, and only the
+    // 15 s revert brings the screens back).
+    if !state.edit.is_empty() && state.edit.iter().all(|r| r.disabled) {
+        return Some("Every monitor would be off".to_owned());
+    }
     for (r, m) in state.edit.iter().zip(&state.monitors) {
         if !r.disabled && !scale_is_valid(r.mode.width, r.mode.height, r.scale) {
             return Some(format!("{}: Hyprland can't use scale {}", m.name, short(r.scale)));
@@ -2690,6 +2695,24 @@ mod tests {
         st.edit[2].mirror = None;
         st.edit[2].disabled = true;
         assert_eq!(view(&st).status, "DP-3 mirrors DP-5, which is off, so Apply is off");
+    }
+
+    /// Every monitor off leaves nothing to see Keep on: Apply stays off, as for an overlap (R8-6).
+    #[test]
+    fn turning_every_monitor_off_keeps_apply_off() {
+        let mut st = state();
+        let w = weak();
+        for i in 0..st.edit.len() {
+            act(&w, &mut st, "select", &i.to_string(), 0.0);
+            act(&w, &mut st, "enabled", "", 0.0);
+        }
+        assert!(st.edit.iter().all(|r| r.disabled));
+        let v = view(&st);
+        assert!(!v.can_apply);
+        assert_eq!(v.status, "Every monitor would be off, so Apply is off");
+        // One back on: Apply again.
+        act(&w, &mut st, "enabled", "", 0.0);
+        assert!(view(&st).can_apply);
     }
 
     /// Saving the layout under a profile's name asks first, as its Update does.
