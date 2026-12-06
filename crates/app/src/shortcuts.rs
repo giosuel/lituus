@@ -30,6 +30,9 @@ pub struct State {
     mine: Vec<Mine>,
     /// Where the config loads Lituus's file: the file and line of its `require("lituus")`.
     loads: Option<(PathBuf, usize)>,
+    /// The config's binds that run after Lituus's file (file, line), in any file
+    /// (`ConfigFile::later_in`): Lituus's changes to their keys don't hold.
+    late: Vec<(PathBuf, usize)>,
     /// What Hyprland has now; `None` when it couldn't say.
     live: Option<Vec<LiveBind>>,
     hypr: Option<Hyprland>,
@@ -182,6 +185,7 @@ pub fn loaded(state: &mut State, read: Read) {
             let lua = state.lua();
             // Where the config loads Lituus's file, as every page asks it (`loaded_at`).
             state.loads = state.file().loaded_in(&config);
+            state.late = state.file().later_in(&config).binds.iter().map(|b| (b.file.clone(), b.line)).collect();
             state.mine = section.map(|t| shortcut_edit::parse(&t, &own, lua)).unwrap_or_default();
             state.config = config;
             state.live = live;
@@ -887,10 +891,14 @@ fn matches(e: &Entry, query: &str) -> bool {
 }
 
 /// The changes in Lituus's part that Hyprland's config would undo when it loads again: the
-/// overridden binds of the file that `require`s Lituus's, after that line.
+/// overridden binds that run after Lituus's file, in the file that loads it or any other.
 fn loads_too_early(state: &State) -> Vec<&Bind> {
-    let Some((file, line)) = &state.loads else { return Vec::new() };
-    state.config.binds.iter().filter(|b| state.over(b).is_some() && b.file == *file && b.line > *line).collect()
+    state
+        .config
+        .binds
+        .iter()
+        .filter(|b| state.over(b).is_some() && state.late.iter().any(|(f, l)| *f == b.file && *l == b.line))
+        .collect()
 }
 
 pub fn view(state: &State) -> ShortcutsView {
@@ -961,10 +969,20 @@ pub fn view(state: &State) -> ShortcutsView {
             plural(early.len(), "change", "changes"),
             if early.len() == 1 { "doesn't" } else { "don't" }
         ));
-        v.banner_text = s(format!(
-            "{name} loads Lituus's file on line {line}, before your shortcuts, so your config's versions still run as well. \
-             Move the line to the end of {name}."
-        ));
+        v.banner_text = s(if early.iter().all(|b| b.file == *f) {
+            format!(
+                "{name} loads Lituus's file on line {line}, before your shortcuts, so your config's versions still run as well. \
+                 Move the line to the end of {name}."
+            )
+        } else {
+            // In a file loaded after it (a binds.lua required later).
+            let at: Vec<(PathBuf, usize)> = early.iter().map(|b| (b.file.clone(), b.line)).collect();
+            format!(
+                "{name} loads Lituus's file on line {line}, before your shortcuts at {}, so your config's versions still run as well. \
+                 Move the line after them.",
+                crate::setup::lines_named(&dir, &at)
+            )
+        });
     }
     v.message = s(state.message.clone().unwrap_or_default());
     entries.retain(|e| matches(e, &state.query));
@@ -1844,6 +1862,26 @@ mod tests {
         act_with(None, &mut state, "d-save", "");
         reread(&mut state, &d);
         assert!(!row(&view(&state), "Switch split direction").on);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A bind in a file the config loads after Lituus's (R6-5): it runs later too, and the banner
+    /// names where it is. Before, only binds in the file with the load line counted.
+    #[test]
+    fn a_bind_in_a_file_loaded_later_wins_too() {
+        let (mut state, d) = state_with("later-file", "require(\"lituus\")\nrequire(\"binds\")\n", None);
+        std::fs::write(d.join("binds.lua"), "hl.bind(\"SUPER + J\", hl.dsp.layout(\"togglesplit\"))\n").unwrap();
+        reread(&mut state, &d);
+        let id = row(&view(&state), "Switch split direction").id.to_string();
+        act_with(None, &mut state, "toggle", &id);
+        reread(&mut state, &d);
+        let v = view(&state);
+        assert_eq!(v.banner_title, "1 change here doesn't take effect");
+        assert!(v.banner_text.contains("before your shortcuts at binds.lua, line 1"), "{}", v.banner_text);
+        // Loaded before Lituus's file: Lituus's change holds.
+        std::fs::write(d.join("hyprland.lua"), "require(\"binds\")\nrequire(\"lituus\")\n").unwrap();
+        reread(&mut state, &d);
+        assert_eq!(view(&state).banner_title, "");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

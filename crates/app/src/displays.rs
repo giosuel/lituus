@@ -8,7 +8,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use lituus_hypr::{
-    ConfigFile, Hyprland, Mode, Monitor, MonitorRule, Version, WorkspaceRule, config_dir, scale_is_valid, valid_scales,
+    ConfigFile, Hyprland, Mode, Monitor, MonitorRule, Set, Setting, Version, WorkspaceRule, config_dir, scale_is_valid,
+    valid_scales,
 };
 use slint::{Model, ModelRc, SharedString, VecModel};
 
@@ -31,6 +32,9 @@ pub struct State {
     pub error: Option<String>,
     file: Option<ConfigFile>,
     loaded: bool,
+    /// The monitor rules of the user's config that run after Lituus's file
+    /// (`ConfigFile::later_in`), and so win over its rules.
+    later: Vec<Setting>,
     monitors: Vec<Monitor>,
     /// The rules as the monitors are now, and as edited.
     live: Vec<MonitorRule>,
@@ -382,7 +386,15 @@ fn loaded(state: &mut State, read: Result<(Hyprland, bool, Vec<Monitor>), lituus
             let selected = state.monitors.get(state.selected).map(|m| m.name.clone());
             monitors.sort_by_key(|m| (m.disabled, m.x, m.y));
             let file = ConfigFile::new(state.hypr_dir.clone().unwrap_or_else(config_dir), lua);
-            state.loaded = file.loaded();
+            let config = lituus_hypr::read_binds(&file.dir, lua);
+            state.loaded = file.loaded_in(&config).is_some();
+            state.later = file
+                .later_in(&config)
+                .settings
+                .into_iter()
+                .filter(|s| matches!(s.what, Set::Monitor(_)))
+                .cloned()
+                .collect();
             state.saved = file.read_section(SECTION);
             state.file = Some(file);
             state.hypr = Some(h);
@@ -1279,6 +1291,44 @@ pub fn status(state: &State) -> String {
     }
 }
 
+/// Whether a rule's output names monitor `m`: its connector, or `desc:` and the start of its
+/// description, as Hyprland matches them.
+fn names(output: &str, m: &Monitor) -> bool {
+    match output.strip_prefix("desc:") {
+        Some(desc) => !desc.trim().is_empty() && m.description.starts_with(desc.trim()),
+        None => output == m.name,
+    }
+}
+
+/// The lines of the user's config that set a monitor of Lituus's file again after it, as the
+/// status says it; none when nothing does.
+fn overridden(state: &State) -> Option<String> {
+    let file = state.file.as_ref()?;
+    let mine = lituus_hypr::unreported(state.saved.as_deref()?);
+    let mut monitors = Vec::new();
+    let at: Vec<(PathBuf, usize)> = state
+        .later
+        .iter()
+        .filter_map(|s| {
+            let Set::Monitor(output) = &s.what else { return None };
+            let m = state.monitors.iter().find(|m| names(output, m))?;
+            mine.iter().any(|w| names(&w.output, m)).then(|| {
+                if !monitors.contains(&m.name) {
+                    monitors.push(m.name.clone());
+                }
+                (s.file.clone(), s.line)
+            })
+        })
+        .collect();
+    (!at.is_empty()).then(|| {
+        format!(
+            "A later line in your config overrides this: {} sets {} again after Lituus's file",
+            crate::setup::lines_named(&file.dir, &at),
+            monitors.join(" and ")
+        )
+    })
+}
+
 pub fn view(state: &State) -> DisplaysView {
     let mut v = DisplaysView::default();
     if state.not_running {
@@ -1495,6 +1545,9 @@ pub fn view(state: &State) -> DisplaysView {
         ("Applied; lost when Hyprland restarts".to_owned(), "warn")
     } else if saved {
         ("Everything is applied and saved".to_owned(), "muted")
+    } else if let Some(over) = overridden(state) {
+        // Not older: the user's config sets these monitors again after Lituus's file (R6-5).
+        (over, "warn")
     } else {
         // Changed outside Lituus, or by "Name monitors by description".
         ("The config file has older settings than the monitors now".to_owned(), "warn")
@@ -1504,7 +1557,8 @@ pub fn view(state: &State) -> DisplaysView {
     let dirty = changed > 0;
     v.can_apply = dirty && problem.is_none() && state.keep.is_none();
     v.can_revert = dirty && state.keep.is_none();
-    v.can_save = !dirty && state.saved.is_some() && !saved && state.keep.is_none();
+    // Saving what a later rule of the user's config set wouldn't change what wins.
+    v.can_save = !dirty && state.saved.is_some() && !saved && state.keep.is_none() && overridden(state).is_none();
     if let Some((deadline, _)) = &state.keep {
         let left = deadline.saturating_duration_since(Instant::now());
         v.keep_open = true;
@@ -2240,6 +2294,39 @@ mod tests {
         act(&weak(), &mut st, "x", "7000", 0.0);
         reread(&mut st, &moved);
         assert_eq!(st.edit[3].x, 7000);
+    }
+
+    /// A monitor rule in the user's config that runs after Lituus's file wins at every load
+    /// (R6-5). The status names it instead of calling Lituus's file older, and Save, which
+    /// wouldn't change what wins, is off.
+    #[test]
+    fn a_later_rule_in_the_config_is_named() {
+        let (mut st, dir) = state_in("later");
+        act(&weak(), &mut st, "save", "", 0.0);
+        std::fs::write(dir.join("hyprland.lua"), "require(\"lituus\")\nrequire(\"monitors\")\n").unwrap();
+        std::fs::write(
+            dir.join("monitors.lua"),
+            "hl.monitor({ output = \"desc:Samsung Electric Company Odyssey G81SF\", mode = \"preferred\", scale = 2 })\n\
+             hl.monitor({ output = \"DP-9\", disabled = true })\n",
+        )
+        .unwrap();
+        // Hyprland has the later rule's scale.
+        let mut moved = fixture();
+        moved[1].scale = 2.0;
+        reread(&mut st, &moved);
+        let v = view(&st);
+        assert_eq!(
+            v.status,
+            "A later line in your config overrides this: monitors.lua, line 1 sets DP-5 again after Lituus's file"
+        );
+        assert!(!v.can_save);
+        // Loaded before Lituus's file, it doesn't win: Lituus's file is older after all.
+        std::fs::write(dir.join("hyprland.lua"), "require(\"monitors\")\nrequire(\"lituus\")\n").unwrap();
+        reread(&mut st, &moved);
+        let v = view(&st);
+        assert_eq!(v.status, "The config file has older settings than the monitors now");
+        assert!(v.can_save);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -9,7 +9,8 @@ own settings, so they need Hyprland running.
 A change on Keyboard or Mouse & touchpad applies at once and is saved to the Input part of
 Lituus's own file (see [Hyprland](/guide/hyprland/#lituuss-own-file)). **Revert** puts the last
 change back. When Hyprland's settings differ from the file (changed with `hyprctl`, say), **Save
-to config file** saves the ones in use.
+to config file** saves the ones in use. When a line of your config that runs after Lituus's file
+sets them again, the page names that line instead: it wins at every start.
 
 ## Keyboard
 
@@ -56,6 +57,6 @@ workspace 3"), with their keys, their options, and the file and line each comes 
 Lituus doesn't edit your config for this. It writes the change to the Shortcuts part of its own
 file, which unbinds your shortcut and binds the new one, and applies it at once. That only lasts
 when your config loads Lituus's file after its own binds, at the end (the page says when it
-doesn't). **Back to your config's version** undoes a change. For a shortcut your config makes with
+doesn't, and where the binds that run later are). **Back to your config's version** undoes a change. For a shortcut your config makes with
 Lua code Lituus can't read, the dialog shows the code, and **Replace with a new shortcut…** turns
 it off and makes a new one in its place.

@@ -7,7 +7,15 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::binds::{Bind, Config, Ran, Setting};
 use crate::model::Version;
+
+/// The user's binds and settings that run after Lituus's file (`ConfigFile::later_in`).
+#[derive(Debug, Default, PartialEq)]
+pub struct Later<'a> {
+    pub binds: Vec<&'a Bind>,
+    pub settings: Vec<&'a Setting>,
+}
 
 /// Whether the Hyprland running reads a Lua config: the one decision every page and Set up…
 /// go by. Hyprland 0.55 and later read hyprland.lua, or else a hyprland.conf alone with the old
@@ -117,14 +125,34 @@ impl ConfigFile {
     }
 
     /// `loaded_at`, in a config read already.
-    pub fn loaded_in(&self, config: &crate::binds::Config) -> Option<(PathBuf, usize)> {
+    pub fn loaded_in(&self, config: &Config) -> Option<(PathBuf, usize)> {
+        self.load_in(config).map(|(file, line, _)| (file, line))
+    }
+
+    /// Where the config loads Lituus's file, and how far it had run there.
+    fn load_in(&self, config: &Config) -> Option<(PathBuf, usize, Ran)> {
         if self.lua {
-            let at = config.requires.iter().find(|(name, _, _)| name == "lituus");
-            at.map(|(_, file, line)| (file.clone(), *line))
+            let at = config.requires.iter().find(|r| r.name == "lituus");
+            at.map(|r| (r.file.clone(), r.line, r.before))
         } else {
             let own = self.path();
-            let at = config.sources.iter().find(|(named, _, _)| same_file(named, &own));
-            at.map(|(_, file, line)| (file.clone(), *line))
+            let at = config.sources.iter().find(|s| same_file(&s.target, &own));
+            at.map(|s| (s.file.clone(), s.line, s.before))
+        }
+    }
+
+    /// What the user's own config sets again after it loads Lituus's file: its binds and
+    /// settings that run later, in any file (the rest of the one with the load line, a file it
+    /// sources or requires after it), and so win over Lituus's. Displays, Input and Shortcuts ask
+    /// this one question, so each can name the line that overrides it. Empty when the config
+    /// doesn't load Lituus's file.
+    pub fn later_in<'a>(&self, config: &'a Config) -> Later<'a> {
+        let Some((_, _, ran)) = self.load_in(config) else { return Later::default() };
+        let own = self.path();
+        let theirs = |file: &Path| !same_file(file, &own);
+        Later {
+            binds: config.binds.iter().skip(ran.binds).filter(|b| theirs(&b.file)).collect(),
+            settings: config.settings.iter().skip(ran.settings).filter(|s| theirs(&s.file)).collect(),
         }
     }
 
@@ -514,6 +542,86 @@ mod tests {
         for page in ["Displays", "Input", "Shortcuts"] {
             assert_eq!(f.read_section(page), Some(format!("-- Written by Lituus ({page}).\n-- 99\n")));
         }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// What the user's config sets after Lituus's file wins over it, in whatever file it is: the
+    /// rest of the file with the load line, and the files loaded after it. What comes before,
+    /// and Lituus's own file, doesn't count.
+    #[test]
+    fn what_runs_after_lituuss_file() {
+        use crate::binds::Set;
+        let names = |later: &Later| -> Vec<(Set, String, usize)> {
+            later
+                .settings
+                .iter()
+                .map(|s| (s.what.clone(), s.file.file_name().unwrap().to_string_lossy().into_owned(), s.line))
+                .collect()
+        };
+        let d = dir("later-lua");
+        let f = ConfigFile::new(&d, true);
+        std::fs::write(
+            d.join("hyprland.lua"),
+            "hl.monitor({ output = \"DP-2\", mode = \"preferred\" })\nhl.bind(\"SUPER + W\", hl.dsp.window.close())\n\
+             require(\"lituus\")\nrequire(\"monitors\")\nhl.config({ input = { kb_layout = \"us\", touchpad = { tap_to_click = false } }, general = { gaps_in = 2 } })\n",
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("monitors.lua"),
+            "hl.monitor({ output = \"desc:Dell U2720Q\", mode = \"preferred\" })\nhl.device({ name = \"mouse\", sensitivity = 1 })\nhl.bind(\"SUPER + Q\", hl.dsp.window.close())\n",
+        )
+        .unwrap();
+        f.write("hl.monitor({ output = \"DP-1\" })\nhl.bind(\"SUPER + Q\", hl.dsp.exit())\n").unwrap();
+        let config = crate::binds::read(&d, true);
+        let later = f.later_in(&config);
+        assert_eq!(
+            names(&later),
+            [
+                (Set::Monitor("desc:Dell U2720Q".into()), "monitors.lua".into(), 1),
+                (Set::Device("mouse".into(), "sensitivity".into()), "monitors.lua".into(), 2),
+                (Set::Input("kb_layout".into()), "hyprland.lua".into(), 5),
+                (Set::Input("touchpad.tap_to_click".into()), "hyprland.lua".into(), 5),
+            ]
+        );
+        let binds: Vec<(&str, usize)> = later.binds.iter().map(|b| (b.key.as_str(), b.line)).collect();
+        assert_eq!(binds, [("Q", 3)]);
+        // Loaded last, nothing wins over it.
+        std::fs::write(d.join("hyprland.lua"), "require(\"monitors\")\nrequire(\"lituus\")\n").unwrap();
+        assert_eq!(f.later_in(&crate::binds::read(&d, true)), Later::default());
+        // Not loaded at all: nothing to say.
+        std::fs::write(d.join("hyprland.lua"), "require(\"monitors\")\n").unwrap();
+        assert_eq!(f.later_in(&crate::binds::read(&d, true)), Later::default());
+        std::fs::remove_dir_all(&d).unwrap();
+
+        let d = dir("later-conf");
+        let f = ConfigFile::new(&d, false);
+        std::fs::create_dir_all(d.join("conf")).unwrap();
+        std::fs::write(
+            d.join("hyprland.conf"),
+            format!(
+                "monitor = DP-2, preferred, auto, 1\nsource = {}\nsource = ./conf/after.conf\ninput {{\n    kb_layout = de\n    touchpad {{\n        tap-to-click = false\n    }}\n}}\n\
+                 device {{\n    sensitivity = 1\n    name = mouse\n}}\ninput:repeat_rate = 30\nmonitor = , preferred, auto, 1\n",
+                f.path().display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(d.join("conf/after.conf"), "monitor = DP-1, preferred, auto, 1\nbind = SUPER, Q, killactive\n")
+            .unwrap();
+        f.write("monitor = DP-1, 1920x1080@60, 0x0, 1\nbind = SUPER, Q, exit\n").unwrap();
+        let config = crate::binds::read(&d, false);
+        let later = f.later_in(&config);
+        assert_eq!(
+            names(&later),
+            [
+                (Set::Monitor("DP-1".into()), "after.conf".into(), 1),
+                (Set::Input("kb_layout".into()), "hyprland.conf".into(), 5),
+                (Set::Input("touchpad.tap_to_click".into()), "hyprland.conf".into(), 7),
+                (Set::Device("mouse".into(), "sensitivity".into()), "hyprland.conf".into(), 11),
+                (Set::Input("repeat_rate".into()), "hyprland.conf".into(), 14),
+            ]
+        );
+        let binds: Vec<(&str, usize)> = later.binds.iter().map(|b| (b.key.as_str(), b.line)).collect();
+        assert_eq!(binds, [("Q", 2)]);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

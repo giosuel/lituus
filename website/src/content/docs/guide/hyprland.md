@@ -22,7 +22,10 @@ its keys):
 
 Each page writes only its own part of the file. The line goes at the end of your config, after
 your own settings and shortcuts, so Lituus's come last: a shortcut changed on the Shortcuts page
-only takes effect when Lituus's file loads after the bind it replaces.
+only takes effect when Lituus's file loads after the bind it replaces. A monitor, input setting or
+shortcut that your config sets again later (further down, or in a file it loads after Lituus's)
+wins over Lituus's at every start; Displays, Keyboard, Mouse & touchpad and Shortcuts then name
+that line.
 
 Until your config has the line, those pages say **Your Hyprland config doesn't load Lituus's file
 yet**: what you change applies at once, but is lost when Hyprland restarts. **Set up…** on that

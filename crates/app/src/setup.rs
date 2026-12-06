@@ -179,6 +179,23 @@ fn add_load_line() -> Result<(), String> {
     })
 }
 
+/// Lines of the user's config, for a notice: "monitors.lua, line 4", named from the config's
+/// folder `dir` (or with `~` for one outside it); the first three, and how many more.
+pub(crate) fn lines_named(dir: &std::path::Path, at: &[(std::path::PathBuf, usize)]) -> String {
+    let name = |f: &std::path::Path| {
+        f.strip_prefix(dir)
+            .map_or_else(|_| shorten_home(&f.display().to_string(), &home()), |p| p.display().to_string())
+    };
+    let mut named: Vec<String> = at.iter().take(3).map(|(f, l)| format!("{}, line {l}", name(f))).collect();
+    if at.len() > 3 {
+        named.push(format!("{} more", at.len() - 3));
+    }
+    match named.len() {
+        0 | 1 => named.concat(),
+        n => format!("{} and {}", named[..n - 1].join("; "), named[n - 1]),
+    }
+}
+
 fn home() -> String {
     std::env::var("HOME").unwrap_or_default()
 }

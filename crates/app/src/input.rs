@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 
 use lituus_hypr::{
-    ConfigFile, Device, DeviceSettings, Devices, Hyprland, InputSettings, Layout, MouseSettings, OPTIONS,
+    ConfigFile, Device, DeviceSettings, Devices, Hyprland, InputSettings, Layout, MouseSettings, OPTIONS, Set, Setting,
     TouchpadSettings, Value, config_dir, option_name,
 };
 use slint::{Model, ModelRc, SharedString, VecModel};
@@ -257,6 +257,9 @@ pub struct State {
     file: Option<ConfigFile>,
     /// The user's config loads Lituus's file.
     loaded: bool,
+    /// The `input` and device settings of the user's config that run after Lituus's file
+    /// (`ConfigFile::later_in`), and so win over it.
+    later: Vec<Setting>,
     /// The settings as Hyprland has them, with the changes made here.
     pub settings: InputSettings,
     /// The settings as last read from Hyprland or sent to it.
@@ -371,7 +374,15 @@ fn loaded(state: &mut State, read: Result<Read, lituus_hypr::Error>, older: bool
     match read {
         Ok(read) => {
             let file = ConfigFile::new(state.hypr_dir.clone().unwrap_or_else(config_dir), read.lua);
-            state.loaded = file.loaded();
+            let config = lituus_hypr::read_binds(&file.dir, read.lua);
+            state.loaded = file.loaded_in(&config).is_some();
+            state.later = file
+                .later_in(&config)
+                .settings
+                .into_iter()
+                .filter(|s| matches!(s.what, Set::Input(_) | Set::Device(..)))
+                .cloned()
+                .collect();
             state.saved = file.read_section(SECTION);
             if !older || !state.read {
                 // The devices' own settings are only in the file: Hyprland doesn't report them.
@@ -885,7 +896,7 @@ fn bar(state: &State) -> InputBar {
             None => ("Changes apply at once and are saved to".to_owned(), path, "faint"),
             Some(t) if *t == text_now => ("Your settings are in".to_owned(), path, "faint"),
             // Set elsewhere in the config, after Lituus's file.
-            Some(_) => ("Hyprland's settings differ from".to_owned(), path, "warn"),
+            Some(_) => (overridden(state, &path), path, "warn"),
         }
     };
     InputBar {
@@ -894,9 +905,39 @@ fn bar(state: &State) -> InputBar {
         tone: s(tone),
         recent: state.error.is_some() || state.changed_at.is_some_and(|t| t.elapsed() < SAYS_CHANGE),
         can_revert: state.last.is_some(),
-        can_save: state.last.is_none() && state.saved.as_ref().is_some_and(|t| *t != text_now),
+        // Saving what a later line set wouldn't change what wins.
+        can_save: state.last.is_none()
+            && state.saved.as_ref().is_some_and(|t| *t != text_now)
+            && overriding(state).is_empty(),
         not_loaded: state.file.is_some() && !state.loaded,
         load_line: s(state.file.as_ref().map(ConfigFile::load_line).unwrap_or_default()),
+    }
+}
+
+/// The lines of the user's config that set Lituus's options or devices again after its file
+/// (R6-5): they win at every load.
+fn overriding(state: &State) -> Vec<(PathBuf, usize)> {
+    let mine = |s: &&Setting| match &s.what {
+        Set::Input(option) => OPTIONS.contains(&option.as_str()),
+        Set::Device(name, _) => state.own(name).is_some(),
+        Set::Monitor(_) => false,
+    };
+    let mut at: Vec<(PathBuf, usize)> = state.later.iter().filter(mine).map(|s| (s.file.clone(), s.line)).collect();
+    // A block's options are on one line in Lua.
+    at.dedup();
+    at
+}
+
+/// Why Hyprland's settings differ from Lituus's file: the lines that set them after it, else
+/// only that something later does.
+fn overridden(state: &State, path: &str) -> String {
+    let at = overriding(state);
+    match &state.file {
+        Some(file) if !at.is_empty() => format!(
+            "A later line in your config overrides this: {} sets them again after Lituus's file, so Hyprland's settings differ from {path}.",
+            crate::setup::lines_named(&file.dir, &at)
+        ),
+        _ => format!("Hyprland's settings differ from {path}: something later in your config sets them too."),
     }
 }
 
@@ -2019,6 +2060,39 @@ B: PROP=5
                 .collect();
         assert!(sliders.iter().all(|(sx, _, sw)| sx + sw <= 1040.0), "{sliders:?}");
         assert!(sliders.iter().any(|(sx, _, _)| *sx > x + 100.0), "{sliders:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A layout set again in the user's config after Lituus's file wins at every load (R6-5): the
+    /// bar names that line, not only that something differs.
+    #[test]
+    fn a_later_line_in_the_config_is_named() {
+        let (mut st, dir) = state_in("later");
+        act(&weak(), &mut st, "numlock", "", 0.0);
+        std::fs::write(dir.join("hyprland.lua"), "require(\"lituus\")\nrequire(\"input\")\n").unwrap();
+        std::fs::write(dir.join("input.lua"), "hl.config({ input = { kb_layout = \"de\", follow_mouse = 1 } })\n")
+            .unwrap();
+        let reread = |st: &mut State| {
+            let devices = devices();
+            let pointers = classify(&devices, &kernel_devices(PROC), &udev);
+            let options = vec![("kb_layout".to_owned(), Value::Text("de".into()))];
+            let read = Read { hypr: Hyprland::at("/nonexistent"), lua: true, devices, options, pointers };
+            loaded(st, Ok(read), false);
+            st.last = None;
+        };
+        reread(&mut st);
+        let b = bar(&st);
+        assert_eq!(b.tone, "warn");
+        assert!(
+            b.text.starts_with("A later line in your config overrides this: input.lua, line 1 sets them"),
+            "{}",
+            b.text
+        );
+        assert!(!b.can_save);
+        // Loaded before Lituus's file, it's only "something later".
+        std::fs::write(dir.join("hyprland.lua"), "require(\"input\")\nrequire(\"lituus\")\n").unwrap();
+        reread(&mut st);
+        assert!(bar(&st).text.starts_with("Hyprland's settings differ from"), "{}", bar(&st).text);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

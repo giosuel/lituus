@@ -140,7 +140,7 @@ component BarBanners inherits VerticalLayout {
     if root.bar.tone == "danger": Notice { tone: "danger"; text: root.bar.text; dismissible: false; }
     if root.bar.tone == "warn": Notice {
         tone: "warn";
-        text: "Hyprland's settings differ from " + root.bar.path + ": something later in your config sets them too.";
+        text: root.bar.text;
         action: root.bar.can-save ? "Save to config file" : "";
         dismissible: false;
         action-clicked => { root.act("save"); }
