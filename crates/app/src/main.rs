@@ -31,6 +31,7 @@ mod notify;
 mod openconnect;
 mod openvpn;
 mod palette;
+mod polkit;
 mod portal;
 mod power;
 mod printers;
@@ -400,7 +401,8 @@ fn main() -> Result<(), slint::PlatformError> {
     power::spawn(window.as_weak());
     appearance::spawn(window.as_weak());
     datetime::spawn(window.as_weak());
-    datetime::spawn_clock(window.as_weak());
+    datetime::spawn_watch(window.as_weak());
+    datetime::start_clock(window.as_weak());
     printers::spawn(window.as_weak());
     printers::spawn_watch(window.as_weak());
     accessibility::spawn(window.as_weak());
@@ -1354,25 +1356,27 @@ fn connect_callbacks(window: &MainWindow) {
     });
     let weak = window.as_weak();
     window.on_hostname_clicked(move || {
-        let Some(window) = weak.upgrade() else { return };
-        let (hostname, pretty) = APP.with(|app| {
-            let app = app.borrow();
-            let info = app.system.info.as_ref();
-            let from_nm = app.snapshot.as_ref().map(|s| s.hostname.clone()).unwrap_or_default();
-            let hostname = info.map(|i| i.network.clone()).filter(|n| !n.is_empty()).unwrap_or(from_nm);
-            let pretty = info.map(|i| i.pretty.clone()).unwrap_or_default();
-            (hostname, pretty)
-        });
-        // A network name that isn't what the name suggests was chosen: it's kept.
-        let chosen = hostnamed::chosen_apart(&pretty, &hostname);
-        window.set_hostname_name_input(if pretty.is_empty() { hostname.clone() } else { pretty }.into());
-        window.set_hostname_input(hostname.into());
-        update(&weak, |app| {
-            app.hostname_open = true;
-            app.hostname_error.clear();
-            app.hostname_saving = false;
-            app.hostname_failure.clear();
-            app.hostname_edited = chosen;
+        // The names as they are now, read when the dialog opens: the System page's aren't read yet
+        // from Ctrl K or with F2 while the page loads, or are old (renamed elsewhere since), and
+        // Save writes both.
+        let weak = weak.clone();
+        std::thread::spawn(move || {
+            let (pretty, network) = system::names(std::path::Path::new("/"));
+            let w = weak.clone();
+            let _ = weak.upgrade_in_event_loop(move |window| {
+                let from_nm =
+                    APP.with(|app| app.borrow().snapshot.as_ref().map(|s| s.hostname.clone()).unwrap_or_default());
+                let (name, network, chosen) = hostnamed::rename_fields(&pretty, &network, &from_nm);
+                window.set_hostname_name_input(name.into());
+                window.set_hostname_input(network.into());
+                update(&w, |app| {
+                    app.hostname_open = true;
+                    app.hostname_error.clear();
+                    app.hostname_saving = false;
+                    app.hostname_failure.clear();
+                    app.hostname_edited = chosen;
+                });
+            });
         });
     });
     let weak = window.as_weak();

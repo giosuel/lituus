@@ -45,11 +45,13 @@ pub async fn access(system: Option<&Connection>) -> Access {
     }
 }
 
-fn refused(e: &zbus::Error) -> bool {
+/// polkit's refusal, by its D-Bus error name ("InteractiveAuthorizationRequired": no password
+/// prompt ran); the app words it.
+fn refused(e: &zbus::Error) -> Option<&'static str> {
     let s = e.to_string();
     ["NotPrivileged", "AccessDenied", "AuthFailed", "NotAuthorized", "InteractiveAuthorizationRequired"]
-        .iter()
-        .any(|k| s.contains(k))
+        .into_iter()
+        .find(|k| s.contains(k))
 }
 
 #[derive(Clone)]
@@ -70,7 +72,7 @@ impl PkHelper {
         let answer: Option<String> = proxy
             .call_with_flags(method, MethodFlags::AllowInteractiveAuth.into(), body)
             .await
-            .map_err(|e| if refused(&e) { Error::NotAllowed(String::new()) } else { Error::DBus(e) })?;
+            .map_err(|e| refused(&e).map_or(Error::DBus(e), |name| Error::NotAllowed(name.into())))?;
         match answer.unwrap_or_default() {
             e if e.is_empty() => Ok(()),
             e if e.to_lowercase().contains("not authorized") || e.to_lowercase().contains("forbidden") => {
@@ -103,7 +105,7 @@ impl PkHelper {
                 &(5i32, 0i32, vec!["usb"], Vec::<&str>::new()),
             )
             .await
-            .map_err(|e| if refused(&e) { Error::NotAllowed(String::new()) } else { Error::DBus(e) })?;
+            .map_err(|e| refused(&e).map_or(Error::DBus(e), |name| Error::NotAllowed(name.into())))?;
         let (error, fields) = reply.unwrap_or_default();
         if !error.is_empty() {
             return Err(Error::Ipp { status: 0, message: error });
