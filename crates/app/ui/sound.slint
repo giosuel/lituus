@@ -68,6 +68,9 @@ export component Slider inherits Focusable {
     in property <string> label;
     /// A mark across the track, such as 100 % when it goes higher, or the centre of a balance.
     in property <float> mark: -1;
+    /// A press or drag close to the mark lands on it (the balance's centre). Only the pointer's:
+    /// a key steps from the value exactly, or a step off the mark would snap back to it (R5-5).
+    in property <bool> snap;
     /// What the arrow keys move it by.
     in property <float> step: 0.05;
     /// Its value for a screen reader, if not a percentage ("300 ms").
@@ -94,16 +97,25 @@ export component Slider inherits Focusable {
     accessible-value: root.value-text != "" ? root.value-text : round(shown * 100) + " %";
     accessible-value-minimum: root.value-text != "" ? minimum : minimum * 100;
     accessible-value-maximum: root.value-text != "" ? maximum : maximum * 100;
+    // A step stops at the end, but never moves the other way: a volume above the top (120 % set
+    // elsewhere, with the sliders up to 100 %) stays where it is on a step up (R5-9).
+    pure function up(by: float) -> float { return min(max(root.maximum, root.value), root.value + by); }
+    pure function down(by: float) -> float { return max(min(root.minimum, root.value), root.value - by); }
+    // Where the pointer is on the track, as a value.
+    pure function at(x: length) -> float {
+        let v = root.minimum + clamp((x - track.x) / track.width, 0, 1) * (root.maximum - root.minimum);
+        return root.snap && abs(v - root.mark) < (root.maximum - root.minimum) * 0.03 ? root.mark : v;
+    }
     // Greyed out (Night light without hyprsunset), it doesn't move.
-    accessible-action-increment => { if root.enabled { root.moved(min(root.maximum, root.value + root.step)); } }
-    accessible-action-decrement => { if root.enabled { root.moved(max(root.minimum, root.value - root.step)); } }
+    accessible-action-increment => { if root.enabled { root.moved(root.up(root.step)); } }
+    accessible-action-decrement => { if root.enabled { root.moved(root.down(root.step)); } }
     key(event) => {
         // Alt+↑↓ and the like are the page's (moving a keyboard layout).
         if event.modifiers.alt || event.modifiers.control || !root.enabled { return reject; }
-        if event.text == Key.RightArrow || event.text == Key.UpArrow { root.moved(min(root.maximum, root.value + root.step)); return accept; }
-        if event.text == Key.LeftArrow || event.text == Key.DownArrow { root.moved(max(root.minimum, root.value - root.step)); return accept; }
-        if event.text == Key.PageUp { root.moved(min(root.maximum, root.value + root.step * 10)); return accept; }
-        if event.text == Key.PageDown { root.moved(max(root.minimum, root.value - root.step * 10)); return accept; }
+        if event.text == Key.RightArrow || event.text == Key.UpArrow { root.moved(root.up(root.step)); return accept; }
+        if event.text == Key.LeftArrow || event.text == Key.DownArrow { root.moved(root.down(root.step)); return accept; }
+        if event.text == Key.PageUp { root.moved(root.up(root.step * 10)); return accept; }
+        if event.text == Key.PageDown { root.moved(root.down(root.step * 10)); return accept; }
         if event.text == Key.Home { root.moved(root.minimum); return accept; }
         if event.text == Key.End { root.moved(root.maximum); return accept; }
         reject
@@ -147,13 +159,13 @@ export component Slider inherits Focusable {
                 // Then the arrow keys move it too; the ring is only for the keyboard.
                 Focus.keyboard = false;
                 root.focus();
-                root.local = root.minimum + clamp((self.mouse-x - track.x) / track.width, 0, 1) * (root.maximum - root.minimum);
+                root.local = root.at(self.mouse-x);
                 root.moved(root.local);
             }
         }
         moved => {
             if self.pressed {
-                root.local = root.minimum + clamp((self.mouse-x - track.x) / track.width, 0, 1) * (root.maximum - root.minimum);
+                root.local = root.at(self.mouse-x);
                 root.moved(root.local);
             }
         }
@@ -233,9 +245,10 @@ component OutputCard inherits ScrollCard {
                         minimum: -1;
                         maximum: 1;
                         mark: 0;
+                        snap: true;
                         value: root.page.out-balance;
                         y: (parent.height - self.height) / 2;
-                        moved(v) => { root.act("balance", "", abs(v) < 0.06 ? 0 : v); }
+                        moved(v) => { root.act("balance", "", v); }
                     }
                     Text { text: "R"; color: Theme.faint; font-size: Type.note; vertical-alignment: center; }
                 }
