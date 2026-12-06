@@ -185,6 +185,9 @@ pub struct Snapshot {
     /// "CUPS 2.4", from cupsd's Server header.
     pub server: String,
     pub printers: Vec<Printer>,
+    /// The queues cupsd made on its own while an app printed to a printer on the network: not
+    /// printers to manage, but their names are taken (one is named as the new printer would be).
+    pub temporary: Vec<String>,
     /// The user's default printer: theirs in ~/.cups/lpoptions, else the system's.
     pub default: Option<String>,
     pub jobs: Vec<Job>,

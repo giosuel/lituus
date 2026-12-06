@@ -602,8 +602,12 @@ fn found(state: &State) -> Vec<Found> {
     rows
 }
 
+/// The names a new queue can't have: the printers', and cupsd's temporary queues' (R1-2). A
+/// temporary queue is named as the new printer would be, and cups-pk-helper's PrinterAdd can't
+/// make it permanent: it would vanish minutes later.
 fn taken(state: &State) -> Vec<String> {
-    state.read.snapshot.printers.iter().map(|p| p.name.clone()).collect()
+    let snapshot = &state.read.snapshot;
+    snapshot.printers.iter().map(|p| p.name.clone()).chain(snapshot.temporary.iter().cloned()).collect()
 }
 
 fn local_paper() -> String {
@@ -1100,6 +1104,7 @@ pub(crate) mod tests {
         let mut state = State { loaded: true, ..State::default() };
         state.read.snapshot = Snapshot {
             server: "CUPS 2.4".into(),
+            temporary: Vec::new(),
             printers: vec![
                 printer("Brother", "Brother HL-L2350DW", "ipp://brother.local/ipp/print", Driver::Driverless),
                 printer("HP", "HP OfficeJet Pro 8020", "ipp://hp-officejet.local/ipp/print", Driver::Driverless),
@@ -1300,6 +1305,15 @@ pub(crate) mod tests {
         );
         assert_eq!(v.add_rows.row_data(2).unwrap().note, "Install splix first");
         assert_eq!(v.driver_link, lituus_print::drivers::OPENPRINTING);
+    }
+
+    /// A new printer isn't named as one of cupsd's temporary queues, which would stay temporary
+    /// and go minutes later (R1-2).
+    #[test]
+    fn a_new_printer_isnt_named_as_a_temporary_queue() {
+        let mut state = sample();
+        state.read.snapshot.temporary = vec!["Canon_TS5300_series".into()];
+        assert_eq!(lituus_print::queue_name("Canon TS5300 series", &taken(&state)), "Canon_TS5300_series_2");
     }
 
     /// The page opened while a read runs: the read after it still probes (C1-8).
