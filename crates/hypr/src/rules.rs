@@ -235,6 +235,115 @@ pub fn file(lua: bool, profile: Option<&str>, monitors: &[MonitorRule], workspac
     out
 }
 
+/// The Displays part of a hyprlang file (lituus.conf) as Lua, for when Hyprland moves to
+/// hyprland.lua (R2-4): its rules read back and written with `file`. None when it has a line
+/// `file` doesn't write (an edit by hand, or an older Lituus's), so nothing is dropped unsaid.
+pub fn conf_to_lua(text: &str) -> Option<String> {
+    let (profile, monitors, workspaces) = parse_hyprlang(text)?;
+    crate::config::same_lines(text, &file(false, profile.as_deref(), &monitors, &workspaces))
+        .then(|| file(true, profile.as_deref(), &monitors, &workspaces))
+}
+
+/// The profile, monitor rules and workspace rules in a hyprlang part `file` wrote.
+fn parse_hyprlang(text: &str) -> Option<(Option<String>, Vec<MonitorRule>, Vec<WorkspaceRule>)> {
+    let mut profile = None;
+    let mut monitors: Vec<MonitorRule> = Vec::new();
+    let mut workspaces = Vec::new();
+    let unescape = |s: &str| s.trim().replace("##", "#");
+    for line in text.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix("# Profile: ") {
+            profile = Some(name.to_owned());
+            continue;
+        }
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (key, value) = line.split_once('=')?;
+        let fields: Vec<String> = value.split(',').map(unescape).collect();
+        match key.trim() {
+            "monitor" => match fields.get(1).map(String::as_str) {
+                Some("disable") if fields.len() == 2 => monitors.push(MonitorRule {
+                    output: fields[0].clone(),
+                    disabled: true,
+                    mode: Mode::default(),
+                    x: 0,
+                    y: 0,
+                    scale: 1.0,
+                    transform: 0,
+                    mirror: None,
+                    ten_bit: false,
+                    cm: "srgb".into(),
+                    sdr_brightness: 1.0,
+                    sdr_saturation: 1.0,
+                    vrr: None,
+                    reserved: [0; 4],
+                }),
+                Some("addreserved") if fields.len() == 6 => {
+                    let n = |i: usize| fields[i].parse::<i32>().ok();
+                    let rule = monitors.iter_mut().rev().find(|r| r.output == fields[0])?;
+                    // Top, bottom, left, right.
+                    rule.reserved = [n(2)?, n(5)?, n(3)?, n(4)?];
+                }
+                _ => monitors.push(monitor_rule(&fields)?),
+            },
+            "workspace" => {
+                let monitor = fields.get(1)?.strip_prefix("monitor:")?.to_owned();
+                let mut rule =
+                    WorkspaceRule { workspace: fields[0].clone(), monitor, default: false, persistent: false };
+                for f in &fields[2..] {
+                    match f.as_str() {
+                        "default:true" => rule.default = true,
+                        "persistent:true" => rule.persistent = true,
+                        _ => return None,
+                    }
+                }
+                workspaces.push(rule);
+            }
+            _ => return None,
+        }
+    }
+    Some((profile, monitors, workspaces))
+}
+
+/// `OUTPUT, MODE, XxY, SCALE` and the pairs after it, as `MonitorRule::hyprlang` writes them.
+fn monitor_rule(fields: &[String]) -> Option<MonitorRule> {
+    let [output, mode, position, scale, rest @ ..] = fields else { return None };
+    let (x, y) = position.split_once('x')?;
+    let mut rule = MonitorRule {
+        output: output.clone(),
+        disabled: false,
+        mode: Mode::parse(mode)?,
+        x: x.parse().ok()?,
+        y: y.parse().ok()?,
+        scale: scale.parse().ok()?,
+        transform: 0,
+        mirror: None,
+        ten_bit: false,
+        cm: "srgb".into(),
+        sdr_brightness: 1.0,
+        sdr_saturation: 1.0,
+        vrr: None,
+        reserved: [0; 4],
+    };
+    if rest.len() % 2 != 0 {
+        return None;
+    }
+    for pair in rest.chunks(2) {
+        let value = &pair[1];
+        match pair[0].as_str() {
+            "transform" => rule.transform = value.parse().ok()?,
+            "mirror" => rule.mirror = Some(value.clone()),
+            "bitdepth" => rule.ten_bit = value == "10",
+            "cm" => rule.cm = value.clone(),
+            "sdrbrightness" => rule.sdr_brightness = value.parse().ok()?,
+            "sdrsaturation" => rule.sdr_saturation = value.parse().ok()?,
+            "vrr" => rule.vrr = Some(value.parse().ok()?),
+            _ => return None,
+        }
+    }
+    Some(rule)
+}
+
 /// What a monitor rule in Lituus's file sets that Hyprland doesn't report back, and whether it
 /// turns the monitor off.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -507,6 +616,53 @@ mod tests {
             assert_eq!(back[2].output, rules[2].output);
             assert!(back[3].off && !back[2].off, "lua: {lua}");
         }
+    }
+
+    /// The Displays part of lituus.conf comes over to Lua with everything it sets (R2-4): read
+    /// back from what `file` writes for hyprlang, and written again for Lua.
+    #[test]
+    fn a_hyprlang_part_comes_over_to_lua() {
+        let all = monitors();
+        let mut rules: Vec<MonitorRule> = all.iter().map(|m| MonitorRule::from_monitor(m, &all)).collect();
+        rules[1].ten_bit = true;
+        rules[1].cm = "hdr".into();
+        rules[1].sdr_brightness = 1.2;
+        rules[1].sdr_saturation = 0.98;
+        rules[1].vrr = Some(2);
+        rules[2].transform = 1;
+        rules[2].reserved = [40, 0, 12, 0];
+        rules[2].x = -1920;
+        rules[3].mirror = Some(rules[1].output.clone());
+        rules.push(MonitorRule { output: "DP-9".into(), disabled: true, ..rules[0].clone() });
+        let workspaces = vec![
+            WorkspaceRule { workspace: "1".into(), monitor: rules[1].output.clone(), default: true, persistent: true },
+            WorkspaceRule { workspace: "4".into(), monitor: "DP-3".into(), default: false, persistent: false },
+        ];
+        let conf = file(false, Some("Desk #2"), &rules, &workspaces);
+        let lua = conf_to_lua(&conf).unwrap();
+        // A disabled rule keeps only its output and "off", in both.
+        let disabled = MonitorRule {
+            output: "DP-9".into(),
+            disabled: true,
+            mode: Mode::default(),
+            x: 0,
+            y: 0,
+            scale: 1.0,
+            transform: 0,
+            mirror: None,
+            ten_bit: false,
+            cm: "srgb".into(),
+            sdr_brightness: 1.0,
+            sdr_saturation: 1.0,
+            vrr: None,
+            reserved: [0; 4],
+        };
+        rules[4] = disabled;
+        assert_eq!(lua, file(true, Some("Desk #2"), &rules, &workspaces));
+        // A line it doesn't write: not carried over, rather than dropped.
+        assert_eq!(conf_to_lua(&format!("{conf}monitor = DP-1, preferred, auto, 1, foo, bar\n")), None);
+        assert_eq!(conf_to_lua(&format!("{conf}decoration {{\n    rounding = 4\n}}\n")), None);
+        assert_eq!(conf_to_lua(&format!("{conf}workspace = 2, monitor:DP-3, gapsin:3\n")), None);
     }
 
     #[test]

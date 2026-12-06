@@ -310,7 +310,11 @@ fn auto_switch(weak: &slint::Weak<MainWindow>, state: &mut State) {
     state.store.workspaces = ws;
     save_store(state);
     send(weak, state, changed, send_ws, unbind);
-    if let Some(file) = &state.file {
+    // Not over a Displays part still in lituus.conf that couldn't be carried over to lituus.lua
+    // (R2-4): only the user resolves that, or its lines would go to .bak behind their back.
+    if let Some(file) = &state.file
+        && !(file.lua && crate::setup::left_in_conf(&file.dir, SECTION))
+    {
         // The monitors the profile has off are off by choice.
         let off: Vec<String> = rules.iter().filter(|r| r.disabled).map(|r| r.output.clone()).collect();
         let text = state.text_with(&rules, &off);
@@ -2531,6 +2535,35 @@ mod tests {
         assert!(text.contains(r#"position = "6338x2393""#), "{text}");
         assert_eq!(lituus_hypr::section(&text, "Input").as_deref(), Some(input.as_str()));
         assert_eq!(lituus_hypr::section(&text, "Displays"), st.saved);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A profile switching on hotplug doesn't write the Displays part while lituus.conf still has
+    /// one that couldn't be carried over to lituus.lua (R2-4): that would resolve it without the
+    /// user, and lituus.conf would go to .bak at the next start. The profile still applies.
+    #[test]
+    fn switching_on_hotplug_leaves_a_part_left_in_lituus_conf() {
+        let (mut st, dir) = state_in("left-hotplug");
+        act(&weak(), &mut st, "profile-save", "Desk", 0.0);
+        let file = ConfigFile::new(&dir, true);
+        let input = lituus_hypr::InputSettings::default().file(true);
+        file.write(&input).unwrap();
+        let conf = "# Written by Lituus (Displays). Change it in Lituus: edits made here are overwritten.\n\n\
+                    monitor = DP-3, 2560x1440@144, 0x0, 1\nmonitor = DP-3, bitdepth, 10 # mine\n";
+        std::fs::write(dir.join("lituus.conf"), conf).unwrap();
+        let mut moved = fixture();
+        moved[2].x += 100;
+        reread(&mut st, &moved);
+        auto_switch(&weak(), &mut st);
+        assert_eq!(file.read_section(SECTION), None);
+        assert_eq!(file.read_section("Input").as_deref(), Some(input.as_str()));
+        assert_eq!(std::fs::read_to_string(dir.join("lituus.conf")).unwrap(), conf);
+        assert!(crate::setup::left_in_conf(&dir, SECTION));
+        // With nothing left in lituus.conf, it's written as before.
+        std::fs::remove_file(dir.join("lituus.conf")).unwrap();
+        reread(&mut st, &moved);
+        auto_switch(&weak(), &mut st);
+        assert!(file.read_section(SECTION).is_some());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

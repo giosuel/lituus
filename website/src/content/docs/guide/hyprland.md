@@ -34,6 +34,13 @@ notice adds the line for you. It shows the line and the file first, keeps a copy
 Hyprland reload. A config that's a link into your dotfiles stays a link. This is the only time
 Lituus writes to your config, and only after you confirm.
 
+When you move from `hyprland.conf` to `hyprland.lua`, Lituus carries its settings over the next
+time it starts: each page's part of `lituus.conf` is written to `lituus.lua` the way that page
+writes it for Lua, and `lituus.conf` is kept as `lituus.conf.bak`. Each page says what came over.
+A part with lines Lituus didn't write (changed by hand) isn't carried over: it stays in
+`lituus.conf`, and its page says to set it again. Your new `hyprland.lua` still needs the line
+`require("lituus")`; **Set up…** adds it.
+
 Once your config loads Lituus's file, three keys from [Accessibility](/guide/accessibility/#zoom)
 work too, whether you use that page or not: <kbd>Super</kbd> <kbd>=</kbd> and
 <kbd>Super</kbd> <kbd>-</kbd> zoom in and out, and <kbd>Super</kbd> <kbd>Alt</kbd> <kbd>S</kbd>

@@ -418,6 +418,24 @@ pub(crate) fn pids(name: &str) -> Vec<u32> {
 
 /// The lid's and the power button's binds, for Lituus's file.
 pub fn binds(state: &State, lua: bool) -> String {
+    let lid = [&state.lid_battery, &state.lid_plugged, &state.lid_external]
+        .iter()
+        .any(|c| !c.is_empty() && c.as_str() != "nothing");
+    binds_for(lid, &state.power_key, lua)
+}
+
+/// The page's part of lituus.conf as Lua, for when Hyprland moves to hyprland.lua (R2-4): the
+/// choices whose hyprlang part it is, written again. None for a part `binds` didn't write.
+pub fn conf_to_lua(text: &str) -> Option<String> {
+    [false, true]
+        .into_iter()
+        .flat_map(|lid| ["", "suspend", "poweroff"].map(|key| (lid, key)))
+        .find(|(lid, key)| lituus_hypr::same_lines(text, &binds_for(*lid, key, false)))
+        .map(|(lid, key)| binds_for(lid, key, true))
+}
+
+/// The binds: the lid's (`lid`: some lid choice does something), and the power key's.
+fn binds_for(lid: bool, power_key: &str, lua: bool) -> String {
     // The header names the part, so the next write replaces it (lituus_hypr::with_section).
     let comment = if lua { "--" } else { "#" };
     let mut lines =
@@ -433,13 +451,10 @@ pub fn binds(state: &State, lua: bool) -> String {
             format!("bindl = , {keys}, exec, {command}")
         });
     };
-    if [&state.lid_battery, &state.lid_plugged, &state.lid_external]
-        .iter()
-        .any(|c| !c.is_empty() && c.as_str() != "nothing")
-    {
+    if lid {
         bind("switch:on:Lid Switch", "lituus --lid");
     }
-    match state.power_key.as_str() {
+    match power_key {
         "suspend" => bind("XF86PowerOff", "systemctl suspend"),
         "poweroff" => bind("XF86PowerOff", "systemctl poweroff"),
         _ => {}

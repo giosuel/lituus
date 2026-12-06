@@ -9,7 +9,7 @@ import { Theme, Type, Size } from "theme.slint";
 import { Icon } from "icons.slint";
 import { Button, IconButton, AddButton, Switch, CardTitle, SectionLabel, Scroll, Focusable, Focus, Notice } from "controls.slint";
 import { Segmented, Select, TextField, Modal , DialogTitle, DialogButtons} from "dialogs.slint";
-import { Hero, HeroSubject, HeroInfo, Card, ScrollCard, SettingRow, LoadBanner, EmptyState } from "shell.slint";
+import { Hero, HeroSubject, HeroInfo, Card, ScrollCard, SettingRow, LoadBanner, EmptyState, CarriedNotice, Setup } from "shell.slint";
 import { Slider } from "sound.slint";
 
 /// A row of the Mouse & touchpad list. id: "mouse", "touchpad", or "dev:" and the device's name.
@@ -440,6 +440,7 @@ export component KeyboardPage inherits VerticalLayout {
         }
     }
     if root.view.bar.not-loaded && root.view.state == "list": LoadBanner { }
+    if root.view.state == "list" && Setup.carried.input.text != "": CarriedNotice { field: "input"; note: Setup.carried.input; }
     if root.view.state == "list" && (root.view.bar.tone == "danger" || root.view.bar.tone == "warn"): BarBanners {
         bar: root.view.bar;
         act(verb) => { root.act(verb, "", 0); }
@@ -544,6 +545,7 @@ export component MousePage inherits VerticalLayout {
         }
     }
     if root.view.bar.not-loaded && root.view.state == "list": LoadBanner { }
+    if root.view.state == "list" && Setup.carried.input.text != "": CarriedNotice { field: "input"; note: Setup.carried.input; }
     if root.view.state == "list" && (root.view.bar.tone == "danger" || root.view.bar.tone == "warn"): BarBanners {
         bar: root.view.bar;
         act(verb) => { root.act(verb, "", 0); }

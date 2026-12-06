@@ -143,6 +143,17 @@ pub fn text(mine: &[Mine], lua: bool) -> String {
     out
 }
 
+/// Lituus's part of lituus.conf as Lua, for when Hyprland moves to hyprland.lua (R2-4): read back
+/// and written again. None when a line isn't one `text` writes, or a bind Lua can't take.
+pub fn conf_to_lua(conf: &str, file: &Path) -> Option<String> {
+    let mine = parse(conf, file, false);
+    let lua_too = mine.iter().all(|m| match m {
+        Mine::Over { bind: Some(bind), .. } | Mine::Added { bind, .. } => bind.to_lua().is_some(),
+        Mine::Over { bind: None, .. } => true,
+    });
+    (lua_too && lituus_hypr::same_lines(conf, &conf_text(&mine))).then(|| text(&mine, true))
+}
+
 // ---- the dialog's actions ----------------------------------------------------------------------
 
 /// What an action needs besides itself.

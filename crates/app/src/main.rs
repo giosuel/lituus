@@ -371,6 +371,8 @@ fn main() -> Result<(), slint::PlatformError> {
     connect_callbacks(&window);
     connect_focus(&window);
     setup::connect(&window);
+    // Before the pages read Lituus's file: Hyprland may have moved to hyprland.lua.
+    setup::carry_over(&window);
     connect_palette(&window);
     apply_theme(&window);
     render(&window);

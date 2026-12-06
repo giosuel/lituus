@@ -229,6 +229,25 @@ fn sections(text: &str) -> Vec<(Option<String>, String)> {
     parts
 }
 
+/// The file's parts, in order: the page that wrote each ("Displays"; none for the lines before
+/// the first), and its text.
+pub fn sections_of(text: &str) -> Vec<(Option<String>, String)> {
+    sections(text)
+}
+
+/// Whether two parts make the same lines, but for blank ones and comments (`#`, `--`): a part
+/// read back and written again says all it said, so nothing was lost on the way.
+pub fn same_lines(a: &str, b: &str) -> bool {
+    let lines = |t: &str| -> Vec<String> {
+        t.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("--"))
+            .map(str::to_owned)
+            .collect()
+    };
+    lines(a) == lines(b)
+}
+
 /// The part the page `name` wrote, if the file has one.
 pub fn section(text: &str, name: &str) -> Option<String> {
     sections(text).into_iter().find(|(page, _)| page.as_deref() == Some(name)).map(|(_, text)| text)

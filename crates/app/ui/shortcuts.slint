@@ -6,7 +6,7 @@ import { Theme, Type, Size } from "theme.slint";
 import { Icon } from "icons.slint";
 import { Button, Switch, SectionLabel, Notice, Scroll, Focusable, Focus } from "controls.slint";
 import { TextField, Select, CheckBox, Modal, DialogTitle, DialogButtons, MenuKeys, MenuItem } from "dialogs.slint";
-import { Hero, HeroSubject, HeroInfo, Card, EmptyState, LoadBanner } from "shell.slint";
+import { Hero, HeroSubject, HeroInfo, Card, EmptyState, LoadBanner, CarriedNotice, Setup } from "shell.slint";
 
 /// A row of the table, or a group's label above its rows (`label` set, the rest empty). id: what
 /// `act` is told the row is ("c3", "a0"; empty for one only Hyprland has). unread: Lua that
@@ -726,6 +726,7 @@ export component ShortcutsPage inherits VerticalLayout {
         }
     }
     if root.view.state == "list" && root.view.not-loaded: LoadBanner { }
+    if root.view.state == "list" && Setup.carried.shortcuts.text != "": CarriedNotice { field: "shortcuts"; note: Setup.carried.shortcuts; }
     if root.view.state == "list" && root.view.banner-title != "": Rectangle {
         height: banner.preferred-height;
         copy-field := TextInput { visible: false; text: root.view.load-line; read-only: true; }

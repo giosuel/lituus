@@ -6,7 +6,7 @@ import { Theme, Type, Size } from "theme.slint";
 import { Icon } from "icons.slint";
 import { Switch, CardTitle, CardFooter, Notice, Scroll } from "controls.slint";
 import { Select, Segmented } from "dialogs.slint";
-import { Hero, HeroSubject, HeroInfo, Card, ScrollCard, SettingRow, EmptyState, LoadBanner, SetupButton } from "shell.slint";
+import { Hero, HeroSubject, HeroInfo, Card, ScrollCard, SettingRow, EmptyState, LoadBanner, SetupButton, CarriedNotice, Setup } from "shell.slint";
 
 /// A device's battery: icon, name, how it's connected (or Charging), and the charge (0 to 1).
 export struct PowerDevice { icon: string, name: string, sub: string, percent: float }
@@ -287,6 +287,7 @@ export component PowerPage inherits VerticalLayout {
     if root.page.not-loaded && root.page.state == "list": LoadBanner {
         text: "The lid and the power button you choose here are lost when Hyprland restarts.";
     }
+    if root.page.state == "list" && Setup.carried.power.text != "": CarriedNotice { field: "power"; note: Setup.carried.power; }
     body := Scroll {
         property <bool> two-columns: self.width >= 880px;
         min-width: 0;

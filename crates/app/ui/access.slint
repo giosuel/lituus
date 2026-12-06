@@ -5,7 +5,7 @@
 import { Theme, Type, Size } from "theme.slint";
 import { Switch, CardTitle, CardFooter, Notice, Scroll } from "controls.slint";
 import { Select } from "dialogs.slint";
-import { Hero, HeroSubject, HeroInfo, Card, ScrollCard, SettingRow, EmptyState, LoadBanner } from "shell.slint";
+import { Hero, HeroSubject, HeroInfo, Card, ScrollCard, SettingRow, EmptyState, LoadBanner, CarriedNotice, Setup } from "shell.slint";
 import { Slider } from "sound.slint";
 
 /// state: "loading" or "list".
@@ -176,6 +176,7 @@ export component AccessPage inherits VerticalLayout {
     if root.page.not-loaded && root.page.state == "list": LoadBanner {
         text: "Reduce motion, the zoom and their keys are lost when Hyprland restarts.";
     }
+    if root.page.state == "list" && Setup.carried.access.text != "": CarriedNotice { field: "access"; note: Setup.carried.access; }
     body := Scroll {
         property <bool> two-columns: self.width >= 880px;
         min-width: 0;
