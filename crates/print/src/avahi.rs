@@ -44,15 +44,12 @@ pub enum Event {
     AllForNow,
 }
 
-/// Avahi runs (or starts when asked).
+/// Avahi answers: it runs, or the bus started it for this call. That its name can be activated
+/// says nothing: Arch installs Avahi with CUPS and leaves it disabled, where the name is
+/// activatable and starting it fails.
 pub async fn running(conn: &Connection) -> bool {
-    let Ok(dbus) = zbus::fdo::DBusProxy::new(conn).await else { return false };
-    if let Ok(name) = NAME.try_into()
-        && dbus.name_has_owner(name).await.unwrap_or(false)
-    {
-        return true;
-    }
-    dbus.list_activatable_names().await.map(|n| n.iter().any(|n| n.as_str() == NAME)).unwrap_or(false)
+    // Ping: every service answers it, the mocks included, and it starts Avahi where the bus can.
+    conn.call_method(Some(NAME), "/", Some("org.freedesktop.DBus.Peer"), "Ping", &()).await.is_ok()
 }
 
 fn txt(records: Vec<Vec<u8>>) -> HashMap<String, String> {

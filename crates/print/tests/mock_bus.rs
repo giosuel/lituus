@@ -1,4 +1,4 @@
-//! The cups-pk-helper fallback, cupsd's change signals and Avahi's printers against python-dbusmock on
+//! Changes through cups-pk-helper, cupsd's change signals and Avahi's printers against python-dbusmock on
 //! a private bus. Needs dbus-daemon and
 //! python-dbusmock, so it runs only with LITUUS_DBUSMOCK=1 (scripts/test.sh and CI set it).
 
@@ -6,7 +6,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use lituus_print::pkhelper::{self, PkHelper};
-use lituus_print::{Defaults, Error};
+use lituus_print::{Access, Admin, Client, Defaults, Error, NewPrinter};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use zbus::Connection;
@@ -62,6 +62,10 @@ async fn bus(with_helper: bool) -> Option<Bus> {
             ("PrinterDelete", "s", "''"),
             ("PrinterAddOptionDefault", "ssas", "''"),
             ("PrinterAdd", "sssss", "''"),
+            ("PrinterSetEnabled", "sb", "''"),
+            ("PrinterSetAcceptJobs", "sbs", "''"),
+            ("PrinterSetShared", "sb", "''"),
+            ("PrinterSetInfo", "ss", "''"),
             ("JobCancelPurge", "ib", "'Not authorized'"),
         ] {
             let _: () = b.call(MOCK, "AddMethod", &(pkhelper::NAME, name, sig, "s", format!("ret = {answer}"))).await;
@@ -83,6 +87,12 @@ impl Bus {
         let conn = self.connect().await;
         let reply = conn.call_method(Some(pkhelper::NAME), "/", Some(iface), method, body).await.unwrap();
         reply.body().deserialize().unwrap()
+    }
+
+    /// cups-pk-helper's `method` answers `answer` from now on.
+    async fn answer(&self, method: &str, signature: &str, answer: &str) {
+        let _: () =
+            self.call(MOCK, "AddMethod", &(pkhelper::NAME, method, signature, "s", format!("ret = {answer}"))).await;
     }
 
     async fn calls(&self, method: &str) -> Vec<Vec<OwnedValue>> {
@@ -119,13 +129,89 @@ async fn changes_go_through_cups_pk_helper() {
         assert_eq!((printer.as_str(), option.as_str(), values.as_slice()), ("Office", o, &[v.to_string()][..]));
     }
 
-    pk.add("New", "ipp://printer.local/ipp/print", "everywhere", "New printer", "").await.unwrap();
+    pk.add(&new()).await.unwrap();
     let added = &b.calls("PrinterAdd").await[0];
     assert_eq!((text(&added[0]), text(&added[2])), ("New".to_string(), "everywhere".to_string()));
 
     // cups-pk-helper answers with the error's text.
     let got = pk.cancel(7).await;
     assert!(matches!(got, Err(Error::NotAllowed(_))), "{got:?}");
+}
+
+fn new() -> NewPrinter {
+    NewPrinter {
+        name: "New".into(),
+        uri: "ipp://printer.local/ipp/print".into(),
+        ppd: "everywhere".into(),
+        info: "New printer".into(),
+        location: String::new(),
+    }
+}
+
+fn flag(v: &OwnedValue) -> Option<bool> {
+    v.try_clone().ok().and_then(|v| bool::try_from(v).ok())
+}
+
+/// The way changes are made, through cups-pk-helper: with no cupsd to read from (the new
+/// queue's paper is skipped).
+async fn helper(b: &Bus) -> Admin {
+    let admin = Admin::helper(Client::new("/nonexistent/cups.sock", "anna"), PkHelper::new(b.connect().await));
+    assert_eq!(admin.access(), Access::PkHelper);
+    admin
+}
+
+/// cupsd makes a new queue stopped, refusing jobs and shared, and cups-pk-helper's PrinterAdd
+/// leaves it so (checked on CUPS 2.4.20: `lp` answers "not accepting jobs"). A printer added
+/// through the helper must be as ready as one added through the socket: enabled, taking jobs
+/// and not shared (R1-1).
+#[tokio::test]
+async fn a_printer_added_through_cups_pk_helper_is_ready_to_print() {
+    let Some(b) = bus(true).await else { return };
+    helper(&b).await.add(&new(), "iso_a4_210x297mm").await.unwrap();
+    for (method, want) in [("PrinterSetEnabled", true), ("PrinterSetAcceptJobs", true), ("PrinterSetShared", false)] {
+        let calls = b.calls(method).await;
+        let got: Vec<(String, Option<bool>)> = calls.iter().map(|a| (text(&a[0]), flag(&a[1]))).collect();
+        assert_eq!(got, [("New".to_string(), Some(want))], "{method}");
+    }
+    assert!(b.calls("PrinterDelete").await.is_empty());
+}
+
+/// A step after PrinterAdd refused (the password prompt cancelled, say): the queue goes again
+/// rather than stay paused, refusing jobs and shared, and the refusal is the answer.
+#[tokio::test]
+async fn a_refused_step_takes_the_half_added_printer_away() {
+    let Some(b) = bus(true).await else { return };
+    b.answer("PrinterSetAcceptJobs", "sbs", "'Not authorized'").await;
+    let got = helper(&b).await.add(&new(), "iso_a4_210x297mm").await;
+    assert!(matches!(got, Err(Error::NotAllowed(_))), "{got:?}");
+    assert_eq!(b.calls("PrinterSetEnabled").await.len(), 1);
+    assert!(b.calls("PrinterSetShared").await.is_empty());
+    let removed: Vec<String> = b.calls("PrinterDelete").await.iter().map(|a| text(&a[0])).collect();
+    assert_eq!(removed, ["New"]);
+}
+
+/// PrinterAdd itself refused: nothing was added, so nothing more is asked.
+#[tokio::test]
+async fn a_refused_add_asks_nothing_more() {
+    let Some(b) = bus(true).await else { return };
+    b.answer("PrinterAdd", "sssss", "'Not authorized'").await;
+    let got = helper(&b).await.add(&new(), "iso_a4_210x297mm").await;
+    assert!(matches!(got, Err(Error::NotAllowed(_))), "{got:?}");
+    for method in ["PrinterSetEnabled", "PrinterSetAcceptJobs", "PrinterSetShared", "PrinterDelete"] {
+        assert!(b.calls(method).await.is_empty(), "{method}");
+    }
+}
+
+/// The other changes go to cups-pk-helper too: a name, another user's job.
+#[tokio::test]
+async fn the_helpers_way_names_printers_and_cancels_jobs() {
+    let Some(b) = bus(true).await else { return };
+    let admin = helper(&b).await;
+    admin.set_info("New", "Brother HL-L2350DW").await.unwrap();
+    let set: Vec<(String, String)> =
+        b.calls("PrinterSetInfo").await.iter().map(|a| (text(&a[0]), text(&a[1]))).collect();
+    assert_eq!(set, [("New".to_string(), "Brother HL-L2350DW".to_string())]);
+    assert!(matches!(admin.cancel(7).await, Err(Error::NotAllowed(_))));
 }
 
 #[tokio::test]
@@ -148,6 +234,47 @@ async fn cupsds_signals_are_changes() {
         .await;
     let got = tokio::time::timeout(Duration::from_secs(5), changes.next()).await;
     assert!(matches!(got, Ok(Some(()))), "{got:?}");
+}
+
+/// Avahi installed but not started, as on Arch (it comes with CUPS; its bus name can be activated,
+/// but the unit behind it isn't enabled): the name is activatable, yet nothing answers. That isn't
+/// "running", and the Add dialog must say how to start it (R1-3).
+#[tokio::test]
+async fn avahi_that_cant_be_started_isnt_running() {
+    if std::env::var("LITUUS_DBUSMOCK").as_deref() != Ok("1") {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("lituus-print-avahi-off-{}", std::process::id()));
+    let services = dir.join("services");
+    std::fs::create_dir_all(&services).unwrap();
+    std::fs::write(
+        services.join("org.freedesktop.Avahi.service"),
+        "[D-BUS Service]\nName=org.freedesktop.Avahi\nExec=/bin/false\n",
+    )
+    .unwrap();
+    let config = format!(
+        "<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><servicedir>{}</servicedir>\
+         <policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/>\
+         <allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>",
+        services.display()
+    );
+    std::fs::write(dir.join("bus.conf"), config).unwrap();
+    let mut daemon = Command::new("dbus-daemon")
+        .arg(format!("--config-file={}", dir.join("bus.conf").display()))
+        .args(["--nofork", "--print-address=1"])
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("dbus-daemon runs");
+    let mut line = String::new();
+    BufReader::new(daemon.stdout.take().unwrap()).read_line(&mut line).await.unwrap();
+    let conn = zbus::connection::Builder::address(line.trim()).unwrap().build().await.unwrap();
+    // The bus offers to start it, as Arch's does.
+    let dbus = zbus::fdo::DBusProxy::new(&conn).await.unwrap();
+    let names = dbus.list_activatable_names().await.unwrap();
+    assert!(names.iter().any(|n| n.as_str() == "org.freedesktop.Avahi"), "{names:?}");
+    assert!(!lituus_print::avahi::running(&conn).await);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A mock Avahi: ServiceBrowserPrepare gives a browser whose Start announces one printer.

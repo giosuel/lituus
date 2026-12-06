@@ -259,18 +259,24 @@ impl Client {
         Ok((proto::parse(&resp.body)?, server))
     }
 
-    async fn printers_and_server(&self) -> Result<(Vec<Printer>, String), Error> {
+    /// The printers, the names of cupsd's temporary queues, and the server's name.
+    async fn printers_and_server(&self) -> Result<(Vec<Printer>, Vec<String>, String), Error> {
         let req = Request::new(Operation::CupsGetPrinters, None, &self.user).wanted(PRINTER_ATTRS);
         let (a, server) = self.answer("/", &req, b"", READ).await?;
         // With no printers, cupsd answers "not found" ("No destinations added.") rather than with
         // an empty list.
         if a.status == NOT_FOUND {
-            return Ok((Vec::new(), server));
+            return Ok((Vec::new(), Vec::new(), server));
         }
         let a = a.checked()?;
         let mut list: Vec<Printer> = a.of(DelimiterTag::PrinterAttributes).filter_map(printer_from).collect();
         list.sort_by_key(|p| p.title().to_lowercase());
-        Ok((list, server))
+        let temporary = a
+            .of(DelimiterTag::PrinterAttributes)
+            .filter(|g| g.bool("printer-is-temporary").unwrap_or(false))
+            .filter_map(|g| g.text("printer-name"))
+            .collect();
+        Ok((list, temporary, server))
     }
 
     pub async fn printers(&self) -> Result<Vec<Printer>, Error> {
@@ -308,14 +314,14 @@ impl Client {
 
     /// The printers, the user's default and the jobs, read afresh.
     pub async fn snapshot(&self) -> Result<Snapshot, Error> {
-        let (printers, server) = self.printers_and_server().await?;
+        let (printers, temporary, server) = self.printers_and_server().await?;
         let own = lpoptions::read_default().filter(|d| printers.iter().any(|p| &p.name == d));
         let default = match own {
             Some(d) => Some(d),
             None => self.server_default().await?,
         };
         let jobs = self.jobs().await?;
-        Ok(Snapshot { server, printers, default, jobs })
+        Ok(Snapshot { server, printers, temporary, default, jobs })
     }
 
     /// Cancels a job: the user's own always; others' only as an admin.
@@ -334,8 +340,8 @@ impl Client {
         Ok(a.of(DelimiterTag::JobAttributes).find_map(|g| g.int("job-id")).unwrap_or(0))
     }
 
-    /// Removes a printer (admins only).
-    pub async fn remove(&self, name: &str) -> Result<(), Error> {
+    /// Removes a printer (admins only; see [`crate::Admin`]).
+    pub(crate) async fn remove(&self, name: &str) -> Result<(), Error> {
         let req = Request::new(Operation::CupsDeletePrinter, Some(&printer_uri(name)), &self.user);
         self.call("/admin/", &req, b"", READ).await.map(drop)
     }
@@ -369,7 +375,7 @@ impl Client {
 
     /// New defaults for what the printer prints (admins only): the IPP `*-default` attributes and
     /// the PPD's defaults in one request, so apps that read either agree.
-    pub async fn set_options(&self, name: &str, d: &Defaults) -> Result<(), Error> {
+    pub(crate) async fn set_options(&self, name: &str, d: &Defaults) -> Result<(), Error> {
         let mut req = Request::new(Operation::CupsAddModifyPrinter, Some(&printer_uri(name)), &self.user);
         if let Some(m) = &d.media {
             req = req.printer("media-default", proto::keyword(m));
@@ -402,10 +408,10 @@ impl Client {
         self.call("/admin/", &req, &document, READ).await.map(drop)
     }
 
-    /// Adds a printer (admins only): `ppd` is a driver's name, or "everywhere" for a driverless
-    /// one, which cupsd asks the printer about itself. Not shared on the network; the paper is
-    /// the one this computer's locale uses, when the printer has it.
-    pub async fn add(&self, new: &NewPrinter, paper: &str) -> Result<(), Error> {
+    /// Adds a printer (admins only), in one request: ready to print and taking jobs, not shared
+    /// on the network, and permanent. `ppd` is a driver's name, or "everywhere" for a driverless
+    /// one, which cupsd asks the printer about itself. The paper is [`crate::Admin::add`]'s.
+    pub(crate) async fn add(&self, new: &NewPrinter) -> Result<(), Error> {
         let req = Request::new(Operation::CupsAddModifyPrinter, Some(&printer_uri(&new.name)), &self.user)
             .printer("device-uri", proto::uri(&new.uri))
             // A name, not a keyword: as a keyword cupsd quietly makes a raw queue.
@@ -414,27 +420,22 @@ impl Client {
             .printer("printer-location", proto::text(&new.location))
             .printer("printer-is-accepting-jobs", IppValue::Boolean(true))
             .printer("printer-state", IppValue::Enum(3))
-            .printer("printer-is-shared", IppValue::Boolean(false));
-        self.call("/admin/", &req, b"", ADD).await?;
-        if let Ok(o) = self.options(&new.name).await
-            && o.media.supported.iter().any(|m| m == paper)
-            && o.media.default != paper
-        {
-            let _ =
-                self.set_options(&new.name, &Defaults { media: Some(paper.to_string()), ..Defaults::default() }).await;
-        }
-        Ok(())
+            .printer("printer-is-shared", IppValue::Boolean(false))
+            // A queue of this name that cupsd made on its own, for a printer an app found, would
+            // stay temporary: unlisted, and deleted minutes later.
+            .printer("printer-is-temporary", IppValue::Boolean(false));
+        self.call("/admin/", &req, b"", ADD).await.map(drop)
     }
 
     /// A printer's name for people (printer-info; admins only).
-    pub async fn set_info(&self, name: &str, info: &str) -> Result<(), Error> {
+    pub(crate) async fn set_info(&self, name: &str, info: &str) -> Result<(), Error> {
         let req = Request::new(Operation::CupsAddModifyPrinter, Some(&printer_uri(name)), &self.user)
             .printer("printer-info", proto::text(info));
         self.call("/admin/", &req, b"", READ).await.map(drop)
     }
 
     /// USB printers CUPS sees (admins only), with their IEEE 1284 device IDs.
-    pub async fn usb_devices(&self) -> Result<Vec<Device>, Error> {
+    pub(crate) async fn usb_devices(&self) -> Result<Vec<Device>, Error> {
         let req = Request::new(Operation::CupsGetDevices, None, &self.user)
             .op("include-schemes", IppValue::Array(vec![proto::name("usb")]))
             .op("timeout", IppValue::Integer(5));
@@ -466,8 +467,8 @@ impl Client {
     }
 
     /// cupsd lets this user make admin changes: asked with an admin-only request that does
-    /// nothing (a device list for a scheme no backend has). For CUPS admin groups besides wheel,
-    /// sys, root and lpadmin, or for root.
+    /// nothing (a device list for a scheme no backend has), so whatever SystemGroup says, and
+    /// root, are answered by cupsd itself.
     pub async fn can_admin(&self) -> bool {
         let req = Request::new(Operation::CupsGetDevices, None, &self.user)
             .op("include-schemes", IppValue::Array(vec![proto::name("lituus-none")]))
@@ -543,6 +544,9 @@ pub fn address(typed: &str) -> Option<(String, String, u16)> {
     let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
         let (h, after) = v6.split_once(']')?;
         (h.to_string(), after.strip_prefix(':').map(|p| p.parse().ok()).unwrap_or(Some(631))?)
+    } else if authority.matches(':').count() > 1 {
+        // An IPv6 address typed without its brackets: all of it is the host.
+        (authority.to_string(), 631)
     } else {
         match authority.rsplit_once(':') {
             Some((h, p)) => (h.to_string(), p.parse().ok()?),
@@ -632,7 +636,17 @@ mod tests {
 
     /// A cupsd on a socket of its own that answers every request with `ipp`.
     async fn fake_cupsd(name: &str, ipp: Vec<u8>) -> PathBuf {
+        recording_cupsd(name, ipp).await.0
+    }
+
+    /// The requests a fake cupsd was sent, whole (head and body), in order.
+    type Seen = std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>;
+
+    /// As `fake_cupsd`, keeping what it was sent.
+    async fn recording_cupsd(name: &str, ipp: Vec<u8>) -> (PathBuf, Seen) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let seen = Seen::default();
+        let keep = seen.clone();
         let dir = std::env::temp_dir().join(format!("lituus-print-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let socket = dir.join("cups.sock");
@@ -649,6 +663,7 @@ mod tests {
                         break;
                     }
                 }
+                keep.lock().unwrap().push(got);
                 let head = format!(
                     "HTTP/1.1 200 OK\r\nServer: CUPS/2.4 IPP/2.1\r\nContent-Type: application/ipp\r\nContent-Length: {}\r\n\r\n",
                     ipp.len()
@@ -657,7 +672,31 @@ mod tests {
                 let _ = stream.write_all(&ipp).await;
             }
         });
-        socket
+        (socket, seen)
+    }
+
+    /// A queue cupsd made on its own for a printer an app found (a temporary one) can have the
+    /// very name the new printer gets ("Canon_TS5300_series"). CUPS-Add-Modify-Printer then
+    /// answers "ok" and leaves it temporary: it isn't listed, and cupsd deletes it minutes later
+    /// (seen on CUPS 2.4.20). The request must say the queue is to stay (R1-2).
+    #[tokio::test]
+    async fn a_printer_is_added_as_a_queue_that_stays() {
+        let (socket, seen) = recording_cupsd("add-stays", proto::tests::response(0, vec![])).await;
+        let c = Client::new(&socket, "anna");
+        let new = NewPrinter {
+            name: "Canon_TS5300_series".into(),
+            uri: "ipp://canon.local/ipp/print".into(),
+            ppd: "everywhere".into(),
+            ..NewPrinter::default()
+        };
+        c.add(&new).await.unwrap();
+        let first = seen.lock().unwrap().first().cloned().expect("a request");
+        let body = first.windows(4).position(|w| w == b"\r\n\r\n").map(|at| &first[at + 4..]).expect("a body");
+        let sent = proto::parse(body).unwrap();
+        assert_eq!(sent.status, Operation::CupsAddModifyPrinter as u16);
+        let printer = sent.of(DelimiterTag::PrinterAttributes).next().expect("the printer's attributes");
+        assert_eq!(printer.bool("printer-is-temporary"), Some(false));
+        let _ = std::fs::remove_dir_all(socket.parent().unwrap());
     }
 
     #[tokio::test]
@@ -669,10 +708,27 @@ mod tests {
         );
         let socket = fake_cupsd("no-printers", none).await;
         let c = Client::new(&socket, "anna");
-        let (printers, server) = c.printers_and_server().await.unwrap();
-        assert!(printers.is_empty(), "{printers:?}");
+        let (printers, temporary, server) = c.printers_and_server().await.unwrap();
+        assert!(printers.is_empty() && temporary.is_empty(), "{printers:?}");
         assert_eq!(server, "CUPS 2.4");
         assert_eq!(c.server_default().await.unwrap(), None);
+        let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+    }
+
+    /// cupsd's temporary queues aren't listed, but their names are kept: they're taken (R1-2).
+    #[tokio::test]
+    async fn temporary_queues_are_named_not_listed() {
+        let queue = |name: &'static str, temporary: bool| {
+            (
+                DelimiterTag::PrinterAttributes,
+                vec![("printer-name", proto::name(name)), ("printer-is-temporary", IppValue::Boolean(temporary))],
+            )
+        };
+        let answer = proto::tests::response(0, vec![queue("Office", false), queue("Canon_TS5300_series", true)]);
+        let socket = fake_cupsd("temporary", answer).await;
+        let (printers, temporary, _) = Client::new(&socket, "anna").printers_and_server().await.unwrap();
+        assert_eq!(printers.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Office"]);
+        assert_eq!(temporary, ["Canon_TS5300_series"]);
         let _ = std::fs::remove_dir_all(socket.parent().unwrap());
     }
 
@@ -705,6 +761,9 @@ mod tests {
             Some(("ipps://p.local/ipp/print".into(), "p.local".into(), 631))
         );
         assert_eq!(address("[fe80::1]"), Some(("ipp://[fe80::1]/ipp/print".into(), "fe80::1".into(), 631)));
+        // An IPv6 address typed bare: its last group isn't a port (R1-6).
+        assert_eq!(address("2001:db8::2"), Some(("ipp://[2001:db8::2]/ipp/print".into(), "2001:db8::2".into(), 631)));
+        assert_eq!(address("fe80::1/ipp/print"), Some(("ipp://[fe80::1]/ipp/print".into(), "fe80::1".into(), 631)));
         assert_eq!(address("http://x"), None);
         assert_eq!(address("a b"), None);
         assert_eq!(address(""), None);

@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use lituus_print::{Client, Defaults, Driver, Error, JobState, NewPrinter, State, ppd};
+use lituus_print::{Admin, Client, Defaults, Driver, Error, JobState, NewPrinter, State, ppd};
 
 fn client() -> Option<Client> {
     let Ok(socket) = std::env::var("LITUUS_CUPS_SOCKET") else {
@@ -18,6 +18,12 @@ fn client() -> Option<Client> {
         return None;
     };
     Some(Client::new(socket, lituus_print::user::name()))
+}
+
+/// Changes go through the socket here, as CUPS's admins make them (cups-pk-helper's way is
+/// tests/mock_bus.rs's).
+fn socket(c: &Client) -> Admin {
+    Admin::socket(c.clone())
 }
 
 fn admin() -> bool {
@@ -101,7 +107,7 @@ async fn a_test_page_waits_on_a_stopped_printer_and_can_be_cancelled() {
 #[tokio::test]
 async fn removing_a_printer_needs_an_admin() {
     let Some(c) = client() else { return };
-    let got = c.remove("Spare").await;
+    let got = socket(&c).remove("Spare").await;
     let still = c.printers().await.unwrap().iter().any(|p| p.name == "Spare");
     if admin() {
         got.unwrap();
@@ -116,6 +122,9 @@ async fn removing_a_printer_needs_an_admin() {
 async fn cupsd_says_who_may_change_printers() {
     let Some(c) = client() else { return };
     assert_eq!(c.can_admin().await, admin());
+    // Without a system bus to find cups-pk-helper on, the socket or nothing.
+    let way = Admin::choose(&c, None).await.map(|a| a.access());
+    assert_eq!(way, admin().then_some(lituus_print::Access::Admin));
 }
 
 #[tokio::test]
@@ -134,7 +143,7 @@ async fn new_defaults_reach_both_ipp_and_the_ppd() {
         color: Some("monochrome".into()),
         quality: Some("high".into()),
     };
-    let got = c.set_options("Virtual", &d).await;
+    let got = socket(&c).set_options("Virtual", &d).await;
     if !admin() {
         assert!(matches!(got, Err(Error::NotAllowed(_))), "{got:?}");
         return;
@@ -156,7 +165,10 @@ async fn new_defaults_reach_both_ipp_and_the_ppd() {
         assert_eq!(ppd::default(&file, key).as_deref(), Some(want), "{key}");
     }
     // Only what's given changes.
-    c.set_options("Virtual", &Defaults { sides: Some("one-sided".into()), ..Defaults::default() }).await.unwrap();
+    socket(&c)
+        .set_options("Virtual", &Defaults { sides: Some("one-sided".into()), ..Defaults::default() })
+        .await
+        .unwrap();
     let o = c.options("Virtual").await.unwrap();
     assert_eq!((o.media.default.as_str(), o.sides.default.as_str()), ("iso_a4_210x297mm", "one-sided"));
 }
@@ -167,8 +179,10 @@ async fn a_raw_queue_has_no_ppd() {
     assert!(c.ppd("Nothing-here").await.unwrap().is_none());
 }
 
+/// A new printer is ready to print: enabled, taking jobs, not shared, permanent (listed), and
+/// with the local paper (R1-1, R1-2).
 #[tokio::test]
-async fn a_driverless_printer_is_added_with_the_local_paper_and_not_shared() {
+async fn a_driverless_printer_is_added_ready_with_the_local_paper_and_not_shared() {
     let Some(c) = client() else { return };
     let new = NewPrinter {
         name: "Added".into(),
@@ -177,7 +191,7 @@ async fn a_driverless_printer_is_added_with_the_local_paper_and_not_shared() {
         info: "Added printer".into(),
         location: String::new(),
     };
-    let got = c.add(&new, "iso_a4_210x297mm").await;
+    let got = socket(&c).add(&new, "iso_a4_210x297mm").await;
     if !admin() {
         assert!(matches!(got, Err(Error::NotAllowed(_))), "{got:?}");
         return;
@@ -185,8 +199,9 @@ async fn a_driverless_printer_is_added_with_the_local_paper_and_not_shared() {
     got.unwrap();
     let p = c.printers().await.unwrap().into_iter().find(|p| p.name == "Added").expect("added");
     assert_eq!((p.title(), &p.driver, p.shared), ("Added printer", &Driver::Driverless, false));
+    assert_eq!((p.state, p.accepting), (State::Idle, true));
     assert_eq!(c.options("Added").await.unwrap().media.default, "iso_a4_210x297mm");
-    c.remove("Added").await.unwrap();
+    socket(&c).remove("Added").await.unwrap();
 }
 
 #[tokio::test]
