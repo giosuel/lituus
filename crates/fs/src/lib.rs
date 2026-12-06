@@ -56,6 +56,77 @@ pub fn backup_name(path: &Path) -> PathBuf {
         .expect("a free name")
 }
 
+/// Keeps a copy of `path` before it's written over, under `backup_name`, and gives where. The
+/// copy is a new file (never over one that came since the name was chosen, nor through a link),
+/// has the file's mode, and is on the disk before this returns: the write that follows replaces
+/// the only other copy, and a power cut after it must not leave an empty one.
+pub fn back_up(path: &Path) -> io::Result<PathBuf> {
+    let mut from = File::open(path)?;
+    let mode = from.metadata()?.permissions().mode() & 0o7777;
+    for _ in 0..100 {
+        let backup = backup_name(path);
+        let mut to = match OpenOptions::new().write(true).create_new(true).mode(mode).open(&backup) {
+            Ok(file) => file,
+            // Taken since the name was chosen: the next one.
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        if let Err(e) = io::copy(&mut from, &mut to).and_then(|_| to.sync_all()) {
+            let _ = std::fs::remove_file(&backup);
+            return Err(e);
+        }
+        if let Some(dir) = backup.parent()
+            && let Ok(d) = File::open(dir)
+        {
+            let _ = d.sync_all();
+        }
+        return Ok(backup);
+    }
+    Err(io::Error::from(ErrorKind::AlreadyExists))
+}
+
+/// Whose a file Lituus writes whole (hypridle.conf, hyprsunset.conf) or partly (hyprpaper.conf)
+/// is, before it writes it: one answer for all of them, so that no file is taken for Lituus's, and
+/// written over without a copy, by one rule here and another there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Owner {
+    /// No file, or nothing in it but blanks: there's nothing to keep.
+    #[default]
+    Missing,
+    /// It has Lituus's mark: Lituus may write it.
+    Ours,
+    /// Someone else's (the user's, the dotfiles'): kept with `back_up` before Lituus writes it. A
+    /// file that can't be read, or isn't UTF-8 text, is someone else's too.
+    Theirs,
+}
+
+/// Whose the file at `path` is; `mark` is the start of the line Lituus puts in it (`marked`).
+pub fn owner(path: &Path, mark: &str) -> Owner {
+    owner_of(&std::fs::read(path), mark)
+}
+
+/// `owner` for a read already made (a caller that also parses the bytes).
+pub fn owner_of(read: &io::Result<Vec<u8>>, mark: &str) -> Owner {
+    match read {
+        Err(e) if e.kind() == ErrorKind::NotFound => Owner::Missing,
+        Err(_) => Owner::Theirs,
+        Ok(bytes) => match std::str::from_utf8(bytes) {
+            Err(_) => Owner::Theirs,
+            Ok(text) if text.trim().is_empty() => Owner::Missing,
+            Ok(text) if marked(text, mark) => Owner::Ours,
+            Ok(_) => Owner::Theirs,
+        },
+    }
+}
+
+/// A line of `text` starts with `mark`: Lituus wrote it. A start, not the whole line, so that the
+/// rest of the line can change from one version to the next and the files of earlier versions
+/// still count; any line, not only the first, because the user may put their own lines above it
+/// in a file that's partly theirs (hyprpaper.conf). A `\r` at the end of a line doesn't matter.
+pub fn marked(text: &str, mark: &str) -> bool {
+    text.lines().any(|line| line.starts_with(mark))
+}
+
 /// `write_atomic` for a file only the user may read (private keys, certificates): mode 0600,
 /// whatever the file had before. Its folder is made too, only the user's (0700), if it isn't there.
 pub fn write_private(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
@@ -296,6 +367,54 @@ mod tests {
         std::fs::write(d.join("hypridle.conf.bak"), "").unwrap();
         std::os::unix::fs::symlink(d.join("nowhere"), d.join("hypridle.conf.bak.1")).unwrap();
         assert_eq!(backup_name(&conf), d.join("hypridle.conf.bak.2"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_copy_is_a_new_file_with_the_files_mode() {
+        let d = dir("back-up");
+        let conf = d.join("hypridle.conf");
+        std::fs::write(&conf, "mine\n").unwrap();
+        std::fs::set_permissions(&conf, Permissions::from_mode(0o600)).unwrap();
+        // A link to nothing under the first name: the copy doesn't go through it.
+        std::os::unix::fs::symlink(d.join("elsewhere"), d.join("hypridle.conf.bak")).unwrap();
+        let backup = back_up(&conf).unwrap();
+        assert_eq!(backup, d.join("hypridle.conf.bak.1"));
+        assert_eq!((std::fs::read_to_string(&backup).unwrap().as_str(), mode(&backup)), ("mine\n", 0o600));
+        assert!(!d.join("elsewhere").exists());
+        // Again: the next name, and the first copy as it was.
+        std::fs::write(&conf, "changed\n").unwrap();
+        assert_eq!(back_up(&conf).unwrap(), d.join("hypridle.conf.bak.2"));
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "mine\n");
+        // A link is copied as the file it names; no file, no copy.
+        std::os::unix::fs::symlink(&conf, d.join("link.conf")).unwrap();
+        let of_link = back_up(&d.join("link.conf")).unwrap();
+        assert!(std::fs::symlink_metadata(&of_link).unwrap().is_file());
+        assert_eq!(std::fs::read_to_string(&of_link).unwrap(), "changed\n");
+        assert_eq!(back_up(&d.join("none.conf")).unwrap_err().kind(), ErrorKind::NotFound);
+        assert!(!d.join("none.conf.bak").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn whose_a_file_is() {
+        let d = dir("owner");
+        let mark = "# Written by Lituus (Power).";
+        let file = |name: &str, bytes: &[u8]| {
+            std::fs::write(d.join(name), bytes).unwrap();
+            owner(&d.join(name), mark)
+        };
+        assert_eq!(owner(&d.join("none.conf"), mark), Owner::Missing);
+        assert_eq!(file("empty.conf", b" \n\n"), Owner::Missing);
+        assert_eq!(file("ours.conf", format!("{mark} An older line.\n\ngeneral {{\n}}\n").as_bytes()), Owner::Ours);
+        // Line ends of Windows, and a line of the user's above the mark.
+        assert_eq!(file("crlf.conf", format!("# mine\r\n{mark}\r\n").as_bytes()), Owner::Ours);
+        assert_eq!(file("theirs.conf", b"general {\n    lock_cmd = hyprlock\n}\n"), Owner::Theirs);
+        // The mark inside a line isn't a line of Lituus's.
+        assert_eq!(file("quoted.conf", format!("# not {mark}\n").as_bytes()), Owner::Theirs);
+        // Not UTF-8, or not readable: someone else's, never taken for none.
+        assert_eq!(file("latin1.conf", &[mark.as_bytes(), b"\n# caf\xe9\n"].concat()), Owner::Theirs);
+        assert_eq!(owner(&d, mark), Owner::Theirs);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

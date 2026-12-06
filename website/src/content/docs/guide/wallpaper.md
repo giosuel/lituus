@@ -42,6 +42,6 @@ picture out.
 awww shows the last pictures again by itself after a restart. hyprpaper forgets what it's told
 while it runs, so Lituus also writes `~/.config/hypr/hyprpaper.conf`: a block for each monitor you
 set, with the rest of the file left as it is. When you have one already, Lituus asks once first and
-keeps it as `hyprpaper.conf.bak`.
+keeps it as `hyprpaper.conf.bak` (or `.bak.1` and on, if that name is taken).
 
 The page's settings are kept in the `[wallpaper]` section of `~/.config/lituus/config.toml`.

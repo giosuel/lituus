@@ -2,9 +2,10 @@
 //! and line each is on (Lua's `hl.bind(…)` calls, hyprlang's `bind = …` lines), and the binds
 //! Hyprland has now (`hyprctl binds`), which say nothing of where they come from.
 //!
-//! Lua isn't run, only read: `local` strings and numbers, `..`, numeric `for` loops (the
-//! workspace binds), `require` of the config folder's files and `hl.define_submap` are followed;
-//! a bind whose keys or action depend on anything else is still listed, as unread.
+//! Lua isn't run, only read: `local` strings, numbers and tables, `..`, numeric `for` loops (the
+//! workspace binds) and `ipairs`/`pairs` loops over a table it knows, `require` (also through
+//! `pcall`) of the config folder's files and `hl.define_submap` are followed; a bind whose keys or
+//! action depend on anything else is still listed, as unread.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -265,13 +266,16 @@ pub struct Unbind {
     pub line: usize,
 }
 
-/// What a config makes: its binds and unbinds in the order they run, and where it `require`s
-/// each file (the module's name, the file and line of the call).
+/// What a config makes: its binds and unbinds in the order they run, and where it loads each
+/// file: Lua's `require`s (the module's name, the file and line of the call) and hyprlang's
+/// `source`s (the file named, with `~`, variables and patterns put in; the file and line of the
+/// `source`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Config {
     pub binds: Vec<Bind>,
     pub unbinds: Vec<Unbind>,
     pub requires: Vec<(String, PathBuf, usize)>,
+    pub sources: Vec<(PathBuf, PathBuf, usize)>,
 }
 
 /// The binds in the config in `dir`: hyprland.lua and the files it requires (`lua`, as the
@@ -284,7 +288,7 @@ pub fn read(dir: &Path, lua: bool) -> Config {
     } else {
         let mut config = Config::default();
         let mut vars = HashMap::new();
-        read_conf(&dir.join("hyprland.conf"), &mut vars, &mut config.binds, &mut Vec::new());
+        read_conf(&dir.join("hyprland.conf"), &mut vars, &mut config, &mut Vec::new());
         config
     }
 }
@@ -892,20 +896,61 @@ impl Chunk<'_> {
             self.pos = end;
             self.eat_name("end");
         } else {
-            // for k, v in …: once, with what it goes through unknown.
+            // for k, v in ipairs(t) / pairs(t): each time round, up to 100, when `t` is a table
+            // the reader knows (`for _, m in ipairs({ "binds", "lituus" }) do require(m) end`);
+            // otherwise once, with what it goes through unknown.
             let mut names: Vec<String> = first.into_iter().collect();
             while self.eat_sym(",") {
                 names.extend(self.name());
             }
             self.eat_name("in");
-            self.expr_list(limit);
+            let rounds = self.pairs(limit);
             self.eat_name("do");
+            let body = self.pos;
             let end = self.block_end(limit);
-            self.vars.push(names.into_iter().map(|v| (v, Value::Unknown)).collect());
-            self.block(end);
-            self.vars.pop();
+            let rounds = rounds.unwrap_or_else(|| vec![(Value::Unknown, Value::Unknown)]);
+            for (key, value) in rounds.into_iter().take(100) {
+                self.pos = body;
+                let mut scope = HashMap::new();
+                for (name, v) in names.iter().zip([key, value]) {
+                    scope.insert(name.clone(), v);
+                }
+                for name in names.iter().skip(2) {
+                    scope.insert(name.clone(), Value::Unknown);
+                }
+                self.vars.push(scope);
+                self.block(end);
+                self.vars.pop();
+            }
+            self.pos = end;
             self.eat_name("end");
         }
+    }
+
+    /// What a generic `for` goes through: `ipairs(t)`'s (index, value) pairs, or `pairs(t)`'s
+    /// (key, value), for a table the reader knows; `None` for anything else (read, not followed).
+    fn pairs(&mut self, limit: usize) -> Option<Vec<(Value, Value)>> {
+        let ipairs = self.is_name("ipairs") && self.get("ipairs") == Value::Unknown;
+        let pairs = self.is_name("pairs") && self.get("pairs") == Value::Unknown;
+        if !(ipairs || pairs) || !matches!(self.peek_at(1), Some(Tok::Sym("("))) {
+            self.expr_list(limit);
+            return None;
+        }
+        self.pos += 1;
+        let Some(Value::Table(fields)) = self.args(limit).into_iter().next() else { return None };
+        let mut index = 0;
+        let mut out = Vec::new();
+        for (key, value) in fields {
+            match key {
+                None => {
+                    index += 1;
+                    out.push((Value::Int(index), value));
+                }
+                Some(key) if pairs => out.push((Value::Text(key), value)),
+                Some(_) => {}
+            }
+        }
+        Some(out)
     }
 
     fn expr_list(&mut self, limit: usize) -> Vec<Value> {
@@ -1048,8 +1093,22 @@ impl Chunk<'_> {
     /// A name or `(…)` with what follows it: `.field`, `[key]`, calls.
     fn suffixed(&mut self, limit: usize) -> Value {
         let line = self.line();
-        // `require(…)`, unless the config named something else so.
-        let require = self.is_name("require") && self.get("require") == Value::Unknown;
+        // `require(…)`, and `pcall(require, …)`, unless the config named something else so: which
+        // of the call's arguments is the module's name.
+        let builtin = |c: &Self, at: usize, name: &str| {
+            matches!(c.peek_at(at), Some(Tok::Name(n)) if n == name) && c.get(name) == Value::Unknown
+        };
+        let require = if builtin(self, 0, "require") {
+            Some(0)
+        } else if builtin(self, 0, "pcall")
+            && matches!(self.peek_at(1), Some(Tok::Sym("(")))
+            && builtin(self, 2, "require")
+            && matches!(self.peek_at(3), Some(Tok::Sym(",")))
+        {
+            Some(1)
+        } else {
+            None
+        };
         let mut v = self.primary(limit);
         let mut plain = true;
         while self.pos < limit {
@@ -1071,7 +1130,7 @@ impl Chunk<'_> {
                 self.args(limit);
                 v = Value::Unknown;
             } else if self.is_sym("(") || self.is_sym("{") || matches!(self.peek(), Some(Tok::Text(_))) {
-                v = self.call(v, require && plain, line, limit);
+                v = self.call(v, require.filter(|_| plain), line, limit);
             } else {
                 break;
             }
@@ -1104,7 +1163,9 @@ impl Chunk<'_> {
         }
     }
 
-    fn call(&mut self, callee: Value, require: bool, line: usize, limit: usize) -> Value {
+    /// `require`: the call is `require`'s (or `pcall`'s of `require`), and which argument is the
+    /// module's name.
+    fn call(&mut self, callee: Value, require: Option<usize>, line: usize, limit: usize) -> Value {
         let path = match &callee {
             Value::Path(p) => Some(p.clone()),
             _ => None,
@@ -1135,7 +1196,7 @@ impl Chunk<'_> {
             }
             Some(p) if p.starts_with("hl.dsp.") => Value::Dispatcher(p["hl.dsp.".len()..].to_owned(), args),
             _ => {
-                if let (true, Some(Value::Text(name))) = (require, args.first()) {
+                if let Some(Value::Text(name)) = require.and_then(|at| args.get(at)) {
                     let from = self.file.clone();
                     self.reader.require(name, &from, line);
                 }
@@ -1418,7 +1479,7 @@ fn wildcard(pattern: &[char], name: &[char]) -> bool {
     }
 }
 
-fn read_conf(path: &Path, vars: &mut HashMap<String, String>, binds: &mut Vec<Bind>, seen: &mut Vec<PathBuf>) {
+fn read_conf(path: &Path, vars: &mut HashMap<String, String>, config: &mut Config, seen: &mut Vec<PathBuf>) {
     let Ok(canonical) = path.canonicalize() else { return };
     if seen.contains(&canonical) {
         return;
@@ -1439,14 +1500,16 @@ fn read_conf(path: &Path, vars: &mut HashMap<String, String>, binds: &mut Vec<Bi
         let value = substitute(value, vars);
         match name {
             "source" => {
+                // Noted also when the file isn't there (yet), or was read before.
                 for target in sourced(&expand_home(&value, dir)) {
-                    read_conf(&target, vars, binds, seen);
+                    config.sources.push((target.clone(), path.to_path_buf(), i + 1));
+                    read_conf(&target, vars, config, seen);
                 }
             }
             "submap" => submap = if value == "reset" { String::new() } else { value.clone() },
             _ => {
                 if let Some(b) = conf_bind(name, &value, path, i + 1, &submap) {
-                    binds.push(b);
+                    config.binds.push(b);
                 }
             }
         }
@@ -1491,9 +1554,11 @@ fn conf_bind(name: &str, value: &str, path: &Path, line: usize, submap: &str) ->
 }
 
 /// The binds and unbinds in hyprlang `text` (a part of Lituus's file), as if it were `file`; its
-/// `source`s and variables aren't followed. Unbinds' keys are written as Lua writes them.
+/// `source`s and variables aren't followed, its `submap =` lines are. Unbinds' keys are written as
+/// Lua writes them.
 pub fn parse_conf(text: &str, file: &Path) -> Config {
     let mut config = Config::default();
+    let mut submap = String::new();
     for (i, raw) in text.lines().enumerate() {
         let line = conf_line(raw);
         let Some((name, value)) = line.split_once('=') else { continue };
@@ -1504,7 +1569,9 @@ pub fn parse_conf(text: &str, file: &Path) -> Config {
             let key = fields.next().unwrap_or_default();
             let keys = mods.iter().map(String::as_str).chain(std::iter::once(key)).collect::<Vec<_>>().join(" + ");
             config.unbinds.push(Unbind { keys, file: file.to_path_buf(), line: i + 1 });
-        } else if let Some(b) = conf_bind(name, value, file, i + 1, "") {
+        } else if name == "submap" {
+            submap = if value == "reset" { String::new() } else { value.to_owned() };
+        } else if let Some(b) = conf_bind(name, value, file, i + 1, &submap) {
             config.binds.push(b);
         }
     }
@@ -1761,6 +1828,21 @@ end)
         assert_eq!(c.unbinds, [Unbind { keys: "SUPER + Q".into(), file: "l.lua".into(), line: 1 }]);
         assert_eq!(c.requires, [("lituus".to_owned(), PathBuf::from("l.lua"), 2)]);
         assert_eq!(c.binds.len(), 1);
+        // Through pcall, and by a name from a table the config goes through.
+        let c = parse_lua("pcall(require, \"lituus\")\n", Path::new("l.lua"));
+        assert_eq!(c.requires, [("lituus".to_owned(), PathBuf::from("l.lua"), 1)]);
+        let c = parse_lua(
+            "local mods = { \"binds\", \"lituus\" }\nfor _, m in ipairs(mods) do\n  require(m)\nend\n\
+             for name, keys in pairs({ term = \"SUPER + T\" }) do hl.bind(keys, hl.dsp.exec_cmd(name)) end\n",
+            Path::new("l.lua"),
+        );
+        let names: Vec<&str> = c.requires.iter().map(|(n, _, _)| n.as_str()).collect();
+        assert_eq!(names, ["binds", "lituus"]);
+        assert!(c.requires.iter().all(|(_, _, line)| *line == 3));
+        assert_eq!(c.binds.len(), 1);
+        // Something the reader doesn't know is gone through once, as before.
+        let c = parse_lua("for _, m in ipairs(list()) do require(m) end\n", Path::new("l.lua"));
+        assert!(c.requires.is_empty());
         assert_eq!(normalized_keys("SUPER + q"), normalized_keys("super+Q"));
     }
 

@@ -180,20 +180,8 @@ pub fn loaded(state: &mut State, read: Read) {
             config.binds.retain(|b| b.file != own);
             config.unbinds.retain(|u| u.file != own);
             let lua = state.lua();
-            state.loads = if lua {
-                config.requires.iter().find(|(name, _, _)| name == "lituus").map(|(_, f, l)| (f.clone(), *l))
-            } else {
-                // hyprland.conf's `source = …/lituus.conf`.
-                let main = state.file().main_path();
-                std::fs::read_to_string(&main).ok().and_then(|t| {
-                    t.lines()
-                        .position(|l| {
-                            let l = l.split('#').next().unwrap_or_default().trim();
-                            l.starts_with("source") && l.ends_with("lituus.conf")
-                        })
-                        .map(|i| (main.clone(), i + 1))
-                })
-            };
+            // Where the config loads Lituus's file, as every page asks it (`loaded_at`).
+            state.loads = state.file().loaded_in(&config);
             state.mine = section.map(|t| shortcut_edit::parse(&t, &own, lua)).unwrap_or_default();
             state.config = config;
             state.live = live;
@@ -342,7 +330,6 @@ fn command(cmd: &str) -> Described {
     let first = words.first().copied().unwrap_or_default();
     let program = first.rsplit('/').next().unwrap_or(first);
     let has = |w: &str| words.contains(&w);
-    let up = c.ends_with('+') || c.contains("%+") || has("up") || has("raise") || has("inc");
     let media = |title: &str| described("Media keys", title);
     let mut d = match program {
         "wpctl" | "pactl" | "pamixer" if c.contains("mute") || has("-t") => {
@@ -352,9 +339,12 @@ fn command(cmd: &str) -> Described {
                 media("Mute or unmute")
             }
         }
-        "wpctl" | "pactl" | "pamixer" | "amixer" => {
-            media(if up { "Turn the volume up" } else { "Turn the volume down" })
-        }
+        "amixer" if has("toggle") || has("mute") => media("Mute or unmute"),
+        "wpctl" | "pactl" | "pamixer" | "amixer" => media(match way(program, &words) {
+            Some(true) => "Turn the volume up",
+            Some(false) => "Turn the volume down",
+            None => "Set the volume",
+        }),
         "playerctl" => media(match words.iter().rev().find(|w| !w.starts_with('-')).copied().unwrap_or_default() {
             "play-pause" => "Play or pause",
             "play" => "Play",
@@ -364,9 +354,11 @@ fn command(cmd: &str) -> Described {
             "stop" => "Stop playing",
             _ => "Control what's playing",
         }),
-        "brightnessctl" | "light" | "xbacklight" => {
-            media(if up { "Make the screen brighter" } else { "Dim the screen" })
-        }
+        "brightnessctl" | "light" | "xbacklight" => media(match way(program, &words) {
+            Some(true) => "Make the screen brighter",
+            Some(false) => "Dim the screen",
+            None => "Set the screen's brightness",
+        }),
         "grim" | "grimblast" | "hyprshot" | "flameshot" | "satty" | "slurp" => {
             described("Screenshots", "Take a screenshot")
         }
@@ -387,6 +379,63 @@ fn command(cmd: &str) -> Described {
     d.detail = c.to_owned();
     d.mono = true;
     d
+}
+
+/// Which way a volume or brightness command goes: up (`Some(true)`), down, or neither (a level set
+/// outright, or something not understood). Each program says it its own way, and the same flag
+/// means different things in two of them (`-d` is pamixer's "decrease" and brightnessctl's
+/// device), so the flags are the program's own:
+///
+/// - pamixer: `-i`/`--increase`, `-d`/`--decrease`; `--set-volume` sets.
+/// - light: `-A` adds, `-U` subtracts, `-T` multiplies (up when more than 1); `-S` sets.
+/// - xbacklight: `-inc`, `-dec`; `-set` sets; also `+10` and `-10`.
+/// - pactl (`+5%`, `-5%`), wpctl and amixer (`5%+`, `5%-`, amixer's `2dB+`), brightnessctl
+///   (either): the amount's sign. Without one, the level is set outright.
+///
+/// Flags that take a value (a device, a sink, a limit) are skipped with it, so it isn't read as
+/// the amount.
+fn way(program: &str, words: &[&str]) -> Option<bool> {
+    let (up, down, valued): (&[&str], &[&str], &[&str]) = match program {
+        "pamixer" => {
+            (&["-i", "--increase"], &["-d", "--decrease"], &["--sink", "--source", "--set-volume", "--set-limit"])
+        }
+        "light" => (&["-A"], &["-U"], &["-S", "-s"]),
+        "xbacklight" => (&["-inc"], &["-dec"], &["-set", "-time", "-steps", "-fps", "-display", "-ctrl"]),
+        "brightnessctl" => (&[], &[], &["-d", "--device", "-c", "--class"]),
+        "wpctl" => (&[], &[], &["-l", "--limit"]),
+        "amixer" => (&[], &[], &["-c", "--card", "-D", "--device"]),
+        "pactl" => (&[], &[], &["-s", "--server", "-n", "--client-name"]),
+        _ => (&[], &[], &[]),
+    };
+    let mut rest = words.iter().skip(1);
+    while let Some(&w) = rest.next() {
+        if up.contains(&w) {
+            return Some(true);
+        }
+        if down.contains(&w) {
+            return Some(false);
+        }
+        if program == "light" && w == "-T" {
+            return rest.next().and_then(|f| f.parse::<f64>().ok()).and_then(|f| (f != 1.0).then_some(f > 1.0));
+        }
+        if valued.contains(&w) {
+            rest.next();
+            continue;
+        }
+        // An amount: digits, maybe with a point, then % or dB, with a sign before or after.
+        let amount = w.trim_start_matches(['+', '-']).trim_end_matches(['+', '-']);
+        let number = amount.strip_suffix('%').or_else(|| amount.strip_suffix("dB")).unwrap_or(amount);
+        if number.is_empty() || !number.chars().all(|c| c.is_ascii_digit() || c == '.') {
+            continue;
+        }
+        if w.starts_with('+') || w.ends_with('+') {
+            return Some(true);
+        }
+        if w.starts_with('-') || w.ends_with('-') {
+            return Some(false);
+        }
+    }
+    None
 }
 
 fn capitalised(text: &str) -> String {
@@ -2091,5 +2140,56 @@ mod tests {
         assert_eq!(command("nautilus --new-window").title, "Open Files");
         assert_eq!(command("grim -g \"$(slurp)\" - | wl-copy").group, "Screenshots");
         assert_eq!(command("notify-send hi | tee x").title, "Run a command");
+    }
+
+    /// The volume and brightness keys say which way they go, as each program writes it: pactl's
+    /// "+5%", pamixer's -i, light's -A and xbacklight's -inc were all "Turn the volume down" or
+    /// "Dim the screen". A flag of one program means something else in another: brightnessctl's
+    /// -d names a device, and isn't "down" as pamixer's is (the second review's R9-1).
+    #[test]
+    fn volume_and_brightness_say_which_way_they_go() {
+        let volume = [
+            ("wpctl set-volume -l 1.5 @DEFAULT_AUDIO_SINK@ 5%+", "Turn the volume up"),
+            ("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-", "Turn the volume down"),
+            ("wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.4", "Set the volume"),
+            ("pactl set-sink-volume @DEFAULT_SINK@ +5%", "Turn the volume up"),
+            ("pactl -- set-sink-volume 0 -5%", "Turn the volume down"),
+            ("pactl set-sink-volume @DEFAULT_SINK@ 50%", "Set the volume"),
+            ("pamixer -i 5", "Turn the volume up"),
+            ("pamixer --increase 5", "Turn the volume up"),
+            ("pamixer -d 5", "Turn the volume down"),
+            ("pamixer --sink 3 --decrease 5", "Turn the volume down"),
+            ("pamixer --set-volume 40", "Set the volume"),
+            ("amixer -q sset Master 3%+", "Turn the volume up"),
+            ("amixer -D pulse sset Master 2dB-", "Turn the volume down"),
+            ("amixer -c 1 sset Master 5%+ unmute", "Turn the volume up"),
+            ("amixer sset Master 80%", "Set the volume"),
+            ("brightnessctl -e4 -n2 set 5%+", "Make the screen brighter"),
+            ("brightnessctl set +10%", "Make the screen brighter"),
+            ("brightnessctl set 10%-", "Dim the screen"),
+            ("brightnessctl set -10%", "Dim the screen"),
+            ("brightnessctl -d intel_backlight set 5%+", "Make the screen brighter"),
+            ("brightnessctl -d '*::kbd_backlight' set 10%-", "Dim the screen"),
+            ("brightnessctl --device=amdgpu_bl0 set 10%+", "Make the screen brighter"),
+            ("brightnessctl -d 2 set 40%", "Set the screen's brightness"),
+            ("light -A 5", "Make the screen brighter"),
+            ("light -s sysfs/backlight/auto -U 5", "Dim the screen"),
+            ("light -T 1.5", "Make the screen brighter"),
+            ("light -T 0.5", "Dim the screen"),
+            ("light -S 40", "Set the screen's brightness"),
+            ("xbacklight -inc 10", "Make the screen brighter"),
+            ("xbacklight -dec 10", "Dim the screen"),
+            ("xbacklight -10", "Dim the screen"),
+            ("xbacklight -set 50", "Set the screen's brightness"),
+            ("/usr/bin/pamixer -i 5", "Turn the volume up"),
+        ];
+        for (cmd, title) in volume {
+            assert_eq!(command(cmd).title, title, "{cmd}");
+        }
+        // Mute stays mute.
+        assert_eq!(command("pactl set-sink-mute @DEFAULT_SINK@ toggle").title, "Mute or unmute");
+        assert_eq!(command("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle").title, "Mute or unmute");
+        assert_eq!(command("pamixer --default-source -t").title, "Mute the microphone");
+        assert_eq!(command("amixer sset Master toggle").title, "Mute or unmute");
     }
 }
