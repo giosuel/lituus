@@ -416,7 +416,7 @@ fn money(keys: &HashMap<String, String>, units: u32, cents: u32) -> String {
     if before { format!("{symbol}{space}{amount}") } else { format!("{amount}{space}{symbol}") }
 }
 
-/// The next change between summer and standard time: "summer time from 29 March".
+/// The next time the clocks change: "clocks go forward on 29 March".
 fn next_change(zone: &str) -> Option<String> {
     if zone.is_empty() {
         return None;
@@ -432,34 +432,38 @@ fn next_change(zone: &str) -> Option<String> {
         .output()
         .ok()
         .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())?;
-    let (summer, day, month) = parse_change(&String::from_utf8_lossy(&out.stdout), now)?;
-    Some(format!("{} time from {day} {month}", if summer { "summer" } else { "standard" }))
+    let (forward, day, month) = parse_change(&String::from_utf8_lossy(&out.stdout), now)?;
+    Some(format!("clocks go {} on {day} {month}", if forward { "forward" } else { "back" }))
 }
 
-/// From `zdump -v`, the first change after `now` (seconds since 1970): to summer time or not,
-/// and the local day and month it happens ("29", "March").
+/// From `zdump -v`, the first change of the clocks after `now` (seconds since 1970): whether they
+/// go forward, and the local day and month it happens ("29", "March"). From the offset, not from
+/// isdst: tzdata gives Ireland's winter the DST flag (negative DST), and Morocco's Ramadan, so
+/// isdst said "standard time" for Ireland's summer (R7-4).
 fn parse_change(zdump: &str, now: i64) -> Option<(bool, u32, &'static str)> {
-    let mut before: Option<bool> = None;
+    let mut before: Option<i64> = None;
     for line in zdump.lines() {
         // "Europe/Zurich  Sun Mar 29 00:59:59 2026 UT = Sun Mar 29 01:59:59 2026 CET isdst=0 gmtoff=3600"
         let Some((ut, local)) = line.split_once(" UT = ") else { continue };
         let words: Vec<&str> = ut.split_whitespace().collect();
         let [.., month, day, time, year] = words[..] else { continue };
         let Some(at) = epoch(year, month, day, time) else { continue };
-        let Some(dst) = local.split_whitespace().find_map(|w| w.strip_prefix("isdst=")).map(|v| v == "1") else {
+        let Some(offset) =
+            local.split_whitespace().find_map(|w| w.strip_prefix("gmtoff=")).and_then(|v| v.parse::<i64>().ok())
+        else {
             continue;
         };
         if at <= now {
-            before = Some(dst);
+            before = Some(offset);
             continue;
         }
         match before {
-            Some(b) if b != dst => {
+            Some(b) if b != offset => {
                 let l: Vec<&str> = local.split_whitespace().collect();
                 let (m, d) = (l.get(1)?, l.get(2)?.parse().ok()?);
-                return Some((dst, d, month_name(m)?));
+                return Some((offset > b, d, month_name(m)?));
             }
-            _ => before = Some(dst),
+            _ => before = Some(offset),
         }
     }
     None
@@ -949,10 +953,10 @@ mod tests {
                      Europe/Zurich  Sun Mar 29 01:00:00 2026 UT = Sun Mar 29 03:00:00 2026 CEST isdst=1 gmtoff=7200\n\
                      Europe/Zurich  Sun Oct 25 00:59:59 2026 UT = Sun Oct 25 02:59:59 2026 CEST isdst=1 gmtoff=7200\n\
                      Europe/Zurich  Sun Oct 25 01:00:00 2026 UT = Sun Oct 25 02:00:00 2026 CET isdst=0 gmtoff=3600\n";
-        // 25 November 2025: summer time next, from 29 March.
+        // 25 November 2025: forward next, on 29 March.
         let nov = days(2025, 11, 25) * 86_400;
         assert_eq!(parse_change(zdump, nov), Some((true, 29, "March")));
-        // 1 May 2026: standard time from 25 October.
+        // 1 May 2026: back, on 25 October.
         assert_eq!(parse_change(zdump, days(2026, 5, 1) * 86_400), Some((false, 25, "October")));
         assert_eq!(days(1970, 1, 1), 0);
         assert_eq!(epoch("2026", "Mar", "29", "01:00:00"), Some(1_774_746_000));
@@ -978,6 +982,23 @@ mod tests {
             ["Asia/Calcutta", "Europe/Berlin", "Europe/Oslo", "Europe/Zurich", "UTC"]
         );
         assert_eq!(zone_names(&tabs, "UTC").len(), 4);
+    }
+
+    /// Ireland's summer time is its standard time (IST), and tzdata gives its winter the "DST"
+    /// flag (negative DST): read from isdst, the page said "standard time from 29 March". Whether
+    /// the clocks go forward or back comes from the offset (R7-4).
+    #[test]
+    fn irelands_clocks_go_forward_in_march() {
+        let zdump = "Europe/Dublin  Sun Oct 26 00:59:59 2025 UT = Sun Oct 26 01:59:59 2025 IST isdst=0 gmtoff=3600\n\
+                     Europe/Dublin  Sun Oct 26 01:00:00 2025 UT = Sun Oct 26 01:00:00 2025 GMT isdst=1 gmtoff=0\n\
+                     Europe/Dublin  Sun Mar 29 00:59:59 2026 UT = Sun Mar 29 00:59:59 2026 GMT isdst=1 gmtoff=0\n\
+                     Europe/Dublin  Sun Mar 29 01:00:00 2026 UT = Sun Mar 29 02:00:00 2026 IST isdst=0 gmtoff=3600\n\
+                     Europe/Dublin  Sun Oct 25 00:59:59 2026 UT = Sun Oct 25 01:59:59 2026 IST isdst=0 gmtoff=3600\n\
+                     Europe/Dublin  Sun Oct 25 01:00:00 2026 UT = Sun Oct 25 01:00:00 2026 GMT isdst=1 gmtoff=0\n";
+        // 25 November 2025: forward, on 29 March.
+        assert_eq!(parse_change(zdump, days(2025, 11, 25) * 86_400), Some((true, 29, "March")));
+        // 1 May 2026: back, on 25 October.
+        assert_eq!(parse_change(zdump, days(2026, 5, 1) * 86_400), Some((false, 25, "October")));
     }
 
     #[test]

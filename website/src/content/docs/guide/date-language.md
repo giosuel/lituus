@@ -27,8 +27,8 @@ again each time it's opened, and the clock every 20 seconds.
   timesyncd, the row says "systemd-timesyncd isn't installed" and the switch is greyed out.
 - **Time zone**: opens the list of time zones (tzdata's, and UTC), each with its offset now
   ("UTC+1"). Search it for a city, a region or `UTC+1`. The row shows the zone's abbreviation and
-  offset, and the next change between summer and standard time ("CET, UTC+1; summer time from 29
-  March"). systemd keeps the time zone as `/etc/localtime`.
+  offset, and when the clocks change next ("CET, UTC+1; clocks go forward on 29 March"). systemd
+  keeps the time zone as `/etc/localtime`.
 - **Date** and **Time**: while **Set automatically** is on, they're only shown. Turn it off to
   type them: the date as `2026-11-25` (or `25.11.2026`), the time as `14:32`, then
   <kbd>Enter</kbd>. They're the date and time in the time zone above.
