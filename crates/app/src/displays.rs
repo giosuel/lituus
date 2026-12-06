@@ -2394,7 +2394,8 @@ mod tests {
     fn saving_keeps_the_input_part() {
         for lua in [true, false] {
             let (mut st, dir) = state_in(if lua { "input-lua" } else { "input-conf" });
-            std::fs::write(dir.join("hyprland.conf"), "source = ~/.config/hypr/lituus.conf\n").unwrap();
+            std::fs::write(dir.join("hyprland.conf"), format!("source = {}\n", dir.join("lituus.conf").display()))
+                .unwrap();
             let file = ConfigFile::new(&dir, lua);
             let comment = if lua { "--" } else { "#" };
             let input = lituus_hypr::InputSettings::default().file(lua);
@@ -2616,7 +2617,7 @@ mod tests {
     #[test]
     fn hyprlang_keeps_the_reserved_area() {
         let (mut st, dir) = state_in("reserved-conf");
-        std::fs::write(dir.join("hyprland.conf"), "source = ~/.config/hypr/lituus.conf\n").unwrap();
+        std::fs::write(dir.join("hyprland.conf"), format!("source = {}\n", dir.join("lituus.conf").display())).unwrap();
         loaded(&mut st, Ok((Hyprland::at("/nonexistent"), false, fixture())));
         let w = weak();
         act(&w, &mut st, "select", "3", 0.0);

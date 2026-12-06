@@ -111,35 +111,31 @@ impl ConfigFile {
         Ok(backup)
     }
 
-    /// Whether the user's config loads Lituus's file: a `require("lituus")` in a Lua file of the
-    /// config folder (other than ours), or a `source` of lituus.conf.
-    pub fn loaded(&self) -> bool {
-        let files: Vec<PathBuf> = if self.lua {
-            std::fs::read_dir(&self.dir)
-                .map(|d| d.filter_map(Result::ok).map(|e| e.path()).collect::<Vec<PathBuf>>())
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|p: &PathBuf| p.extension().is_some_and(|e| e == "lua") && *p != self.path())
-                .collect()
-        } else {
-            vec![self.main_path()]
-        };
-        files.iter().any(|f| std::fs::read_to_string(f).is_ok_and(|text| self.loads(&text)))
+    /// Where the user's config loads Lituus's file: the file and line of the `require("lituus")`
+    /// or of the `source` that names lituus.conf, in the main config or any file it loads in
+    /// turn (dotfiles keep the user's own lines in one, as ML4W's conf/custom.conf). None: it
+    /// doesn't. The config is read as Shortcuts reads it for its binds (`read_binds`), so every
+    /// page and Set up… give one answer: a line in a comment, or in a file Hyprland never reads,
+    /// loads nothing.
+    pub fn loaded_at(&self) -> Option<(PathBuf, usize)> {
+        self.loaded_in(&crate::binds::read(&self.dir, self.lua))
     }
 
-    fn loads(&self, text: &str) -> bool {
-        text.lines().map(str::trim).filter(|l| !l.starts_with("--") && !l.starts_with('#')).any(|line| {
-            if self.lua {
-                let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
-                ["require(\"lituus\")", "require('lituus')", "require\"lituus\"", "require'lituus'"]
-                    .iter()
-                    .any(|r| compact.contains(r))
-            } else {
-                // A comment after it ("source = …/lituus.conf # Lituus") isn't part of the path.
-                let line = line.split('#').next().unwrap_or_default().trim_end();
-                line.starts_with("source") && line.ends_with("lituus.conf")
-            }
-        })
+    /// `loaded_at`, in a config read already.
+    pub fn loaded_in(&self, config: &crate::binds::Config) -> Option<(PathBuf, usize)> {
+        if self.lua {
+            let at = config.requires.iter().find(|(name, _, _)| name == "lituus");
+            at.map(|(_, file, line)| (file.clone(), *line))
+        } else {
+            let own = self.path();
+            let at = config.sources.iter().find(|(named, _, _)| same_file(named, &own));
+            at.map(|(_, file, line)| (file.clone(), *line))
+        }
+    }
+
+    /// Whether the user's config loads Lituus's file (`loaded_at`).
+    pub fn loaded(&self) -> bool {
+        self.loaded_at().is_some()
     }
 
     pub fn read(&self) -> Option<String> {
@@ -170,6 +166,13 @@ impl ConfigFile {
         std::fs::create_dir_all(&self.dir)?;
         lituus_fs::write_atomic(&self.path(), text)
     }
+}
+
+/// Whether two paths name one file, also one that isn't there yet (in a folder that is): written
+/// another way (`./lituus.conf`), or through a link to the folder or the file.
+fn same_file(a: &Path, b: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().ok().or_else(|| Some(p.parent()?.canonicalize().ok()?.join(p.file_name()?)));
+    a == b || real(a).is_some_and(|a| Some(a) == real(b))
 }
 
 /// Held while the file is read, changed and written: Displays (on the window's thread), Input
@@ -312,6 +315,27 @@ mod tests {
         assert!(file.loaded());
     }
 
+    /// The line counts in any file the config sources, not only in hyprland.conf itself: dotfiles
+    /// keep the user's own lines in a file of their own (ML4W's conf/custom.conf), since they
+    /// replace hyprland.conf when they update. Set up… would otherwise add the line a second
+    /// time, and every bind in Lituus's file would run twice.
+    #[test]
+    fn a_source_line_in_a_sourced_file_counts() {
+        let d = dir("loaded-sourced");
+        let file = ConfigFile::new(&d, false);
+        std::fs::create_dir_all(d.join("conf")).unwrap();
+        std::fs::write(file.main_path(), "source = ./conf/custom.conf\n").unwrap();
+        std::fs::write(d.join("conf/custom.conf"), "# mine\n").unwrap();
+        assert!(!file.loaded());
+        std::fs::write(d.join("conf/custom.conf"), format!("source = {}\n", file.path().display())).unwrap();
+        assert!(file.loaded());
+        // A file the config doesn't read doesn't count.
+        std::fs::write(d.join("conf/custom.conf"), "# mine\n").unwrap();
+        std::fs::write(d.join("conf/unused.conf"), format!("source = {}\n", file.path().display())).unwrap();
+        assert!(!file.loaded());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn the_source_line_names_the_folder_the_file_is_in() {
         let f = ConfigFile::new("/x/cfg/hypr", false);
@@ -352,8 +376,44 @@ mod tests {
         assert!(ConfigFile::new(dir("setup-none"), true).add_load_line().is_err());
     }
 
+    /// Only what Hyprland runs counts. A `require("lituus")` in a Lua file hyprland.lua never
+    /// requires (an old copy kept in the folder), or inside a block comment, loads nothing: taken
+    /// for loaded, no page says so, and what they saved is gone at Hyprland's next start. One in
+    /// a module of a subfolder does load it.
     #[test]
-    fn finds_the_require_in_any_lua_file() {
+    fn only_a_require_hyprland_runs_counts() {
+        let d = dir("lua-followed");
+        let f = ConfigFile::new(&d, true);
+        std::fs::write(d.join("hyprland.lua"), "--[[\nrequire(\"lituus\")\n]]\nhl.config({})\n").unwrap();
+        assert!(!f.loaded(), "a require in a block comment");
+        std::fs::write(d.join("hyprland.lua"), "hl.config({})\n").unwrap();
+        std::fs::write(d.join("old.lua"), "require(\"lituus\")\n").unwrap();
+        assert!(!f.loaded(), "a file hyprland.lua doesn't require");
+        std::fs::remove_file(d.join("old.lua")).unwrap();
+        std::fs::create_dir_all(d.join("conf")).unwrap();
+        std::fs::write(d.join("hyprland.lua"), "require(\"conf.custom\")\n").unwrap();
+        std::fs::write(d.join("conf/custom.lua"), "require(\"lituus\")\n").unwrap();
+        assert!(f.loaded(), "a module in a subfolder");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A `source` of another file that happens to be called lituus.conf isn't Lituus's file.
+    #[test]
+    fn only_a_source_of_lituuss_own_file_counts() {
+        let d = dir("conf-other");
+        let f = ConfigFile::new(&d, false);
+        std::fs::create_dir_all(d.join("old")).unwrap();
+        std::fs::write(d.join("old/lituus.conf"), "").unwrap();
+        std::fs::write(d.join("hyprland.conf"), "source = ./old/lituus.conf\n").unwrap();
+        assert!(!f.loaded());
+        // Written another way, it's still the file.
+        std::fs::write(d.join("hyprland.conf"), "$dir = .\nsource = $dir/lituus.conf\n").unwrap();
+        assert!(f.loaded());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn finds_the_require_in_a_file_the_config_requires() {
         let d = dir("lua");
         let f = ConfigFile::new(&d, true);
         std::fs::write(d.join("hyprland.lua"), "-- require(\"lituus\") is commented out\nrequire(\"monitors\")\n")
@@ -457,11 +517,11 @@ mod tests {
         let f = ConfigFile::new(&d, false);
         std::fs::write(d.join("hyprland.conf"), "monitor = , preferred, auto, 1\n").unwrap();
         assert!(!f.loaded());
-        std::fs::write(d.join("hyprland.conf"), "source = ~/.config/hypr/lituus.conf\n").unwrap();
-        assert!(f.loaded());
+        std::fs::write(d.join("hyprland.conf"), format!("{}\n", f.load_line())).unwrap();
+        assert_eq!(f.loaded_at(), Some((d.join("hyprland.conf"), 1)));
         // With a comment after it.
-        std::fs::write(d.join("hyprland.conf"), "source = ~/.config/hypr/lituus.conf # Lituus\n").unwrap();
-        assert!(f.loaded());
+        std::fs::write(d.join("hyprland.conf"), format!("# mine\n{} # Lituus\n", f.load_line())).unwrap();
+        assert_eq!(f.loaded_at(), Some((d.join("hyprland.conf"), 2)));
         assert_eq!(f.path(), d.join("lituus.conf"));
         std::fs::remove_dir_all(&d).unwrap();
     }

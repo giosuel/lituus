@@ -180,20 +180,8 @@ pub fn loaded(state: &mut State, read: Read) {
             config.binds.retain(|b| b.file != own);
             config.unbinds.retain(|u| u.file != own);
             let lua = state.lua();
-            state.loads = if lua {
-                config.requires.iter().find(|(name, _, _)| name == "lituus").map(|(_, f, l)| (f.clone(), *l))
-            } else {
-                // hyprland.conf's `source = …/lituus.conf`.
-                let main = state.file().main_path();
-                std::fs::read_to_string(&main).ok().and_then(|t| {
-                    t.lines()
-                        .position(|l| {
-                            let l = l.split('#').next().unwrap_or_default().trim();
-                            l.starts_with("source") && l.ends_with("lituus.conf")
-                        })
-                        .map(|i| (main.clone(), i + 1))
-                })
-            };
+            // Where the config loads Lituus's file, as every page asks it (`loaded_at`).
+            state.loads = state.file().loaded_in(&config);
             state.mine = section.map(|t| shortcut_edit::parse(&t, &own, lua)).unwrap_or_default();
             state.config = config;
             state.live = live;
