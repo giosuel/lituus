@@ -68,7 +68,8 @@ pub fn read(state: &mut State, config: &crate::config::NightLightConfig) {
     state.schedule = if config.schedule == "times" { "times".into() } else { "sun".into() };
     state.from = config.from.clone();
     state.to = config.to.clone();
-    state.manual = (config.location == "manual").then_some((config.latitude, config.longitude));
+    state.manual =
+        (config.location == "manual").then_some((in_range(config.latitude, 90.0), in_range(config.longitude, 180.0)));
     state.zone = zone();
     state.zone_place = place(&state.zone);
     state.written = std::fs::read_to_string(path()).ok().filter(|text| ours(text));
@@ -202,6 +203,25 @@ pub fn sun(lat: f64, lon: f64, day: u32, offset: i32) -> Option<(u32, u32)> {
     let ha = cos_ha.acos().to_degrees();
     let local = |utc: f64| ((utc + offset as f64).round() as i64).rem_euclid(1440) as u32;
     Some((local(720.0 - 4.0 * (lon - ha) - eqtime), local(720.0 - 4.0 * (lon + ha) - eqtime)))
+}
+
+/// A latitude or longitude typed in ("47.4", "8,5"), within ±`max`; none for what isn't a
+/// number ("nan" parsed as one).
+fn degrees(text: &str, max: f64) -> Option<f64> {
+    let v = text.trim().replace(',', ".").parse::<f64>().ok()?;
+    v.is_finite().then(|| v.clamp(-max, max))
+}
+
+/// A place from config.toml, within ±`max` (0 for what isn't a number).
+fn in_range(v: f64, max: f64) -> f64 {
+    if v.is_finite() { v.clamp(-max, max) } else { 0.0 }
+}
+
+/// "47.4° N, 8.5° E".
+fn place_text((lat, lon): (f64, f64)) -> String {
+    let ns = if lat >= 0.0 { "N" } else { "S" };
+    let ew = if lon >= 0.0 { "E" } else { "W" };
+    format!("{:.1}° {ns}, {:.1}° {ew}", lat.abs(), lon.abs())
 }
 
 fn parse_time(t: &str) -> Option<u32> {
@@ -467,14 +487,14 @@ pub fn act(weak: &slint::Weak<MainWindow>, state: &mut State, verb: &str, value:
             apply(weak, state, false);
         }
         "latitude" | "longitude" => {
-            let Ok(v) = text.trim().replace(',', ".").parse::<f64>() else {
+            // Saved as it's used: within ±90° or ±180°.
+            let Some(v) = degrees(text, if verb == "latitude" { 90.0 } else { 180.0 }) else {
                 state.error = Some("Type the place in degrees, as 47.4.".into());
                 state.refused += 1;
                 return;
             };
             let (lat, lon) = state.manual.unwrap_or((0.0, 0.0));
-            state.manual =
-                Some(if verb == "latitude" { (v.clamp(-90.0, 90.0), lon) } else { (lat, v.clamp(-180.0, 180.0)) });
+            state.manual = Some(if verb == "latitude" { (v, lon) } else { (lat, v) });
             save(verb, v.into());
             apply(weak, state, false);
         }
@@ -581,9 +601,13 @@ pub fn view(state: &State) -> NightView {
     let t = times(state);
     v.sub = s(match (state.schedule.as_str(), t) {
         _ if state.always => "All the time".to_owned(),
-        ("sun", Some((on, off))) => {
-            format!("{} · sunset {}, sunrise {}", city(&state.zone), time_text(on), time_text(off))
-        }
+        // The place the times are for: the one typed in, else the time zone's city.
+        ("sun", Some((on, off))) => format!(
+            "{} · sunset {}, sunrise {}",
+            state.manual.map_or_else(|| city(&state.zone), place_text),
+            time_text(on),
+            time_text(off)
+        ),
         ("times", Some((on, off))) => format!("From {} to {}", time_text(on), time_text(off)),
         _ => "No schedule".to_owned(),
     });
@@ -609,14 +633,11 @@ pub fn view(state: &State) -> NightView {
     v.schedule = if state.always { 2 } else { i32::from(state.schedule == "times") };
     v.location = i32::from(state.manual.is_some());
     let (lat, lon) = state.manual.or(state.zone_place).unwrap_or((0.0, 0.0));
-    let ns = if lat >= 0.0 { "N" } else { "S" };
-    let ew = if lon >= 0.0 { "E" } else { "W" };
     v.location_text = s(if state.manual.is_some() || state.zone_place.is_some() {
         format!(
-            "{}{:.1}° {ns}, {:.1}° {ew}",
+            "{}{}",
             if state.manual.is_some() { String::new() } else { format!("{} · ", state.zone) },
-            lat.abs(),
-            lon.abs()
+            place_text((lat, lon))
         )
     } else {
         // There's nowhere to type until Manual is chosen (U1-10).
@@ -807,6 +828,35 @@ mod tests {
         assert_eq!((v.state.as_str(), v.enabled, v.temperature, v.schedule), ("missing", false, 4000.0, 0));
         assert!(v.tonight.contains(" to "), "{}", v.tonight);
         assert!(!quick(&state).0);
+    }
+
+    /// A place typed in: the line under the title says that place, not the time zone's city
+    /// (it said "Zurich · sunset 16:44" for Tokyo's times); and a place is read in range, a
+    /// number only ("nan" and 100° were taken, and 100 saved as typed).
+    #[test]
+    fn a_place_typed_in() {
+        let state = State {
+            installed: true,
+            enabled: true,
+            temperature: 4000,
+            schedule: "sun".into(),
+            manual: Some((35.68, 139.69)),
+            zone: "Europe/Zurich".into(),
+            zone_place: Some((47.38, 8.54)),
+            day: 329,
+            offset: 60,
+            now: 12 * 60,
+            ..State::default()
+        };
+        let v = view(&state);
+        assert!(v.sub.starts_with("35.7° N, 139.7° E · sunset "), "{}", v.sub);
+        assert_eq!(degrees("47.4", 90.0), Some(47.4));
+        assert_eq!(degrees(" 8,5 ", 180.0), Some(8.5));
+        assert_eq!(degrees("100", 90.0), Some(90.0));
+        assert_eq!(degrees("-200", 180.0), Some(-180.0));
+        assert_eq!(degrees("nan", 90.0), None);
+        assert_eq!(degrees("inf", 180.0), None);
+        assert_eq!(degrees("north", 90.0), None);
     }
 
     /// The hero's circle is grey when its line is a warning (hyprsunset missing), and the

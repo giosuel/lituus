@@ -31,7 +31,8 @@ or with Night light off, and then the screens go back to what the schedule has t
 - **Sunset to sunrise**: on from sunset until sunrise where you are. **Location** is
   **From time zone** (your time zone's main city, from tzdata's
   `/usr/share/zoneinfo/zone.tab`, such as "Europe/Zurich · 47.4° N, 8.5° E") or **Manual**:
-  a **Latitude and longitude** in degrees, south and west below zero. The time zone is the one in
+  a **Latitude and longitude** in degrees, south and west below zero (up to 90° and 180°). The
+  line under the title names the place the times are for. The time zone is the one in
   `TZ`, else the one `/etc/localtime` points to; it's changed on
   [Date & language](/guide/date-language/). A zone with no place (UTC) says "The time zone has no
   place: choose Manual to enter one".
