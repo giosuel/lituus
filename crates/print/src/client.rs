@@ -340,8 +340,8 @@ impl Client {
         Ok(a.of(DelimiterTag::JobAttributes).find_map(|g| g.int("job-id")).unwrap_or(0))
     }
 
-    /// Removes a printer (admins only).
-    pub async fn remove(&self, name: &str) -> Result<(), Error> {
+    /// Removes a printer (admins only; see [`crate::Admin`]).
+    pub(crate) async fn remove(&self, name: &str) -> Result<(), Error> {
         let req = Request::new(Operation::CupsDeletePrinter, Some(&printer_uri(name)), &self.user);
         self.call("/admin/", &req, b"", READ).await.map(drop)
     }
@@ -375,7 +375,7 @@ impl Client {
 
     /// New defaults for what the printer prints (admins only): the IPP `*-default` attributes and
     /// the PPD's defaults in one request, so apps that read either agree.
-    pub async fn set_options(&self, name: &str, d: &Defaults) -> Result<(), Error> {
+    pub(crate) async fn set_options(&self, name: &str, d: &Defaults) -> Result<(), Error> {
         let mut req = Request::new(Operation::CupsAddModifyPrinter, Some(&printer_uri(name)), &self.user);
         if let Some(m) = &d.media {
             req = req.printer("media-default", proto::keyword(m));
@@ -408,10 +408,10 @@ impl Client {
         self.call("/admin/", &req, &document, READ).await.map(drop)
     }
 
-    /// Adds a printer (admins only): `ppd` is a driver's name, or "everywhere" for a driverless
-    /// one, which cupsd asks the printer about itself. Not shared on the network; the paper is
-    /// the one this computer's locale uses, when the printer has it.
-    pub async fn add(&self, new: &NewPrinter, paper: &str) -> Result<(), Error> {
+    /// Adds a printer (admins only), in one request: ready to print and taking jobs, not shared
+    /// on the network, and permanent. `ppd` is a driver's name, or "everywhere" for a driverless
+    /// one, which cupsd asks the printer about itself. The paper is [`crate::Admin::add`]'s.
+    pub(crate) async fn add(&self, new: &NewPrinter) -> Result<(), Error> {
         let req = Request::new(Operation::CupsAddModifyPrinter, Some(&printer_uri(&new.name)), &self.user)
             .printer("device-uri", proto::uri(&new.uri))
             // A name, not a keyword: as a keyword cupsd quietly makes a raw queue.
@@ -424,26 +424,18 @@ impl Client {
             // A queue of this name that cupsd made on its own, for a printer an app found, would
             // stay temporary: unlisted, and deleted minutes later.
             .printer("printer-is-temporary", IppValue::Boolean(false));
-        self.call("/admin/", &req, b"", ADD).await?;
-        if let Ok(o) = self.options(&new.name).await
-            && o.media.supported.iter().any(|m| m == paper)
-            && o.media.default != paper
-        {
-            let _ =
-                self.set_options(&new.name, &Defaults { media: Some(paper.to_string()), ..Defaults::default() }).await;
-        }
-        Ok(())
+        self.call("/admin/", &req, b"", ADD).await.map(drop)
     }
 
     /// A printer's name for people (printer-info; admins only).
-    pub async fn set_info(&self, name: &str, info: &str) -> Result<(), Error> {
+    pub(crate) async fn set_info(&self, name: &str, info: &str) -> Result<(), Error> {
         let req = Request::new(Operation::CupsAddModifyPrinter, Some(&printer_uri(name)), &self.user)
             .printer("printer-info", proto::text(info));
         self.call("/admin/", &req, b"", READ).await.map(drop)
     }
 
     /// USB printers CUPS sees (admins only), with their IEEE 1284 device IDs.
-    pub async fn usb_devices(&self) -> Result<Vec<Device>, Error> {
+    pub(crate) async fn usb_devices(&self) -> Result<Vec<Device>, Error> {
         let req = Request::new(Operation::CupsGetDevices, None, &self.user)
             .op("include-schemes", IppValue::Array(vec![proto::name("usb")]))
             .op("timeout", IppValue::Integer(5));
@@ -475,8 +467,8 @@ impl Client {
     }
 
     /// cupsd lets this user make admin changes: asked with an admin-only request that does
-    /// nothing (a device list for a scheme no backend has). For CUPS admin groups besides wheel,
-    /// sys, root and lpadmin, or for root.
+    /// nothing (a device list for a scheme no backend has), so whatever SystemGroup says, and
+    /// root, are answered by cupsd itself.
     pub async fn can_admin(&self) -> bool {
         let req = Request::new(Operation::CupsGetDevices, None, &self.user)
             .op("include-schemes", IppValue::Array(vec![proto::name("lituus-none")]))
@@ -697,7 +689,7 @@ mod tests {
             ppd: "everywhere".into(),
             ..NewPrinter::default()
         };
-        c.add(&new, "iso_a4_210x297mm").await.unwrap();
+        c.add(&new).await.unwrap();
         let first = seen.lock().unwrap().first().cloned().expect("a request");
         let body = first.windows(4).position(|w| w == b"\r\n\r\n").map(|at| &first[at + 4..]).expect("a body");
         let sent = proto::parse(body).unwrap();

@@ -20,7 +20,8 @@ export struct FoundRow { id: string, name: string, meta: string, action: string,
 
 /// state: "loading", "list", "empty" (no printers) or "no-cups".
 /// access: "admin" (changes through the socket), "password" (cups-pk-helper asks), "no-agent"
-/// (cups-pk-helper, but no polkit agent to ask) or "none" (changes can't be made, D-68).
+/// (cups-pk-helper, but no polkit agent to ask), "none" (changes can't be made, D-68) or "" (not
+/// known yet).
 export struct PrintersView {
     state: string,
     sub: string,

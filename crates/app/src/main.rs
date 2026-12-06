@@ -401,8 +401,9 @@ fn main() -> Result<(), slint::PlatformError> {
     appearance::spawn(window.as_weak());
     datetime::spawn(window.as_weak());
     datetime::spawn_clock(window.as_weak());
-    printers::spawn(window.as_weak());
-    printers::spawn_watch(window.as_weak());
+    let (printer_commands, printer_receiver) = tokio::sync::mpsc::unbounded_channel();
+    APP.with(|app| app.borrow_mut().printers.commands = Some(printer_commands.clone()));
+    printers::spawn(window.as_weak(), printer_commands, printer_receiver);
     accessibility::spawn(window.as_weak());
     files::spawn(window.as_weak(), config::load(&config::path()).bluetooth.accept_files_from);
     displays::refresh(&window.as_weak());
@@ -1189,7 +1190,6 @@ fn connect_callbacks(window: &MainWindow) {
     });
     let weak = window.as_weak();
     window.on_printers_act(move |verb, value, text| {
-        let w = weak.clone();
         update(&weak, |app| {
             if verb == "remove" {
                 if let Some((title, text, name)) = printers::remove_question(&app.printers) {
@@ -1202,7 +1202,7 @@ fn connect_callbacks(window: &MainWindow) {
                     });
                 }
             } else {
-                printers::act(&w, &mut app.printers, &verb, value, &text);
+                printers::act(&mut app.printers, &verb, value, &text);
             }
         })
     });
@@ -1443,7 +1443,7 @@ fn connect_callbacks(window: &MainWindow) {
                 app.bt.send(command)
             }
             Some(Confirmed::Displays(verb, name)) => displays::confirmed(&mut app.displays, verb, &name),
-            Some(Confirmed::Printer(name)) => printers::remove(&weak, &mut app.printers, name),
+            Some(Confirmed::Printer(name)) => printers::remove(&mut app.printers, name),
             None => {}
         })
     });
@@ -2251,13 +2251,12 @@ fn render(window: &MainWindow) {
         if std::mem::take(&mut app.date.reread) {
             datetime::spawn(window.as_weak());
         }
-        app.printers.open = window.get_page() == "printers";
+        printers::shown(&mut app.printers, window.get_page() == "printers");
         if app.printers.open {
             printers::render(window, &app.printers);
         }
         if std::mem::take(&mut app.printers.reread) {
-            let open = app.printers.open;
-            printers::refresh(&window.as_weak(), &mut app.printers, open);
+            printers::read(&app.printers, true);
         }
         accessibility::render(window, &app.access, &app.appearance);
         if std::mem::take(&mut app.access.reread) {

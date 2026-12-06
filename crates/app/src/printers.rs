@@ -1,25 +1,25 @@
 //! The Printers page (0.7.0, D-59; S-186 to S-188, updated in S-217 and S-218): the printers CUPS
 //! has, the selected one's queue, what it prints by default, its address and driver; a test page,
-//! Remove, and Make default (the user's own, D-65). Everything goes to cupsd through lituus-print.
-//! It's read on a thread when the page opens, again when cupsd says something changed
-//! (com.redhat.PrinterSpooler), and every 2 seconds while a job is on its way. Users outside
-//! CUPS's admin group change printers through cups-pk-helper and polkit's password prompt; without
-//! it, a Notice says what to install and the changes are greyed out (D-68).
+//! Remove, and Make default (the user's own, D-65). Everything goes to cupsd through lituus-print,
+//! on one worker thread that owns the CUPS client, the system bus and the way changes are made,
+//! and takes the page's commands (as Bluetooth's does). It reads when Lituus starts, when the
+//! page opens, when cupsd says something changed (com.redhat.PrinterSpooler), after each change,
+//! and, while the page shows, every 2 seconds while a job is on its way. Users outside CUPS's
+//! admin group change printers through cups-pk-helper and polkit's password prompt; without it,
+//! a Notice says what to install and the changes are greyed out (D-68).
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
-use lituus_print::avahi::{self, Event, Found, Link, Service};
-use lituus_print::pkhelper::{self, Access, PkHelper};
+use lituus_print::avahi::{self, Event as AvahiEvent, Found, Link, Service};
 use lituus_print::{
-    Client, Defaults, Device, Driver, Error, Job, JobState, NewPrinter, Options, Printer, Snapshot,
+    Access, Admin, Client, Defaults, Device, Driver, Error, Job, JobState, NewPrinter, Options, Printer, Snapshot,
     State as PrinterState,
 };
 use slint::{SharedString, VecModel};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::{FoundRow, HeroInfo, JobRow, MainWindow, PrinterRow, PrintersView, input, model, update};
 
@@ -50,6 +50,8 @@ pub struct Read {
 #[derive(Default)]
 pub struct Add {
     pub open: bool,
+    /// Which opening of the dialog this is: what the worker found for an earlier one is dropped.
+    pub generation: u64,
     /// Avahi answers on the bus; None until it's known.
     pub avahi: Option<bool>,
     pub services: Vec<Service>,
@@ -61,8 +63,6 @@ pub struct Add {
     /// The row being added ("address" for the address).
     pub adding: Option<String>,
     pub error: Option<String>,
-    /// Tells the dialog's thread to stop looking.
-    stop: Option<Arc<AtomicBool>>,
 }
 
 #[derive(Default)]
@@ -74,107 +74,343 @@ pub struct State {
     pub selected: Option<String>,
     pub working: bool,
     pub error: Option<String>,
-    /// The page is showing: reads follow cupsd's signals and, while a job is on its way, a tick.
+    /// The page is showing: the worker follows jobs on its way only then.
     pub open: bool,
-    /// The page was opened: read again, and look for the network printers.
+    /// The page was opened: read again, asking who may change printers and looking for the
+    /// network printers.
     pub reread: bool,
-    /// A read is on its way; another was asked for meanwhile; when the last one started.
-    pub reading: bool,
-    pub again: bool,
-    /// The read asked for again also probes (the page was opened during a read): kept, so the
-    /// probe isn't lost (C1-8).
-    pub again_probe: bool,
-    pub last: Option<Instant>,
+    /// The worker's commands.
+    pub commands: Option<UnboundedSender<Command>>,
 }
 
-// ---- reading -------------------------------------------------------------------------------------
-
-fn block_on<T>(future: impl std::future::Future<Output = T>) -> Option<T> {
-    Some(tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?.block_on(future))
-}
-
-/// The first read, when Lituus starts (for the sidebar's count).
-pub fn spawn(weak: slint::Weak<MainWindow>) {
-    let w = weak.clone();
-    let _ = weak.upgrade_in_event_loop(move |_| update(&w.clone(), |app| refresh(&w, &mut app.printers, false)));
-}
-
-/// Reads again on a thread; `probe` also checks the network printers answer (D-67).
-pub fn refresh(weak: &slint::Weak<MainWindow>, state: &mut State, probe: bool) {
-    if state.reading {
-        state.again = true;
-        state.again_probe |= probe;
-        return;
+impl State {
+    fn send(&self, command: Command) {
+        if let Some(commands) = &self.commands {
+            let _ = commands.send(command);
+        }
     }
-    state.reading = true;
-    state.last = Some(Instant::now());
-    let weak = weak.clone();
+}
+
+/// What the printers worker does for the page.
+#[derive(Debug)]
+pub enum Command {
+    /// Read again; `probe` also asks who may change printers and whether the network printers
+    /// answer (D-67).
+    Read {
+        probe: bool,
+    },
+    /// The page shows, or doesn't.
+    Shown(bool),
+    Change(Change),
+    /// Adds a printer for the dialog of `generation`; `check` is a typed address's host and port,
+    /// which must answer first.
+    Add {
+        generation: u64,
+        new: NewPrinter,
+        check: Option<(String, u16)>,
+    },
+    /// The Add dialog of that generation opened: look for printers until it closes.
+    Look(u64),
+    StopLooking,
+}
+
+#[derive(Debug)]
+pub enum Change {
+    /// A job; one's own needs no rights.
+    Cancel {
+        job: i32,
+        mine: bool,
+    },
+    Options(String, Defaults),
+    TestPage(String),
+    Remove(String),
+}
+
+/// A change to the Add dialog, from the worker.
+type DialogChange = Box<dyn FnOnce(&mut Add) + Send>;
+
+/// What the worker tells the page.
+pub enum Event {
+    Read(Box<Read>),
+    Changed(Result<(), String>),
+    Added {
+        generation: u64,
+        name: String,
+        result: Result<(), String>,
+    },
+    /// For the Add dialog of that generation.
+    Dialog(u64, DialogChange),
+}
+
+/// Applies what the worker reported.
+pub fn handle(state: &mut State, event: Event) {
+    match event {
+        Event::Read(read) => {
+            state.read = *read;
+            state.loaded = true;
+        }
+        Event::Changed(result) => {
+            state.working = false;
+            if let Err(e) = result {
+                state.error = Some(e);
+            }
+        }
+        Event::Added { generation, name, result } => {
+            let dialog = state.add.open && state.add.generation == generation;
+            if dialog {
+                state.add.adding = None;
+            }
+            match result {
+                // The dialog closes on the new printer, selected.
+                Ok(()) => {
+                    state.selected = Some(name);
+                    if dialog {
+                        close_add(state);
+                    }
+                }
+                Err(e) if dialog => state.add.error = Some(e),
+                // The dialog was closed meanwhile (cupsd can take 30 s over a printer that doesn't
+                // answer): the page says it (R1-10).
+                Err(e) => state.error = Some(e),
+            }
+        }
+        Event::Dialog(generation, change) => {
+            if state.add.open && state.add.generation == generation {
+                change(&mut state.add);
+            }
+        }
+    }
+}
+
+/// Reads again; `probe` also asks who may change printers and checks the network printers
+/// answer (D-67).
+pub fn read(state: &State, probe: bool) {
+    state.send(Command::Read { probe });
+}
+
+/// Whether the page shows: the worker follows jobs on its way only then.
+pub fn shown(state: &mut State, open: bool) {
+    if state.open != open {
+        state.open = open;
+        state.send(Command::Shown(open));
+    }
+}
+
+// ---- the worker ----------------------------------------------------------------------------------
+
+/// Starts the worker: it reads at once (for the sidebar's count), then takes `commands`. `me`
+/// is its own sender, for the read after a change.
+pub fn spawn(weak: slint::Weak<MainWindow>, me: UnboundedSender<Command>, commands: UnboundedReceiver<Command>) {
     std::thread::spawn(move || {
-        let read = read_all(probe);
-        let w = weak.clone();
-        let _ = weak.upgrade_in_event_loop(move |_| {
-            update(&w.clone(), |app| {
-                let state = &mut app.printers;
-                let old = std::mem::replace(&mut state.read, read);
-                if !probe {
-                    // Kept from the last time the page opened: who may change printers, and the
-                    // network printers that didn't answer (those still there).
-                    let r = &mut state.read;
-                    (r.access, r.agent) = (old.access, old.agent);
-                    r.missing =
-                        old.missing.into_iter().filter(|n| r.snapshot.printers.iter().any(|p| &p.name == n)).collect();
-                }
-                state.loaded = true;
-                state.reading = false;
-                if std::mem::take(&mut state.again) {
-                    let probe = std::mem::take(&mut state.again_probe);
-                    refresh(&w, state, probe);
-                }
-            })
-        });
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+        // A LocalSet: changes and the dialog's search run beside the reads, on this thread
+        // (lituus-print's requests aren't Send).
+        tokio::task::LocalSet::new().block_on(&runtime, Worker::new(weak, me).run(commands));
     });
 }
 
-fn read_all(probe: bool) -> Read {
-    let mut r = Read {
-        installed: lituus_print::installed(),
-        elsewhere: lituus_print::elsewhere(),
-        agent: probe && crate::datetime::agent_running(),
-        offset: local_offset(),
-        now: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0),
-        ..Read::default()
-    };
-    let _ = block_on(async {
-        let client = Client::local();
-        match client.snapshot().await {
+fn deliver(weak: &slint::Weak<MainWindow>, event: Event) -> bool {
+    let w = weak.clone();
+    weak.upgrade_in_event_loop(move |_| update(&w, |app| handle(&mut app.printers, event))).is_ok()
+}
+
+struct Worker {
+    weak: slint::Weak<MainWindow>,
+    me: UnboundedSender<Command>,
+    client: Client,
+    /// The system bus (cupsd's signals, cups-pk-helper, Avahi), opened when first needed and
+    /// again after it broke. One connection, so polkit sees one caller.
+    bus: Option<zbus::Connection>,
+    /// How changes are made; None when they can't be.
+    admin: Option<Admin>,
+    access: Access,
+    /// cupsd answered when access was last asked. When it didn't, it's asked again once cupsd
+    /// answers: an admin would otherwise be sent through cups-pk-helper.
+    asked_running: bool,
+    agent: bool,
+    missing: HashSet<String>,
+    shown: bool,
+    /// When the last read started; whether it found a job on its way, and cupsd not running.
+    last: Option<Instant>,
+    busy: bool,
+    not_running: bool,
+    looking: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Worker {
+    fn new(weak: slint::Weak<MainWindow>, me: UnboundedSender<Command>) -> Self {
+        Self {
+            weak,
+            me,
+            client: Client::local(),
+            bus: None,
+            admin: None,
+            access: Access::Unknown,
+            asked_running: false,
+            agent: false,
+            missing: HashSet::new(),
+            shown: false,
+            last: None,
+            busy: false,
+            not_running: false,
+            looking: None,
+        }
+    }
+
+    async fn bus(&mut self) -> Option<zbus::Connection> {
+        if self.bus.is_none() {
+            self.bus = zbus::Connection::system().await.ok();
+        }
+        self.bus.clone()
+    }
+
+    async fn run(mut self, mut commands: UnboundedReceiver<Command>) {
+        if !self.read(false).await {
+            return;
+        }
+        // cupsd's signals: the trigger for reads. Watched again 10 s after the bus broke.
+        let mut changes = None;
+        let mut watched: Option<Instant> = None;
+        let mut tick = tokio::time::interval(Duration::from_secs(2));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            if changes.is_none() && watched.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
+                watched = Some(Instant::now());
+                if let Some(conn) = self.bus().await {
+                    changes = lituus_print::changes(&conn).await.ok();
+                }
+            }
+            let alive = tokio::select! {
+                command = commands.recv() => match command {
+                    Some(command) => self.command(command).await,
+                    None => false,
+                },
+                signal = async {
+                    match changes.as_mut() {
+                        Some(stream) => stream.next().await,
+                        None => std::future::pending().await,
+                    }
+                } => match signal {
+                    // Read once they're quiet for 150 ms.
+                    Some(()) => {
+                        if let Some(stream) = changes.as_mut() {
+                            while let Ok(Some(())) = tokio::time::timeout(Duration::from_millis(150), stream.next()).await {}
+                        }
+                        self.read(false).await
+                    }
+                    None => {
+                        changes = None;
+                        self.bus = None;
+                        true
+                    }
+                },
+                _ = tick.tick() => !self.due() || self.read(false).await,
+            };
+            if !alive {
+                return;
+            }
+        }
+    }
+
+    /// A read is due on the tick: only while the page shows, for a job on its way or cupsd
+    /// starting. cupsd's signals are the trigger; a read every 10 s covers one that never came
+    /// (cupsd built without D-Bus, another bus), and in a Flatpak, where they don't come through
+    /// (cupsd has no name on the bus to allow), every 3 s.
+    fn due(&self) -> bool {
+        let waited = |s| self.last.is_none_or(|t| t.elapsed() >= Duration::from_secs(s));
+        let flatpak = std::env::var_os("FLATPAK_ID").is_some();
+        self.shown && (self.busy || (self.not_running && waited(5)) || (flatpak && waited(3)) || waited(10))
+    }
+
+    /// Runs a command; false when the window is gone.
+    async fn command(&mut self, command: Command) -> bool {
+        match command {
+            Command::Read { probe } => return self.read(probe).await,
+            Command::Shown(on) => self.shown = on,
+            Command::Change(change) => {
+                let (client, admin, weak, me) =
+                    (self.client.clone(), self.admin.clone(), self.weak.clone(), self.me.clone());
+                tokio::task::spawn_local(async move {
+                    let result = run_change(&client, admin.as_ref(), &change).await;
+                    if deliver(&weak, Event::Changed(result)) {
+                        let _ = me.send(Command::Read { probe: false });
+                    }
+                });
+            }
+            Command::Add { generation, new, check } => {
+                let (client, admin, weak, me) =
+                    (self.client.clone(), self.admin.clone(), self.weak.clone(), self.me.clone());
+                tokio::task::spawn_local(async move {
+                    let result = run_add(&client, admin.as_ref(), &new, check).await;
+                    if deliver(&weak, Event::Added { generation, name: new.name, result }) {
+                        let _ = me.send(Command::Read { probe: false });
+                    }
+                });
+            }
+            Command::Look(generation) => {
+                self.stop_looking();
+                let usb = self.admin.clone().filter(|a| a.access() == Access::Admin);
+                let (client, weak) = (self.client.clone(), self.weak.clone());
+                self.looking = Some(tokio::task::spawn_local(look(weak, generation, client, usb)));
+            }
+            Command::StopLooking => self.stop_looking(),
+        }
+        true
+    }
+
+    fn stop_looking(&mut self) {
+        if let Some(task) = self.looking.take() {
+            task.abort();
+        }
+    }
+
+    /// Reads everything and hands it to the page; false when the window is gone.
+    async fn read(&mut self, probe: bool) -> bool {
+        self.last = Some(Instant::now());
+        let mut r = Read {
+            installed: lituus_print::installed(),
+            elsewhere: lituus_print::elsewhere(),
+            offset: local_offset(),
+            now: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0),
+            ..Read::default()
+        };
+        match self.client.snapshot().await {
             Ok(snap) => {
                 for p in &snap.printers {
-                    if let Ok(o) = client.options(&p.name).await {
+                    if let Ok(o) = self.client.options(&p.name).await {
                         r.options.insert(p.name.clone(), o);
                     }
                 }
                 if probe {
-                    r.missing = missing(&snap.printers).await;
+                    self.missing = missing(&snap.printers).await;
+                } else {
+                    // Kept from the last time the page opened, for the printers still there.
+                    self.missing.retain(|n| snap.printers.iter().any(|p| &p.name == n));
                 }
                 r.snapshot = snap;
             }
             Err(Error::NotRunning) => r.not_running = true,
             Err(e) => r.error = Some(format!("Couldn't read the printers: {e}.")),
         }
-        if probe {
-            let system = zbus::Connection::system().await.ok();
-            r.access = match pkhelper::access(system.as_ref()).await {
-                Access::Admin => Access::Admin,
-                // Not by the usual groups: cupsd may still say yes (another SystemGroup, root).
-                _ if !r.not_running && Client::local().can_admin().await => Access::Admin,
-                other => other,
-            };
+        // Who may change printers: asked of cupsd and the bus when the page opens, and when cupsd
+        // answers for the first time since it was last asked (R1-8).
+        if probe || (!r.not_running && !self.asked_running) {
+            if probe {
+                self.agent = crate::datetime::agent_running();
+            }
+            let system = self.bus().await;
+            self.admin = Admin::choose(&self.client, system.as_ref()).await;
+            self.access = self.admin.as_ref().map_or(Access::None, Admin::access);
+            self.asked_running = !r.not_running;
         }
-    });
-    r
+        (r.access, r.agent, r.missing) = (self.access, self.agent, self.missing.clone());
+        self.busy = r.snapshot.jobs.iter().any(|j| matches!(j.state, JobState::Pending | JobState::Processing));
+        self.not_running = r.not_running;
+        deliver(&self.weak, Event::Read(Box::new(r)))
+    }
 }
 
 /// The local time's offset from UTC in seconds ("+0100" from `date`).
@@ -233,76 +469,7 @@ async fn missing(printers: &[Printer]) -> HashSet<String> {
     futures_util::future::join_all(probes).await.into_iter().flatten().collect()
 }
 
-/// Follows cupsd's signals (read again once they're quiet for 150 ms), and ticks every 2 seconds
-/// for a job on its way or cupsd starting.
-pub fn spawn_watch(weak: slint::Weak<MainWindow>) {
-    let w = weak.clone();
-    std::thread::spawn(move || {
-        let _ = block_on(async move {
-            loop {
-                let changes = match zbus::Connection::system().await {
-                    Ok(conn) => lituus_print::changes(&conn).await.ok().map(|s| (conn, s)),
-                    Err(_) => None,
-                };
-                let Some((_conn, mut changes)) = changes else {
-                    tokio::time::sleep(Duration::from_secs(60)).await;
-                    continue;
-                };
-                while changes.next().await.is_some() {
-                    while let Ok(Some(())) = tokio::time::timeout(Duration::from_millis(150), changes.next()).await {}
-                    let w2 = w.clone();
-                    let posted = w.upgrade_in_event_loop(move |_| {
-                        update(&w2.clone(), |app| {
-                            if app.printers.open {
-                                refresh(&w2, &mut app.printers, false);
-                            } else {
-                                app.printers.reread = true;
-                            }
-                        })
-                    });
-                    if posted.is_err() {
-                        return;
-                    }
-                }
-                // The bus went away: try again in a while, not at once.
-                tokio::time::sleep(Duration::from_secs(10)).await;
-            }
-        });
-    });
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(Duration::from_secs(2));
-            let w = weak.clone();
-            if weak.upgrade_in_event_loop(move |_| update(&w.clone(), |app| tick(&w, &mut app.printers))).is_err() {
-                return;
-            }
-        }
-    });
-}
-
-fn tick(weak: &slint::Weak<MainWindow>, state: &mut State) {
-    if !state.open || state.reading {
-        return;
-    }
-    let busy = state.read.snapshot.jobs.iter().any(|j| matches!(j.state, JobState::Pending | JobState::Processing));
-    let waited = |s| state.last.is_none_or(|t| t.elapsed() >= Duration::from_secs(s));
-    // In a Flatpak, cupsd's signals don't come through (it has no name on the bus to allow).
-    let flatpak = std::env::var_os("FLATPAK_ID").is_some();
-    // cupsd's signals are the trigger; a read every 10 s while the page shows covers one that
-    // never came (cupsd built without D-Bus, another bus).
-    if busy || (state.read.not_running && waited(5)) || (flatpak && waited(3)) || waited(10) {
-        refresh(weak, state, false);
-    }
-}
-
 // ---- changes -------------------------------------------------------------------------------------
-
-enum Change {
-    Cancel(i32),
-    Options(String, Defaults),
-    TestPage(String),
-    Remove(String),
-}
 
 fn problem(e: &Error, through_helper: bool) -> String {
     match e {
@@ -317,63 +484,39 @@ fn problem(e: &Error, through_helper: bool) -> String {
     }
 }
 
-/// A change on a thread: through the socket, else through cups-pk-helper; then the page is read
-/// again, or says why not.
-fn change(weak: &slint::Weak<MainWindow>, state: &mut State, change: Change) {
-    state.working = true;
-    state.error = None;
-    let weak = weak.clone();
-    std::thread::spawn(move || {
-        let result = block_on(async {
-            let client = Client::local();
-            let direct = match &change {
-                Change::Cancel(id) => client.cancel(*id).await,
-                Change::Options(name, d) => client.set_options(name, d).await,
-                Change::TestPage(name) => client.print_test_page(name).await.map(drop),
-                Change::Remove(name) => client.remove(name).await,
-            };
-            let Err(Error::NotAllowed(_)) = direct else { return direct.map_err(|e| problem(&e, false)) };
-            if matches!(change, Change::TestPage(_)) {
-                return direct.map_err(|e| problem(&e, false));
-            }
-            // Not one of CUPS's admins: cups-pk-helper, if it's there; polkit asks for the password.
-            let Ok(conn) = zbus::Connection::system().await else { return direct.map_err(|e| problem(&e, false)) };
-            if !pkhelper::available(&conn).await {
-                return direct.map_err(|e| problem(&e, false));
-            }
-            let pk = PkHelper::new(conn);
-            let helped = match &change {
-                Change::Cancel(id) => pk.cancel(*id).await,
-                Change::Options(name, d) => {
-                    let (_, set) = client.ppd_choices(name, d).await.unwrap_or_default();
-                    pk.set_options(name, d, &set).await
-                }
-                Change::Remove(name) => pk.remove(name).await,
-                Change::TestPage(_) => Ok(()),
-            };
-            helped.map_err(|e| problem(&e, true))
-        })
-        .unwrap_or_else(|| Err("Couldn't start the change.".into()));
-        let w = weak.clone();
-        let _ = weak.upgrade_in_event_loop(move |_| {
-            update(&w.clone(), |app| {
-                let state = &mut app.printers;
-                state.working = false;
-                if let Err(e) = result {
-                    state.error = Some(e);
-                }
-                refresh(&w, state, false);
-            })
-        });
-    });
+/// A change, the way this user may make it (`admin`); what's wrong in words.
+async fn run_change(client: &Client, admin: Option<&Admin>, change: &Change) -> Result<(), String> {
+    // A test page and one's own job need no rights.
+    let own = match change {
+        Change::TestPage(name) => Some(client.print_test_page(name).await.map(drop)),
+        Change::Cancel { job, mine: true } => Some(client.cancel(*job).await),
+        _ => None,
+    };
+    if let Some(result) = own {
+        return result.map_err(|e| problem(&e, false));
+    }
+    let Some(admin) = admin else { return Err(problem(&Error::NotAllowed(String::new()), false)) };
+    let result = match change {
+        Change::Cancel { job, .. } => admin.cancel(*job).await,
+        Change::Options(name, d) => admin.set_options(name, d).await,
+        Change::Remove(name) => admin.remove(name).await,
+        Change::TestPage(_) => Ok(()),
+    };
+    result.map_err(|e| problem(&e, admin.access() == Access::PkHelper))
 }
 
 /// After the confirmation: removes the printer.
-pub fn remove(weak: &slint::Weak<MainWindow>, state: &mut State, name: String) {
+pub fn remove(state: &mut State, name: String) {
     if state.selected.as_deref() == Some(name.as_str()) {
         state.selected = None;
     }
-    change(weak, state, Change::Remove(name));
+    change(state, Change::Remove(name));
+}
+
+fn change(state: &mut State, change: Change) {
+    state.working = true;
+    state.error = None;
+    state.send(Command::Change(change));
 }
 
 /// The confirmation for Remove: (title, text).
@@ -439,7 +582,7 @@ fn is_mono(c: &str) -> bool {
     c.contains("monochrome") || c == "bi-level"
 }
 
-pub fn act(weak: &slint::Weak<MainWindow>, state: &mut State, verb: &str, value: i32, text: &str) {
+pub fn act(state: &mut State, verb: &str, value: i32, text: &str) {
     let name = selected(state).map(|p| p.name.clone()).unwrap_or_default();
     let options = state.read.options.get(&name).cloned().unwrap_or_default();
     let pick = |list: &[String]| list.get(value.max(0) as usize).cloned();
@@ -460,26 +603,29 @@ pub fn act(weak: &slint::Weak<MainWindow>, state: &mut State, verb: &str, value:
         _ => None,
     };
     if let Some(d) = defaults {
-        change(weak, state, Change::Options(name, d));
+        change(state, Change::Options(name, d));
         return;
     }
     match verb {
         "select" => state.selected = Some(text.to_owned()),
-        "cancel" => change(weak, state, Change::Cancel(value)),
-        "test-page" => change(weak, state, Change::TestPage(name)),
+        "cancel" => {
+            let mine = state.read.snapshot.jobs.iter().any(|j| j.id == value && j.mine);
+            change(state, Change::Cancel { job: value, mine });
+        }
+        "test-page" => change(state, Change::TestPage(name)),
         "make-default" => {
             match Client::local().set_default(&name) {
                 Ok(()) => state.read.snapshot.default = Some(name),
                 Err(e) => state.error = Some(format!("Couldn't make it your default: {e}.")),
             }
-            refresh(weak, state, false);
+            read(state, false);
         }
         "dismiss" | "copied" => state.error = None,
-        "add-open" => open_add(weak, state),
+        "add-open" => open_add(state),
         "add-close" => close_add(state),
         "add-dismiss" => state.add.error = None,
-        "add-found" => add_found(weak, state, text),
-        "add-address" => add_address(weak, state, text),
+        "add-found" => add_found(state, text),
+        "add-address" => add_address(state, text),
         _ => {}
     }
 }
@@ -487,91 +633,82 @@ pub fn act(weak: &slint::Weak<MainWindow>, state: &mut State, verb: &str, value:
 // ---- adding --------------------------------------------------------------------------------------
 
 fn close_add(state: &mut State) {
-    if let Some(stop) = state.add.stop.take() {
-        stop.store(true, Ordering::Relaxed);
+    if state.add.open {
+        state.send(Command::StopLooking);
     }
-    state.add = Add::default();
+    state.add = Add { generation: state.add.generation, ..Add::default() };
 }
 
-/// Opens the dialog and looks for printers until it closes.
-fn open_add(weak: &slint::Weak<MainWindow>, state: &mut State) {
+/// Opens the dialog; the worker looks for printers until it closes.
+fn open_add(state: &mut State) {
     close_add(state);
-    let stop = Arc::new(AtomicBool::new(false));
-    state.add = Add { open: true, searching: true, stop: Some(stop.clone()), ..Add::default() };
-    let admin = state.read.access == Access::Admin;
-    let weak = weak.clone();
-    std::thread::spawn(move || {
-        let post = |weak: &slint::Weak<MainWindow>, change: Box<dyn FnOnce(&mut Add) + Send>| {
-            let w = weak.clone();
-            weak.upgrade_in_event_loop(move |_| {
-                update(&w, |app| {
-                    if app.printers.add.open {
-                        change(&mut app.printers.add);
-                    }
-                })
-            })
-            .is_ok()
+    let generation = state.add.generation + 1;
+    state.add = Add { open: true, searching: true, generation, ..Add::default() };
+    state.send(Command::Look(generation));
+}
+
+/// Looks for printers for the Add dialog of `generation`, until the worker stops it: USB
+/// printers CUPS sees, through `usb` (an admin's way only: through cups-pk-helper, polkit would
+/// ask for the password just to open the dialog), and Avahi's as they come.
+async fn look(weak: slint::Weak<MainWindow>, generation: u64, client: Client, usb: Option<Admin>) {
+    let post = |change: DialogChange| deliver(&weak, Event::Dialog(generation, change));
+    if let Some(admin) = usb {
+        let mut found = Vec::new();
+        for d in admin.usb_devices().await.unwrap_or_default() {
+            let ppd = client.ppd_for(&d.id).await.ok().flatten();
+            let package = lituus_print::drivers::package(&lituus_print::drivers::device_id(&d.id));
+            found.push((d, ppd, package));
+        }
+        if !post(Box::new(move |a: &mut Add| a.usb = found)) {
+            return;
+        }
+    }
+    // A bus connection of its own: Avahi frees the browsers when it closes, with the dialog.
+    let Ok(conn) = zbus::Connection::system().await else {
+        post(Box::new(|a: &mut Add| (a.avahi, a.searching) = (Some(false), false)));
+        return;
+    };
+    // "On" only once it's being browsed: an Avahi that can't be, finds nothing (R1-3).
+    let events = if avahi::running(&conn).await { avahi::browse(&conn).await.ok() } else { None };
+    let on = events.is_some();
+    post(Box::new(move |a: &mut Add| a.avahi = Some(on)));
+    let Some(mut events) = events else {
+        post(Box::new(|a: &mut Add| a.searching = false));
+        return;
+    };
+    let started = Instant::now();
+    let mut all_for_now = 0;
+    let mut searching = true;
+    loop {
+        let event = tokio::time::timeout(Duration::from_millis(400), events.next()).await;
+        let change: DialogChange = match event {
+            Ok(Some(AvahiEvent::Found(s))) => Box::new(move |a: &mut Add| {
+                a.services.retain(|o| !(o.name == s.name && o.kind == s.kind));
+                a.services.push(s);
+            }),
+            Ok(Some(AvahiEvent::Gone { name, kind })) => {
+                Box::new(move |a: &mut Add| a.services.retain(|o| !(o.name == name && o.kind == kind)))
+            }
+            Ok(Some(AvahiEvent::AllForNow)) => {
+                all_for_now += 1;
+                if all_for_now < avahi::TYPES.len() || !searching {
+                    continue;
+                }
+                searching = false;
+                Box::new(|a: &mut Add| a.searching = false)
+            }
+            Ok(None) => return,
+            // Printers answer within a few seconds; after that it's "none found".
+            Err(_) if searching && started.elapsed() > Duration::from_secs(4) => {
+                searching = false;
+                Box::new(|a: &mut Add| a.searching = false)
+            }
+            Err(_) => continue,
         };
-        let _ = block_on(async {
-            // USB printers that need a driver: CUPS lists them for admins only (anyone else would
-            // be asked for the password just to open the dialog).
-            if admin {
-                let client = Client::local();
-                let mut usb = Vec::new();
-                for d in client.usb_devices().await.unwrap_or_default() {
-                    let ppd = client.ppd_for(&d.id).await.ok().flatten();
-                    let package = lituus_print::drivers::package(&lituus_print::drivers::device_id(&d.id));
-                    usb.push((d, ppd, package));
-                }
-                if !post(&weak, Box::new(move |a: &mut Add| a.usb = usb)) {
-                    return;
-                }
-            }
-            let Ok(conn) = zbus::Connection::system().await else {
-                post(&weak, Box::new(|a: &mut Add| (a.avahi, a.searching) = (Some(false), false)));
-                return;
-            };
-            // "On" only once it's being browsed: an Avahi that can't be, finds nothing.
-            let events = if avahi::running(&conn).await { avahi::browse(&conn).await.ok() } else { None };
-            let on = events.is_some();
-            post(&weak, Box::new(move |a: &mut Add| a.avahi = Some(on)));
-            let Some(mut events) = events else {
-                post(&weak, Box::new(|a: &mut Add| a.searching = false));
-                return;
-            };
-            let started = Instant::now();
-            let mut all_for_now = 0;
-            loop {
-                if stop.load(Ordering::Relaxed) {
-                    return;
-                }
-                let event = tokio::time::timeout(Duration::from_millis(400), events.next()).await;
-                let change: Box<dyn FnOnce(&mut Add) + Send> = match event {
-                    Ok(Some(Event::Found(s))) => Box::new(move |a: &mut Add| {
-                        a.services.retain(|o| !(o.name == s.name && o.kind == s.kind));
-                        a.services.push(s);
-                    }),
-                    Ok(Some(Event::Gone { name, kind })) => {
-                        Box::new(move |a: &mut Add| a.services.retain(|o| !(o.name == name && o.kind == kind)))
-                    }
-                    Ok(Some(Event::AllForNow)) => {
-                        all_for_now += 1;
-                        if all_for_now < avahi::TYPES.len() {
-                            continue;
-                        }
-                        Box::new(|a: &mut Add| a.searching = false)
-                    }
-                    Ok(None) => return,
-                    // Printers answer within a few seconds; after that it's "none found".
-                    Err(_) if started.elapsed() > Duration::from_secs(4) => Box::new(|a: &mut Add| a.searching = false),
-                    Err(_) => continue,
-                };
-                if !post(&weak, change) {
-                    return;
-                }
-            }
-        });
-    });
+        if !post(change) {
+            return;
+        }
+    }
 }
 
 /// The dialog's rows: Avahi's printers and USB ones, each once.
@@ -615,70 +752,46 @@ fn local_paper() -> String {
     lituus_print::media::local_paper(lc.as_deref()).to_string()
 }
 
-/// Adds on a thread: through the socket, else cups-pk-helper; then selects the new printer.
-fn add(weak: &slint::Weak<MainWindow>, state: &mut State, row: String, new: NewPrinter, probe: Option<(String, u16)>) {
+/// Asks the worker to add `new`; `row` is the dialog's row that shows it's on its way.
+fn add(state: &mut State, row: String, new: NewPrinter, check: Option<(String, u16)>) {
     state.add.adding = Some(row);
     state.add.error = None;
-    let weak = weak.clone();
-    std::thread::spawn(move || {
-        let result = block_on(async {
-            if let Some((host, port)) = &probe
-                && !lituus_print::answers(host, *port).await
-            {
-                return Err(format!("Nothing answers at {host}. Is the printer on, and on this network?"));
-            }
-            let client = Client::local();
-            let paper = local_paper();
-            match client.add(&new, &paper).await {
-                Err(Error::NotAllowed(_)) => {
-                    let conn = zbus::Connection::system().await.map_err(|e| e.to_string())?;
-                    if !pkhelper::available(&conn).await {
-                        return Err(problem(&Error::NotAllowed(String::new()), false));
-                    }
-                    PkHelper::new(conn)
-                        .add(&new.name, &new.uri, &new.ppd, &new.info, &new.location)
-                        .await
-                        .map_err(|e| problem(&e, true))
-                }
-                Err(Error::Timeout) => Err("The printer didn't answer CUPS in time, so it wasn't added.".into()),
-                Err(Error::Ipp { message, .. }) => {
-                    Err(format!("CUPS couldn't set it up: {}.", message.trim_end_matches('.')))
-                }
-                Err(e) => Err(problem(&e, false)),
-                Ok(()) => {
-                    // Added by its address: named after the model the printer told cupsd.
-                    if probe.is_some()
-                        && let Ok(printers) = client.printers().await
-                        && let Some(p) = printers.iter().find(|p| p.name == new.name)
-                        && !p.model_name().is_empty()
-                    {
-                        let _ = client.set_info(&new.name, &p.model_name()).await;
-                    }
-                    Ok(())
-                }
-            }
-        })
-        .unwrap_or_else(|| Err("Couldn't start adding it.".into()));
-        let w = weak.clone();
-        let _ = weak.upgrade_in_event_loop(move |_| {
-            update(&w.clone(), |app| {
-                let state = &mut app.printers;
-                state.add.adding = None;
-                match result {
-                    // The dialog closes on the new printer, selected.
-                    Ok(()) => {
-                        state.selected = Some(new.name.clone());
-                        close_add(state);
-                    }
-                    Err(e) => state.add.error = Some(e),
-                }
-                refresh(&w, state, false);
-            })
-        });
-    });
+    state.send(Command::Add { generation: state.add.generation, new, check });
 }
 
-fn add_found(weak: &slint::Weak<MainWindow>, state: &mut State, id: &str) {
+/// Adds a printer the way this user may (`admin`): ready to print, whichever way (R1-1). Then
+/// one added by its address is named after the model the printer told cupsd.
+async fn run_add(
+    client: &Client,
+    admin: Option<&Admin>,
+    new: &NewPrinter,
+    check: Option<(String, u16)>,
+) -> Result<(), String> {
+    if let Some((host, port)) = &check
+        && !lituus_print::answers(host, *port).await
+    {
+        return Err(format!("Nothing answers at {host}. Is the printer on, and on this network?"));
+    }
+    let Some(admin) = admin else { return Err(problem(&Error::NotAllowed(String::new()), false)) };
+    match admin.add(new, &local_paper()).await {
+        Ok(()) => {}
+        Err(Error::Timeout) => return Err("The printer didn't answer CUPS in time, so it wasn't added.".into()),
+        Err(Error::Ipp { message, .. }) => {
+            return Err(format!("CUPS couldn't set it up: {}.", message.trim_end_matches('.')));
+        }
+        Err(e) => return Err(problem(&e, admin.access() == Access::PkHelper)),
+    }
+    if check.is_some()
+        && let Ok(printers) = client.printers().await
+        && let Some(p) = printers.iter().find(|p| p.name == new.name)
+        && !p.model_name().is_empty()
+    {
+        let _ = admin.set_info(&new.name, &p.model_name()).await;
+    }
+    Ok(())
+}
+
+fn add_found(state: &mut State, id: &str) {
     let Some(f) = found(state).into_iter().find(|f| f.id == id) else { return };
     let ppd = match (&f.ppd, f.driverless) {
         (_, true) => "everywhere".to_string(),
@@ -692,10 +805,10 @@ fn add_found(weak: &slint::Weak<MainWindow>, state: &mut State, id: &str) {
         info: f.name.clone(),
         location: String::new(),
     };
-    add(weak, state, f.id, new, None);
+    add(state, f.id, new, None);
 }
 
-fn add_address(weak: &slint::Weak<MainWindow>, state: &mut State, typed: &str) {
+fn add_address(state: &mut State, typed: &str) {
     let Some((uri, host, port)) = lituus_print::address(typed) else {
         state.add.error = Some(
             "Type the printer's address, such as 192.168.1.40, printer.local or ipp://printer.local/ipp/print.".into(),
@@ -709,7 +822,7 @@ fn add_address(weak: &slint::Weak<MainWindow>, state: &mut State, typed: &str) {
         info: host.clone(),
         location: String::new(),
     };
-    add(weak, state, "address".into(), new, Some((host, port)));
+    add(state, "address".into(), new, Some((host, port)));
 }
 
 // ---- the page ------------------------------------------------------------------------------------
@@ -970,8 +1083,9 @@ pub fn view(state: &State) -> PrintersView {
     }
     v.sub = s(sub(state));
     v.working = state.working;
-    v.can_change = read.access != Access::None;
+    v.can_change = matches!(read.access, Access::Admin | Access::PkHelper);
     v.access = s(match read.access {
+        Access::Unknown => "",
         Access::Admin => "admin",
         Access::PkHelper if read.agent => "password",
         Access::PkHelper => "no-agent",
@@ -1043,7 +1157,7 @@ pub fn view(state: &State) -> PrintersView {
                 id: j.id,
                 name: s(if j.name.is_empty() { format!("Job {}", j.id) } else { j.name.clone() }),
                 meta: s(job_meta(state, j)),
-                can_cancel: j.mine || read.access != Access::None,
+                can_cancel: j.mine || v.can_change,
             })
             .collect(),
     );
@@ -1102,6 +1216,7 @@ pub(crate) mod tests {
 
     pub(crate) fn sample() -> State {
         let mut state = State { loaded: true, ..State::default() };
+        state.read.access = Access::Admin;
         state.read.snapshot = Snapshot {
             server: "CUPS 2.4".into(),
             temporary: Vec::new(),
@@ -1316,15 +1431,67 @@ pub(crate) mod tests {
         assert_eq!(lituus_print::queue_name("Canon TS5300 series", &taken(&state)), "Canon_TS5300_series_2");
     }
 
-    /// The page opened while a read runs: the read after it still probes (C1-8).
+    /// The page's clicks become the worker's commands: one's own job is cancelled as itself,
+    /// anyone else's the way changes are made; the dialog looks for printers while it's open.
     #[test]
-    fn a_probe_asked_for_during_a_read_is_kept() {
+    fn the_page_asks_the_worker() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut state = sample();
-        state.reading = true;
-        refresh(&slint::Weak::default(), &mut state, true);
-        assert!(state.again && state.again_probe);
-        refresh(&slint::Weak::default(), &mut state, false);
-        assert!(state.again_probe, "a plain read asked for after it doesn't drop the probe");
+        state.commands = Some(tx);
+        act(&mut state, "cancel", 4, "");
+        act(&mut state, "cancel", 5, "");
+        act(&mut state, "add-open", 0, "");
+        act(&mut state, "add-close", 0, "");
+        shown(&mut state, true);
+        shown(&mut state, true);
+        let got: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok()).map(|c| format!("{c:?}")).collect();
+        assert_eq!(
+            got,
+            [
+                "Change(Cancel { job: 4, mine: true })",
+                "Change(Cancel { job: 5, mine: false })",
+                "Look(1)",
+                "StopLooking",
+                "Shown(true)"
+            ]
+        );
+        assert!(state.working);
+    }
+
+    /// What the worker finds for a dialog that was closed, or opened again since, is dropped; an
+    /// add that fails after its dialog was closed says so on the page (R1-10).
+    #[test]
+    fn the_workers_answers_reach_the_right_dialog() {
+        let mut state = sample();
+        open_add(&mut state);
+        let first = state.add.generation;
+        add(&mut state, "address".into(), NewPrinter { name: "Lost".into(), ..NewPrinter::default() }, None);
+        close_add(&mut state);
+        open_add(&mut state);
+        let second = state.add.generation;
+        handle(&mut state, Event::Dialog(first, Box::new(|a: &mut Add| a.searching = false)));
+        assert!(state.add.searching, "an earlier dialog's news is dropped");
+        handle(&mut state, Event::Dialog(second, Box::new(|a: &mut Add| a.searching = false)));
+        assert!(!state.add.searching);
+        let failed = Err("CUPS couldn't set it up: no.".to_string());
+        handle(&mut state, Event::Added { generation: first, name: "Lost".into(), result: failed });
+        assert_eq!((state.add.error.as_deref(), state.error.as_deref()), (None, Some("CUPS couldn't set it up: no.")));
+        add(&mut state, "address".into(), NewPrinter { name: "Office".into(), ..NewPrinter::default() }, None);
+        assert_eq!(state.add.adding.as_deref(), Some("address"));
+        handle(&mut state, Event::Added { generation: second, name: "Office".into(), result: Ok(()) });
+        assert!(!state.add.open && state.add.adding.is_none());
+        assert_eq!(state.selected.as_deref(), Some("Office"));
+    }
+
+    /// Without a way to change printers, a change says why; a test page and one's own job need none.
+    #[test]
+    fn without_rights_a_change_says_why() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let client = Client::new("/nonexistent/cups.sock", "me");
+        let got = runtime.block_on(run_change(&client, None, &Change::Remove("Brother".into())));
+        assert_eq!(got.unwrap_err(), problem(&Error::NotAllowed(String::new()), false));
+        let own = runtime.block_on(run_change(&client, None, &Change::Cancel { job: 4, mine: true }));
+        assert_eq!(own.unwrap_err(), "CUPS isn't running.");
     }
 
     #[test]
