@@ -361,8 +361,6 @@ fn main() -> Result<(), slint::PlatformError> {
             app.tray.is_some() && app.settings.keep_running
         });
         if !background && !in_tray {
-            // The countdown after Apply ends with Lituus: the old display settings go back first.
-            APP.with(|app| displays::revert_on_quit(&mut app.borrow_mut().displays));
             let _ = slint::quit_event_loop();
         }
         slint::CloseRequestResponse::HideWindow
@@ -448,10 +446,44 @@ fn main() -> Result<(), slint::PlatformError> {
     } else if !background {
         window.show()?;
     }
+    quit_on_signals();
     let quit = slint::run_event_loop_until_quit();
+    // The countdown after Apply ends with Lituus, however it quits (closing the window, the
+    // tray's Quit, a signal): the old display settings go back first.
+    APP.with(|app| displays::revert_on_quit(&mut app.borrow_mut().displays));
     stop_counting_traffic();
     APP.with(|app| night::quitting(&app.borrow().night));
     quit
+}
+
+/// Logging out or `systemctl --user stop` (SIGTERM) and Ctrl+C (SIGINT) quit as the tray's Quit
+/// does, so what quitting puts back is put back: the display settings waiting for Keep, and
+/// NetworkManager's traffic counting, which otherwise goes on for the device until it restarts.
+/// A second signal ends Lituus at once, in case the first can't.
+fn quit_on_signals() {
+    use tokio::signal::unix::{SignalKind, signal};
+    std::thread::spawn(|| {
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+        runtime.block_on(async {
+            let (Ok(mut term), Ok(mut int)) = (signal(SignalKind::terminate()), signal(SignalKind::interrupt())) else {
+                return;
+            };
+            let mut asked = false;
+            loop {
+                let code = tokio::select! {
+                    _ = term.recv() => 143,
+                    _ = int.recv() => 130,
+                };
+                if asked {
+                    std::process::exit(code);
+                }
+                asked = true;
+                let _ = slint::invoke_from_event_loop(|| {
+                    let _ = slint::quit_event_loop();
+                });
+            }
+        });
+    });
 }
 
 /// What another start asked for (see instance.rs).
