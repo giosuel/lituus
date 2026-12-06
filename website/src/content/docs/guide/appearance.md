@@ -76,7 +76,8 @@ Below them, a line in each font shows how they look.
 
 ## What Lituus writes
 
-Each change writes the whole look again, not only what changed, to:
+Each change writes only what it changes, so a setting another tool changed since the page
+opened stays as that tool set it. The keys are:
 
 - gsettings, `org.gnome.desktop.interface`: `color-scheme`, `gtk-theme`, `icon-theme`,
   `cursor-theme`, `cursor-size`, `font-name` and `monospace-font-name`.
