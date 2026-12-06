@@ -132,9 +132,26 @@ impl Obex {
         B: serde::Serialize + zbus::zvariant::DynamicType,
         R: for<'d> serde::Deserialize<'d> + zbus::zvariant::Type,
     {
-        let reply =
-            self.conn.call_method(Some(OBEX_NAME), path, Some(iface), method, body).await.map_err(Error::from_dbus)?;
+        let reply = self.conn.call_method(Some(OBEX_NAME), path, Some(iface), method, body).await.map_err(|e| {
+            match Error::from_dbus(e) {
+                // No owner, and nothing to start: obexd isn't installed.
+                Error::NotRunning => Error::NoObexd,
+                e => e,
+            }
+        })?;
         Ok(reply.body().deserialize()?)
+    }
+
+    /// Whether obexd is there: running, or started when it's asked something (D-Bus activation).
+    /// Without it, files can't be sent or received, and the page says so (R5-3).
+    pub async fn installed(&self) -> Result<bool, Error> {
+        let dbus = DBusProxy::new(&self.conn).await?;
+        let name = OBEX_NAME.try_into().expect("a valid name");
+        if dbus.name_has_owner(name).await.map_err(zbus::Error::from)? {
+            return Ok(true);
+        }
+        let names = dbus.list_activatable_names().await.map_err(zbus::Error::from)?;
+        Ok(names.iter().any(|n| n.as_str() == OBEX_NAME))
     }
 
     /// Starts sending files to a device; they go one after another. Returns the session (to

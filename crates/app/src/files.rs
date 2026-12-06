@@ -219,7 +219,18 @@ fn ask(window: &MainWindow, incoming: Incoming) {
     crate::render(window);
 }
 
-/// Starts the thread; without obexd (or a session bus) files simply can't be sent or received.
+/// Tells the Bluetooth page whether obexd is there: without it, sending and receiving files are
+/// greyed out (R5-3).
+fn tell_installed(weak: &slint::Weak<MainWindow>, installed: bool) {
+    let w = weak.clone();
+    let _ = weak.upgrade_in_event_loop(move |_| update(&w, |app| app.bt.obexd_missing = !installed));
+}
+
+/// How often a missing obexd is looked for again: it's there once its package is installed.
+const RECHECK: Duration = Duration::from_secs(10);
+
+/// Starts the thread; without a session bus files simply can't be sent or received, and without
+/// obexd the page says so.
 pub fn spawn(weak: slint::Weak<MainWindow>, always: Vec<String>) {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let accept_from = AcceptFrom::new(always, Some(crate::config::path()));
@@ -236,7 +247,14 @@ pub fn spawn(weak: slint::Weak<MainWindow>, always: Vec<String>) {
         runtime.block_on(async move {
             let Ok(obex) = Obex::session().await else { return };
             let Ok(mut events) = obex.follow().await else { return };
-            // Without the agent (another app has one), files can still be sent.
+            // Not "Bluetooth isn't running" on the first send: greyed out at once (R5-3).
+            let mut installed = obex.installed().await.unwrap_or(true);
+            let mut checked = Instant::now();
+            if !installed {
+                tell_installed(&weak, false);
+            }
+            // Without the agent (another app has one), files can still be sent. Without obexd,
+            // it's registered once obexd is installed (below).
             let _ = obex.register_agent().await;
             // Who's paired, asked on each push; without BlueZ nothing is.
             let bluez = lituus_bt::Client::system().await.ok();
@@ -348,6 +366,10 @@ pub fn spawn(weak: slint::Weak<MainWindow>, always: Vec<String>) {
                                 post(&weak, move |s| { s.sending = Some(Sending { device, transfers: list }); s.hidden = false; });
                             }
                             Err(e) => {
+                                if matches!(e, lituus_bt::Error::NoObexd) {
+                                    installed = false;
+                                    tell_installed(&weak, false);
+                                }
                                 let note = format!("Couldn't send to {device}: {e}");
                                 post(&weak, move |s| s.note = Some(note));
                             }
@@ -364,6 +386,15 @@ pub fn spawn(weak: slint::Weak<MainWindow>, always: Vec<String>) {
                         }
                     },
                     _ = tick.tick() => {
+                        // obexd installed meanwhile: asking starts it, and it takes files from then on.
+                        if !installed && checked.elapsed() >= RECHECK {
+                            checked = Instant::now();
+                            if obex.installed().await.unwrap_or(false) {
+                                installed = true;
+                                let _ = obex.register_agent().await;
+                                tell_installed(&weak, true);
+                            }
+                        }
                         // Progress of what's being sent, between obexd's reports.
                         if sending.iter().any(|t| !t.done()) {
                             for t in sending.iter_mut().filter(|t| !t.done()) {

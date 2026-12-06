@@ -32,6 +32,9 @@ export struct BtPage {
     audio-labels: [string],
     audio-details: [string],
     audio-selected: int,
+    /// The selected device sends files, and obexd isn't installed: its Send files and Always
+    /// accept files are greyed out, under this alert.
+    files-missing: bool,
     message: string,
     message-title: string,
     message-tone: string,
@@ -217,6 +220,12 @@ export component BluetoothPage inherits HorizontalLayout {
         action(id) => { root.act("detail", id); }
         toggle(id) => { root.act("toggle", id); }
         rename => { root.act("rename", ""); }
+        if root.page.files-missing: Notice {
+            tone: "warn";
+            title: "obexd isn't installed";
+            text: "Sending and receiving files goes through BlueZ's obexd. Once it's installed, this updates by itself.";
+            dismissible: false;
+        }
         if root.page.audio-labels.length > 0: VerticalLayout {
             spacing: 6px;
             FieldLabel { text: "Audio, through PipeWire"; }

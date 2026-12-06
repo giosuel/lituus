@@ -162,6 +162,8 @@ pub struct State {
     pub tether: std::collections::HashMap<String, Tether>,
     /// Who files are always accepted from: the same list as the files thread's.
     pub accept_from: crate::files::AcceptFrom,
+    /// The files thread found no obexd: sending and receiving files are greyed out (R5-3).
+    pub obexd_missing: bool,
 }
 
 /// A phone's internet over Bluetooth, as NetworkManager has it.
@@ -572,8 +574,9 @@ fn details(device: &Device, adapter: &Adapter, state: &State) -> Details {
             action("connect", "Connect", "primary", !busy && !device.blocked)
         };
         let mut actions = vec![connect];
+        // Without obexd, greyed out under the page's alert (D-84, R5-3).
         if device.uuids.iter().any(|u| u == lituus_bt::uuid::OBEX_PUSH) && !device.blocked {
-            actions.push(action("send-files", "Send files…", "secondary", true));
+            actions.push(action("send-files", "Send files…", "secondary", !state.obexd_missing));
         }
         actions.push(action("forget", "Forget", "danger", true));
         d.actions = model(actions);
@@ -612,7 +615,7 @@ fn details(device: &Device, adapter: &Adapter, state: &State) -> Details {
                     "Each file it sends is asked about"
                 }),
                 on,
-                enabled: !device.blocked,
+                enabled: !device.blocked && !state.obexd_missing,
             });
         }
         toggles.push(Toggle {
@@ -767,6 +770,8 @@ pub fn page(state: &State, cards: &[lituus_sound::Card], now: Instant) -> (BtPag
     if let Some(device) = selected.as_deref().and_then(|id| snap.device(id)) {
         page.has_details = true;
         page.details = details(device, adapter, state);
+        page.files_missing =
+            state.obexd_missing && device.paired && device.uuids.iter().any(|u| u == lituus_bt::uuid::OBEX_PUSH);
         if let Some((choices, chosen)) = audio_choice(device, cards) {
             page.audio_labels = model(choices.iter().map(|c| s(c.label)).collect());
             page.audio_details = model(choices.iter().map(|c| s(c.sub.as_str())).collect());
@@ -1658,6 +1663,29 @@ mod tests {
         state.snapshot.as_mut().unwrap().devices.iter_mut().find(|d| d.alias == "Pixel 8").unwrap().blocked = true;
         assert_eq!(toggles(&state)[1], ("accept-files".into(), on.into(), true, false));
         assert!(toggles(&state).iter().filter(|t| t.0 != "accept-files").all(|t| t.3));
+    }
+
+    /// Without obexd, a phone's Send files and Always accept files are greyed out (with their
+    /// values) under an alert, and no install command (D-84, R5-3).
+    #[test]
+    fn without_obexd_files_are_greyed_out() {
+        let mut state = state();
+        let phone = state.snapshot.as_mut().unwrap().devices.iter_mut().find(|d| d.alias == "Pixel 8").unwrap();
+        phone.uuids = vec![uuid::OBEX_PUSH.into()];
+        state.accept_from = crate::files::AcceptFrom::new(vec![phone.address.clone()], None);
+        state.selected = Some(phone.path.clone());
+        let files = |state: &State| {
+            let (page, ..) = page(state, &[], Instant::now());
+            let send = page.details.actions.iter().find(|a| a.id == "send-files").map(|a| a.enabled);
+            let accept = page.details.toggles.iter().find(|t| t.id == "accept-files").map(|t| (t.on, t.enabled));
+            (send, accept, page.files_missing)
+        };
+        assert_eq!(files(&state), (Some(true), Some((true, true)), false));
+        state.obexd_missing = true;
+        assert_eq!(files(&state), (Some(false), Some((true, false)), true));
+        // Headphones send no files: no alert for them.
+        state.selected = Some("/org/bluez/hci0/dev_1".into());
+        assert!(!files(&state).2);
     }
 
     fn rows(page: &BtPage) -> Vec<(String, Vec<String>)> {

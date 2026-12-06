@@ -26,6 +26,10 @@ const BURST: Duration = Duration::from_secs(1);
 pub enum Error {
     #[error("Bluetooth isn't running")]
     NotRunning,
+    /// BlueZ's obexd, which sends and receives files, isn't there: a package of its own on
+    /// Debian and Ubuntu (bluez-obexd). Not "Bluetooth isn't running" (R5-3).
+    #[error("obexd isn't installed")]
+    NoObexd,
     /// polkit or the bus policy said no.
     #[error("not allowed: {0}")]
     Denied(String),

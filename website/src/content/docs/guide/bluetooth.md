@@ -35,7 +35,9 @@ skips the question next time, for files up to 1 GB; a file whose size the device
 still asked about, and one that comes larger than the device said is stopped. It's also a switch
 in the device's details,
 **Always accept files**, to turn it on or off there; forgetting the device turns it off. Files go
-through BlueZ's `obexd` (part of `bluez` on Arch, `bluez-obexd` on Debian and Ubuntu).
+through BlueZ's `obexd` (part of `bluez` on Arch, `bluez-obexd` on Debian and Ubuntu); without it,
+**Send files…** and **Always accept files** are greyed out, and the page updates by itself once
+it's installed.
 
 ## A phone's internet
 
