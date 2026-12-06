@@ -14,6 +14,11 @@
 # NAME is one of the names in `shots` below. Needs Xvfb, openbox, xdotool, ImageMagick (import),
 # bwrap, rsvg-convert, dbus-daemon, python-dbusmock ($LITUUS_PYTHON names a python with it), and
 # PipeWire with WirePlumber and pipewire-pulse. DISPLAY_NUMBER sets the X display (140).
+#
+# HOLD=1 keeps it all running after the screenshots (none without names), for a person or an agent
+# to drive with xdotool: OUTDIR/env has what to source for that (DISPLAY, the window, the buses).
+# Touching OUTDIR/restart starts Lituus again (the file goes once it's back); OUTDIR/stop ends it.
+# SIZE (2880x1800) and SCALE (2) set the window's size in pixels and Slint's scale factor.
 set -euo pipefail
 here=$(dirname "$(readlink -f "$0")")
 repo=$(dirname "$(dirname "$here")")
@@ -22,6 +27,7 @@ mkdir -p "${2:?a folder for the screenshots}"
 out=$(readlink -f "$2")
 shift 2
 D=:${DISPLAY_NUMBER:-140}
+size=${SIZE:-2880x1800}
 python=${LITUUS_PYTHON:-python3}
 [ -e "/tmp/.X11-unix/X${D#:}" ] && { echo "display $D is taken: set DISPLAY_NUMBER" >&2; exit 1; }
 
@@ -342,20 +348,24 @@ sleep 0.5
 
 # --- Lituus --------------------------------------------------------------------------------------
 cd "$repo"
-start env -u WAYLAND_DISPLAY HOME="$home" XDG_CONFIG_HOME= XDG_DATA_HOME= XDG_CACHE_HOME= XDG_RUNTIME_DIR="$run" \
-  HYPRLAND_INSTANCE_SIGNATURE=fake PATH="$fake:$sysbin" XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Hyprland XDG_DATA_DIRS=/usr/local/share:/usr/share DISPLAY="$D" \
-  SLINT_SCALE_FACTOR=2 NO_AT_BRIDGE=1 DBUS_SESSION_BUS_ADDRESS="unix:path=$R/bus" PULSE_SERVER="unix:$run/pulse/native" \
-  TZ=Europe/Zurich LANG=en_US.UTF-8 MOCK_POWER=1 MOCK_NM_ADDRESS_FILE="$R/mockbus" LITUUS_PYTHON="$python" "${cups_env[@]}" \
-  scripts/mock-nm.sh "${laptop[@]}" "$bin"
-for _ in $(seq 150); do DISPLAY=$D xdotool search --name '^Lituus$' >/dev/null 2>&1 && break; sleep 0.2; done
-wid=$(DISPLAY=$D xdotool search --name '^Lituus$' | head -1)
-# A current NetworkManager, as System lists it.
-gdbus call --address "$(cat "$R/mockbus")" -d org.freedesktop.NetworkManager -o /org/freedesktop/NetworkManager \
-  -m org.freedesktop.DBus.Mock.UpdateProperties org.freedesktop.NetworkManager "{'Version': <'1.50.0'>}" >/dev/null || true
+lituus() {
+  start env -u WAYLAND_DISPLAY HOME="$home" XDG_CONFIG_HOME= XDG_DATA_HOME= XDG_CACHE_HOME= XDG_RUNTIME_DIR="$run" \
+    HYPRLAND_INSTANCE_SIGNATURE=fake PATH="$fake:$sysbin" XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Hyprland XDG_DATA_DIRS=/usr/local/share:/usr/share DISPLAY="$D" \
+    SLINT_SCALE_FACTOR="${SCALE:-2}" NO_AT_BRIDGE=1 DBUS_SESSION_BUS_ADDRESS="unix:path=$R/bus" PULSE_SERVER="unix:$run/pulse/native" \
+    TZ=Europe/Zurich LANG=en_US.UTF-8 MOCK_POWER=1 MOCK_NM_ADDRESS_FILE="$R/mockbus" LITUUS_PYTHON="$python" "${cups_env[@]}" \
+    scripts/mock-nm.sh "${laptop[@]}" "$bin"
+  for _ in $(seq 150); do DISPLAY=$D xdotool search --name '^Lituus$' >/dev/null 2>&1 && break; sleep 0.2; done
+  wid=$(DISPLAY=$D xdotool search --name '^Lituus$' | head -1)
+  lituus_pid=${pids[-1]}
+  # A current NetworkManager, as System lists it.
+  gdbus call --address "$(cat "$R/mockbus")" -d org.freedesktop.NetworkManager -o /org/freedesktop/NetworkManager \
+    -m org.freedesktop.DBus.Mock.UpdateProperties org.freedesktop.NetworkManager "{'Version': <'1.50.0'>}" >/dev/null || true
+}
+lituus
 x() { DISPLAY=$D xdotool "$@"; }
 sleep 3
 x windowfocus --sync "$wid" 2>/dev/null || true
-x windowsize "$wid" 2880 1800
+x windowsize "$wid" "${size%x*}" "${size#*x}"
 x windowmove "$wid" 0 0
 sleep 1.5
 # Slint starts with a stale Alt under Xvfb until the first real key.
@@ -433,7 +443,37 @@ all=(network bluetooth displays sound keyboard mouse shortcuts power printers ap
   night-light apps default-apps system date-language accessibility settings palette quick)
 [ "${CUPS:-0}" = 1 ] || all=("${all[@]/printers/}")
 names=("$@")
-[ ${#names[@]} -gt 0 ] || names=("${all[@]}")
+[ ${#names[@]} -gt 0 ] || [ "${HOLD:-0}" = 1 ] || names=("${all[@]}")
 for name in "${names[@]}"; do
   [ -z "$name" ] || shots "$name"
 done
+
+# --- HOLD=1: kept running --------------------------------------------------------------------------
+[ "${HOLD:-0}" = 1 ] || exit 0
+hold_env() {
+  cat >"$out/env" <<EOF
+export DISPLAY=$D WID=$wid
+export LITUUS_HOME=$home LITUUS_BIN=$bin LITUUS_LOG=$R/log
+export XDG_RUNTIME_DIR=$run DBUS_SESSION_BUS_ADDRESS=unix:path=$R/bus PULSE_SERVER=unix:$run/pulse/native
+export HYPRLAND_INSTANCE_SIGNATURE=fake MOCK_SYSTEM_BUS=$(cat "$R/mockbus" 2>/dev/null)
+${cups:+export CUPS_SERVER=$cups/cups.sock}
+EOF
+}
+hold_env
+echo "Holding: source $out/env; touch $out/restart to start Lituus again, $out/stop to end"
+until [ -e "$out/stop" ]; do
+  if [ -e "$out/restart" ]; then
+    killtree "$lituus_pid"
+    sleep 1
+    lituus
+    sleep 3
+    x windowfocus --sync "$wid" 2>/dev/null || true
+    x windowsize "$wid" "${size%x*}" "${size#*x}"
+    x windowmove "$wid" 0 0
+    x key shift
+    hold_env
+    rm -f "$out/restart"  # gone once Lituus is back
+  fi
+  sleep 1
+done
+rm -f "$out/stop"
