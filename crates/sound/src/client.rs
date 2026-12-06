@@ -416,10 +416,17 @@ fn from_a_mixer(props: &protocol::Props) -> bool {
 
 fn card(c: protocol::CardInfo) -> Card {
     let description = prop(&c.props, "device.description");
+    let name = lossy(&c.name);
+    // PipeWire sets api.bluez5.address; PulseAudio names its cards bluez_card.AA_BB_….
+    let address = Some(prop(&c.props, "api.bluez5.address"))
+        .filter(|a| !a.is_empty())
+        .or_else(|| name.strip_prefix("bluez_card.").map(|a| a.replace('_', ":")))
+        .map(|a| a.to_ascii_uppercase());
     Card {
         index: c.index,
-        name: lossy(&c.name),
-        description: if description.is_empty() { lossy(&c.name) } else { description },
+        description: if description.is_empty() { name.clone() } else { description },
+        name,
+        address,
         profiles: c
             .profiles
             .iter()
@@ -427,6 +434,7 @@ fn card(c: protocol::CardInfo) -> Card {
                 name: lossy(&p.name),
                 description: p.description.as_deref().map(lossy).unwrap_or_else(|| lossy(&p.name)),
                 available: p.available != 0,
+                priority: p.priority,
             })
             .collect(),
         active: c.active_profile.as_deref().map(lossy),
@@ -468,6 +476,43 @@ mod tests {
         fake.join().unwrap();
         let e = s.set_sink_mute(0, true).unwrap_err();
         assert!(matches!(e, Error::Io(_)), "a dead connection reads as {e:?}");
+    }
+
+    /// A Bluetooth card says its device's address (PipeWire's property, else PulseAudio's card
+    /// name), and its profiles their priority: the Bluetooth page's audio choice reads the Sound
+    /// thread's cards (R5-7).
+    #[test]
+    fn a_bluetooth_card_says_its_address() {
+        let mut props = protocol::Props::new();
+        props.set_bytes(c"api.bluez5.address", b"ac:80:0a:3f:92:1d\0");
+        let info = protocol::CardInfo {
+            index: 1,
+            name: c"bluez_card.AC_80_0A_3F_92_1D".into(),
+            props,
+            owner_module_index: None,
+            driver: None,
+            ports: Vec::new(),
+            profiles: vec![protocol::CardProfileInfo {
+                name: c"a2dp-sink".into(),
+                description: Some(c"High Fidelity Playback (A2DP Sink, codec SBC)".into()),
+                priority: 20,
+                available: 1,
+                num_sinks: 1,
+                num_sources: 0,
+            }],
+            active_profile: Some(c"a2dp-sink".into()),
+        };
+        let c = card(info.clone());
+        assert_eq!(c.address.as_deref(), Some("AC:80:0A:3F:92:1D"));
+        assert_eq!((c.profiles[0].priority, c.active.as_deref()), (20, Some("a2dp-sink")));
+        let pulse = card(protocol::CardInfo { props: protocol::Props::new(), ..info.clone() });
+        assert_eq!(pulse.address.as_deref(), Some("AC:80:0A:3F:92:1D"), "PulseAudio's card name");
+        let builtin = card(protocol::CardInfo {
+            name: c"alsa_card.pci-0000_00_1f.3".into(),
+            props: protocol::Props::new(),
+            ..info
+        });
+        assert_eq!(builtin.address, None);
     }
 
     /// A watcher on a connection that's closed from elsewhere stops waiting (03-8).

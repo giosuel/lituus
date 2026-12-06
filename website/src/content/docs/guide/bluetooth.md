@@ -23,7 +23,8 @@ without asking; **Blocked** refuses every connection from it.
 
 A connected headset or speaker shows a choice between **High quality** (A2DP), **Headset** (HFP,
 with its microphone on) and **Off**, as far as it offers them. That choice is PipeWire's, so it needs PipeWire's
-PulseAudio service (`pipewire-pulse`). Volumes and outputs are on the [Sound](/guide/sound/) page.
+PulseAudio service (`pipewire-pulse`); it's the card's profile on the Sound page, and a change made
+there or in another app shows here too. Volumes and outputs are on the [Sound](/guide/sound/) page.
 
 ## Files
 
