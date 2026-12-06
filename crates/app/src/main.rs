@@ -1088,7 +1088,7 @@ fn connect_callbacks(window: &MainWindow) {
         update(&weak, |app| match verb.as_str() {
             "cancel" => app.files.send(files::Command::Cancel),
             "hide" => {
-                if app.files.sending.as_ref().is_some_and(|s| s.transfers.iter().all(lituus_bt::Transfer::done)) {
+                if app.files.sending.as_ref().is_some_and(|s| !s.running()) {
                     app.files.sending = None;
                 } else {
                     app.files.hidden = true;
@@ -6195,6 +6195,37 @@ mod tests {
         drag(&window, &control(&window, "Firefox volume", AccessibleRole::Slider), 0.3, 0.8);
         let last = *got.borrow().last().expect("the press moves it");
         assert!(last > 0.7, "the drag stopped at {last} ({:?})", got.borrow());
+    }
+
+    /// The balance moves with the arrow keys and a screen reader's steps (a step off the centre
+    /// isn't snapped back to it), and a drag close to the centre lands on it (R5-5). A step up
+    /// leaves a volume above the sliders' top where it is, rather than lowering it (R5-9).
+    #[test]
+    fn the_balance_steps_and_a_step_up_never_lowers_the_volume() {
+        let window = window();
+        window.set_page("sound".into());
+        window.window().set_size(LogicalSize::new(2000.0, 1070.0));
+        window.set_sound(super::SoundView {
+            state: "list".into(),
+            outputs_names: super::model(vec![SharedString::from("Speakers")]),
+            output: 0,
+            out_volume: 1.2,
+            has_balance: true,
+            max: 1.0,
+            ..super::SoundView::default()
+        });
+        let acts = Rc::new(RefCell::new(Vec::<String>::new()));
+        let a = acts.clone();
+        window.on_sound_act(move |verb, _, v| a.borrow_mut().push(format!("{verb} {v:.2}")));
+        let balance = control(&window, "Balance", AccessibleRole::Slider);
+        balance.invoke_accessible_increment_action();
+        balance.invoke_accessible_decrement_action();
+        control(&window, "Output volume", AccessibleRole::Slider).invoke_accessible_increment_action();
+        assert_eq!(*acts.borrow(), ["balance 0.05", "balance -0.05", "out-volume 1.20"]);
+        acts.borrow_mut().clear();
+        // Just right of the centre.
+        drag(&window, &balance, 0.3, 0.51);
+        assert_eq!(acts.borrow().last().map(String::as_str), Some("balance 0.00"), "{:?}", acts.borrow());
     }
 
     /// The same for an app's slider in the quick popup: it keeps its rows from one render to the

@@ -23,16 +23,22 @@ without asking; **Blocked** refuses every connection from it.
 
 A connected headset or speaker shows a choice between **High quality** (A2DP), **Headset** (HFP,
 with its microphone on) and **Off**, as far as it offers them. That choice is PipeWire's, so it needs PipeWire's
-PulseAudio service (`pipewire-pulse`). Volumes and outputs are on the [Sound](/guide/sound/) page.
+PulseAudio service (`pipewire-pulse`); it's the card's profile on the Sound page, and a change made
+there or in another app shows here too. Volumes and outputs are on the [Sound](/guide/sound/) page.
 
 ## Files
 
-**Send files…** on a device that takes files sends them, with their progress. When a paired device
+**Send files…** on a device that takes files connects to it and sends them, with their progress;
+**Cancel** stops it, also while it's still connecting. When a paired device
 sends you a file, Lituus asks whether to accept it, and saves it in your Downloads folder. Files from
 devices that aren't paired with this computer are refused. **Always accept files from** that device
-skips the question next time, for files up to 1 GB. It's also a switch in the device's details,
+skips the question next time, for files up to 1 GB; a file whose size the device doesn't give is
+still asked about, and one that comes larger than the device said is stopped. It's also a switch
+in the device's details,
 **Always accept files**, to turn it on or off there; forgetting the device turns it off. Files go
-through BlueZ's `obexd` (part of `bluez` on Arch, `bluez-obexd` on Debian and Ubuntu).
+through BlueZ's `obexd` (part of `bluez` on Arch, `bluez-obexd` on Debian and Ubuntu); without it,
+**Send files…** and **Always accept files** are greyed out, and the page updates by itself once
+it's installed.
 
 ## A phone's internet
 
