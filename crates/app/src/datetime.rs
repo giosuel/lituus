@@ -2,14 +2,20 @@
 //! internet (systemd-timesyncd) or by hand, through systemd-timedated; the language and the
 //! formats, for the whole system, through systemd-localed (/etc/locale.conf). Every change asks
 //! for the password through polkit, so without a polkit agent running the page says which to
-//! install first (S-184). It's read on a thread when the page opens; the clock every 20 seconds.
+//! install first (S-184). It's read on a thread when the page opens, and again when timedated or
+//! localed says something changed. The time comes from the zone in-process (jiff, with the
+//! system's tzdata), at each minute.
 
 use std::collections::HashMap;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use slint::SharedString;
-use zbus::Connection;
+use futures_util::StreamExt;
+use jiff::tz::{AmbiguousOffset, TimeZone};
+use jiff::{Timestamp, Zoned, civil};
+use slint::{ComponentHandle, SharedString};
+use zbus::message::Type as MessageType;
+use zbus::{Connection, MatchRule, MessageStream};
 
 use crate::{DateView, HeroInfo, MainWindow, ZoneRow, model, update};
 
@@ -34,13 +40,13 @@ pub struct Clock {
 /// Now, in the zone and the formats.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Now {
-    /// "14:32", "Wednesday, 25 November 2026", "25.11.2026"; the zone's "CET" and "+0100"; and
-    /// the fields' "2026-11-25" and "14:32".
+    /// "14:32", "Wednesday, 25 November 2026", "25.11.2026"; the zone's "CET" and its offset in
+    /// seconds (3600); and the fields' "2026-11-25" and "14:32".
     pub time: String,
     pub long_date: String,
     pub short_date: String,
     pub abbrev: String,
-    pub offset: String,
+    pub offset: i32,
     pub iso_date: String,
     pub iso_time: String,
 }
@@ -63,6 +69,9 @@ pub struct Read {
     pub languages: HashMap<String, String>,
     pub countries: HashMap<String, String>,
     pub zones: Vec<(String, String)>,
+    /// The formats' LC_TIME (`locale -k`): the names of days and months, the date's and time's
+    /// formats. Read with the page; the clock formats with them at each minute.
+    pub time_keys: HashMap<String, String>,
     pub now: Now,
     pub next_change: Option<String>,
     pub preview: Preview,
@@ -102,38 +111,77 @@ pub fn spawn(weak: slint::Weak<MainWindow>) {
     });
 }
 
-/// The clock and timedated every 20 seconds, for the hero and the sidebar ("14:32").
-pub fn spawn_clock(weak: slint::Weak<MainWindow>) {
+/// Follows timedated and localed for as long as Lituus runs, on one connection: when either says
+/// a property changed (the zone, set from the internet, the language or the formats, also changed
+/// outside Lituus), the page is read again. Nothing is asked of them otherwise: both are started
+/// on demand and exit when idle (R10-4, R3-3).
+pub fn spawn_watch(weak: slint::Weak<MainWindow>) {
     std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(Duration::from_secs(20));
-            let clock = block_on(async { timedated(&Connection::system().await.ok()?).await });
-            let w = weak.clone();
-            let posted = weak.upgrade_in_event_loop(move |_| {
-                update(&w.clone(), |app| {
-                    let state = &mut app.date;
-                    if !state.loaded {
-                        return;
-                    }
-                    let formats = current(&state.read.locale, "LC_TIME");
-                    let zone = clock.as_ref().map(|c| c.zone.clone()).unwrap_or_default();
-                    if clock.is_some() {
-                        state.read.clock = clock;
-                    }
-                    let w = w.clone();
-                    // The clock itself from `date`, off the window's thread.
-                    std::thread::spawn(move || {
-                        let now = now(&zone, &formats);
-                        let w2 = w.clone();
-                        let _ = w.upgrade_in_event_loop(move |_| update(&w2, |app| app.date.read.now = now));
-                    });
-                })
-            });
-            if posted.is_err() {
-                return;
+        block_on(async {
+            let conn = Connection::system().await.ok()?;
+            let changes = |name: &'static str, path: &'static str| -> zbus::Result<MatchRule<'static>> {
+                Ok(MatchRule::builder()
+                    .msg_type(MessageType::Signal)
+                    .sender(name)?
+                    .path(path)?
+                    .interface("org.freedesktop.DBus.Properties")?
+                    .member("PropertiesChanged")?
+                    .build())
+            };
+            let timedate = MessageStream::for_match_rule(changes(TIMEDATE, TIMEDATE_PATH).ok()?, &conn, Some(16));
+            let locale = MessageStream::for_match_rule(changes(LOCALE, LOCALE_PATH).ok()?, &conn, Some(16));
+            let mut changed = futures_util::stream::select(timedate.await.ok()?, locale.await.ok()?);
+            while changed.next().await.is_some() {
+                let w = weak.clone();
+                if weak.upgrade_in_event_loop(move |_| update(&w, |app| app.date.reread = true)).is_err() {
+                    break;
+                }
             }
-        }
+            Some(())
+        });
     });
+}
+
+/// The clock at each minute: the time, the date and the next change, from the zone in-process.
+/// The window draws it when it shows. While the page says "not synced yet", it reads timedated
+/// again too (timedated doesn't say when that changes).
+pub fn start_clock(weak: slint::Weak<MainWindow>) {
+    slint::Timer::single_shot(until_next_minute(SystemTime::now()), move || {
+        let Some(window) = weak.upgrade() else { return };
+        let shown = window.window().is_visible();
+        crate::APP.with(|app| {
+            let mut app = app.borrow_mut();
+            tick(&mut app.date);
+            let open = app.ui.page == crate::view::Page::DateLanguage;
+            if shown && open && app.date.read.clock.as_ref().is_some_and(|c| c.ntp && !c.synced) {
+                app.date.reread = true;
+            }
+        });
+        if shown {
+            crate::render(&window);
+        }
+        start_clock(weak);
+    });
+}
+
+/// How long until the next minute begins (and a little, so it has).
+fn until_next_minute(now: SystemTime) -> Duration {
+    let into = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() % 60_000) as u64;
+    Duration::from_millis(60_000 - into + 20)
+}
+
+/// The page's clock and its preview, now.
+fn tick(state: &mut State) {
+    if !state.loaded {
+        return;
+    }
+    let zone = state.read.clock.as_ref().map(|c| c.zone.clone()).unwrap_or_default();
+    let at = Timestamp::now().to_zoned(time_zone(&zone));
+    let now = now_at(&at, &state.read.time_keys);
+    state.read.preview.date = preview_date(&now);
+    state.read.preview.time = now.time.clone();
+    state.read.next_change = next_change(&zone, at.timestamp());
+    state.read.now = now;
 }
 
 fn block_on<T>(future: impl std::future::Future<Output = Option<T>>) -> Option<T> {
@@ -150,14 +198,18 @@ fn read_all() -> Read {
     let zone = clock.as_ref().map(|c| c.zone.clone()).unwrap_or_default();
     let formats = current(&locale, "LC_TIME");
     let iso = |name: &str| std::fs::read_to_string(format!("/usr/share/iso-codes/json/{name}")).unwrap_or_default();
+    let time_keys = locale_keys(&formats, "LC_TIME");
+    let at = Timestamp::now().to_zoned(time_zone(&zone));
+    let now = now_at(&at, &time_keys);
     Read {
-        now: now(&zone, &formats),
-        next_change: next_change(&zone),
-        preview: preview(&zone, &formats),
+        preview: preview(&now, &formats),
+        next_change: next_change(&zone, at.timestamp()),
+        now,
+        time_keys,
         locales: installed_locales(),
         languages: iso_names(&iso("iso_639-3.json"), "639-3"),
         countries: iso_names(&iso("iso_3166-1.json"), "3166-1"),
-        zones: zones(&zone),
+        zones: zones(&zone, at.timestamp()),
         agent: crate::polkit::agent_running(),
         clock,
         locale,
@@ -279,59 +331,97 @@ fn zone_names(tabs: &[String], current: &str) -> Vec<String> {
     names
 }
 
-/// The picker's zones (`zone_names`), each with its offset now ("UTC+1").
-fn zones(current: &str) -> Vec<(String, String)> {
-    let names = zone_names(&zone_tabs(), current);
-    // One shell for all of them: a `date` each.
-    let script = "for z in \"$@\"; do TZ=\"$z\" date +%z; done";
-    let offsets: Vec<String> = Command::new("sh")
-        .args(["-c", script, "sh"])
-        .args(&names)
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(utc).collect())
-        .unwrap_or_default();
-    names.into_iter().enumerate().map(|(i, n)| (n, offsets.get(i).cloned().unwrap_or_default())).collect()
+/// The picker's zones (`zone_names`), each with its offset at `now` ("UTC+1"), from tzdata in
+/// process (it was a `date` each: 300 to 400 processes per read, R10-4).
+fn zones(current: &str, now: Timestamp) -> Vec<(String, String)> {
+    zone_names(&zone_tabs(), current)
+        .into_iter()
+        .map(|name| {
+            let offset = TimeZone::get(&name).map(|tz| utc(tz.to_offset(now).seconds())).unwrap_or_default();
+            (name, offset)
+        })
+        .collect()
 }
 
-/// "+0100" as "UTC+1", "+0530" as "UTC+5:30", "+0000" as "UTC".
-fn utc(offset: &str) -> String {
-    let o = offset.trim();
-    let (sign, digits) = o.split_at(o.len().min(1));
-    let (h, m) = digits.split_at(digits.len().min(2));
-    let (Ok(h), Ok(m)) = (h.parse::<u32>(), m.parse::<u32>()) else { return String::new() };
-    match (h, m) {
+/// A zone by its name: the system's for none (timedated didn't answer), UTC for one tzdata doesn't
+/// have (as `date` took it).
+fn time_zone(zone: &str) -> TimeZone {
+    if zone.is_empty() { TimeZone::system() } else { TimeZone::get(zone).unwrap_or(TimeZone::UTC) }
+}
+
+/// An offset in seconds as "UTC+1", "UTC+5:30", "UTC-3", or "UTC" for none.
+fn utc(seconds: i32) -> String {
+    let sign = if seconds < 0 { '-' } else { '+' };
+    let minutes = seconds.unsigned_abs() / 60;
+    match (minutes / 60, minutes % 60) {
         (0, 0) => "UTC".into(),
         (h, 0) => format!("UTC{sign}{h}"),
         (h, m) => format!("UTC{sign}{h}:{m:02}"),
     }
 }
 
-/// Now, from `date` in the zone and the formats.
-fn now(zone: &str, formats: &str) -> Now {
-    let keys = locale_keys(formats, "LC_TIME");
-    let t_fmt = keys.get("t_fmt").map(|f| without_seconds(f)).unwrap_or_else(|| "%H:%M".into());
-    let d_fmt = keys.get("d_fmt").cloned().unwrap_or_else(|| "%x".into());
-    let format = format!("{t_fmt}\n%A, %-d %B %Y\n{d_fmt}\n%Z\n%z\n%Y-%m-%d\n%H:%M");
-    let mut cmd = Command::new("date");
-    cmd.arg(format!("+{format}"));
-    if !zone.is_empty() {
-        cmd.env("TZ", zone);
-    }
-    if !formats.is_empty() {
-        cmd.env("LC_ALL", formats);
-    }
-    let text = cmd.output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-    let mut l = text.lines().map(str::to_owned);
-    let mut next = || l.next().unwrap_or_default();
+/// Now at `at`, in the formats (their LC_TIME `keys`; none: the C locale's).
+fn now_at(at: &Zoned, keys: &HashMap<String, String>) -> Now {
+    let key = |k: &str| keys.get(k).filter(|f| !f.is_empty());
+    let t_fmt = key("t_fmt").map(|f| without_seconds(f)).unwrap_or_else(|| "%H:%M".into());
+    let d_fmt = key("d_fmt").cloned().unwrap_or_else(|| "%m/%d/%y".into());
+    let f = |format: &str| strftime(format, keys, at);
     Now {
-        time: next(),
-        long_date: next(),
-        short_date: next(),
-        abbrev: next(),
-        offset: next(),
-        iso_date: next(),
-        iso_time: next(),
+        time: f(&t_fmt),
+        long_date: f("%A, %-d %B %Y"),
+        short_date: f(&d_fmt),
+        abbrev: f("%Z"),
+        offset: at.offset().seconds(),
+        iso_date: f("%Y-%m-%d"),
+        iso_time: f("%H:%M"),
     }
+}
+
+/// `at` in a strftime format, with the names of days and months and AM/PM in the formats' language
+/// (`keys`: "day", "abday", "mon", "abmon", "am_pm"); glibc's E and O modifiers are left out.
+fn strftime(format: &str, keys: &HashMap<String, String>, at: &Zoned) -> String {
+    let names = |key: &str, i: usize| -> Option<String> {
+        let name = keys.get(key)?.split(';').nth(i)?;
+        (!name.is_empty()).then(|| name.replace('%', "%%"))
+    };
+    let weekday = at.weekday().to_sunday_zero_offset() as usize;
+    let month = at.month() as usize - 1;
+    let pm = usize::from(at.hour() >= 12);
+    let mut out = String::with_capacity(format.len());
+    let mut chars = format.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        // The flags and width ("%-d", "%02d"), then the conversion.
+        let mut spec = String::from('%');
+        while let Some(&f) = chars.peek().filter(|f| "-_0^#".contains(**f) || f.is_ascii_digit()) {
+            spec.push(f);
+            chars.next();
+        }
+        if chars.peek().is_some_and(|m| *m == 'E' || *m == 'O') {
+            chars.next();
+        }
+        let Some(conversion) = chars.next() else { break };
+        let name = match conversion {
+            'A' => names("day", weekday),
+            'a' => names("abday", weekday),
+            'B' => names("mon", month),
+            'b' | 'h' => names("abmon", month),
+            'p' => names("am_pm", pm),
+            'P' => names("am_pm", pm).map(|n| n.to_lowercase()),
+            _ => None,
+        };
+        match name {
+            Some(name) => out.push_str(&name),
+            None => {
+                out.push_str(&spec);
+                out.push(conversion);
+            }
+        }
+    }
+    jiff::fmt::strtime::format(&out, at).unwrap_or_else(|_| at.strftime("%Y-%m-%d %H:%M").to_string())
 }
 
 /// A time format without its seconds: "%H:%M:%S" → "%H:%M", "%I:%M:%S %p" → "%I:%M %p", "%T" →
@@ -362,15 +452,18 @@ fn parse_keys(text: &str) -> HashMap<String, String> {
 
 /// The preview in the formats: today's date with its day and the time (in the zone), 1234.56 and
 /// 12.50 of money.
-fn preview(zone: &str, formats: &str) -> Preview {
-    let now = now(zone, formats);
-    let number = number(&locale_keys(formats, "LC_NUMERIC"), 1234, 56);
+fn preview(now: &Now, formats: &str) -> Preview {
     Preview {
-        date: format!("{}, {}", now.long_date.split(',').next().unwrap_or_default(), now.short_date),
-        time: now.time,
-        number,
+        date: preview_date(now),
+        time: now.time.clone(),
+        number: number(&locale_keys(formats, "LC_NUMERIC"), 1234, 56),
         money: money(&locale_keys(formats, "LC_MONETARY"), 12, 50),
     }
+}
+
+/// "Wednesday, 25.11.2026".
+fn preview_date(now: &Now) -> String {
+    format!("{}, {}", now.long_date.split(',').next().unwrap_or_default(), now.short_date)
 }
 
 /// A number as the formats write it: "1,234.56", "1’234.56", "1 234,56". (coreutils' printf
@@ -416,68 +509,21 @@ fn money(keys: &HashMap<String, String>, units: u32, cents: u32) -> String {
     if before { format!("{symbol}{space}{amount}") } else { format!("{amount}{space}{symbol}") }
 }
 
-/// The next time the clocks change: "clocks go forward on 29 March".
-fn next_change(zone: &str) -> Option<String> {
+/// The next time the clocks change after `now`: "clocks go forward on 29 March".
+fn next_change(zone: &str, now: Timestamp) -> Option<String> {
     if zone.is_empty() {
         return None;
     }
-    let year: i32 = Command::new("date")
-        .arg("+%Y")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())?;
-    let out = Command::new("zdump").args(["-v", "-c", &format!("{year},{}", year + 2), zone]).output().ok()?;
-    let now: i64 = Command::new("date")
-        .arg("+%s")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())?;
-    let (forward, day, month) = parse_change(&String::from_utf8_lossy(&out.stdout), now)?;
+    let (forward, day, month) = change_after(&time_zone(zone), now)?;
     Some(format!("clocks go {} on {day} {month}", if forward { "forward" } else { "back" }))
 }
 
-/// From `zdump -v`, the first change of the clocks after `now` (seconds since 1970): whether they
-/// go forward, and the local day and month it happens ("29", "March"). From the offset, not from
-/// isdst: tzdata gives Ireland's winter the DST flag (negative DST), and Morocco's Ramadan, so
-/// isdst said "standard time" for Ireland's summer (R7-4).
-fn parse_change(zdump: &str, now: i64) -> Option<(bool, u32, &'static str)> {
-    let mut before: Option<i64> = None;
-    for line in zdump.lines() {
-        // "Europe/Zurich  Sun Mar 29 00:59:59 2026 UT = Sun Mar 29 01:59:59 2026 CET isdst=0 gmtoff=3600"
-        let Some((ut, local)) = line.split_once(" UT = ") else { continue };
-        let words: Vec<&str> = ut.split_whitespace().collect();
-        let [.., month, day, time, year] = words[..] else { continue };
-        let Some(at) = epoch(year, month, day, time) else { continue };
-        let Some(offset) =
-            local.split_whitespace().find_map(|w| w.strip_prefix("gmtoff=")).and_then(|v| v.parse::<i64>().ok())
-        else {
-            continue;
-        };
-        if at <= now {
-            before = Some(offset);
-            continue;
-        }
-        match before {
-            Some(b) if b != offset => {
-                let l: Vec<&str> = local.split_whitespace().collect();
-                let (m, d) = (l.get(1)?, l.get(2)?.parse().ok()?);
-                return Some((offset > b, d, month_name(m)?));
-            }
-            _ => before = Some(offset),
-        }
-    }
-    None
-}
-
-fn month_index(m: &str) -> Option<u32> {
-    ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-        .iter()
-        .position(|n| *n == m)
-        .map(|i| i as u32 + 1)
-}
-
-fn month_name(m: &str) -> Option<&'static str> {
-    const NAMES: [&str; 12] = [
+/// The first change of the clocks after `now`, within two years: whether they go forward, and the
+/// local day and month it happens ("29", "March"). From the offset, not from whether it's summer
+/// time: tzdata gives Ireland's winter the DST flag (negative DST), and Morocco's Ramadan (R7-4).
+/// A change of only the abbreviation isn't one.
+fn change_after(tz: &TimeZone, now: Timestamp) -> Option<(bool, i8, &'static str)> {
+    const MONTHS: [&str; 12] = [
         "January",
         "February",
         "March",
@@ -491,26 +537,19 @@ fn month_name(m: &str) -> Option<&'static str> {
         "November",
         "December",
     ];
-    month_index(m).map(|i| NAMES[i as usize - 1])
-}
-
-/// Seconds since 1970 for a UTC date and "HH:MM:SS".
-fn epoch(year: &str, month: &str, day: &str, time: &str) -> Option<i64> {
-    let (y, m, d): (i64, u32, i64) = (year.parse().ok()?, month_index(month)?, day.parse().ok()?);
-    let mut hms = time.split(':').map(|p| p.parse::<i64>().ok());
-    let (h, mi, s) = (hms.next()??, hms.next()??, hms.next()??);
-    Some(days(y, m, d) * 86_400 + h * 3600 + mi * 60 + s)
-}
-
-/// Days since 1970-01-01 (Howard Hinnant's days_from_civil).
-fn days(y: i64, m: u32, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (i64::from(m) + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    let until = now.checked_add(jiff::SignedDuration::from_hours(2 * 366 * 24)).ok()?;
+    let mut before = tz.to_offset(now);
+    for change in tz.following(now) {
+        if change.timestamp() > until {
+            break;
+        }
+        if change.offset() != before {
+            let local = change.timestamp().to_zoned(tz.clone());
+            return Some((change.offset() > before, local.day(), MONTHS[local.month() as usize - 1]));
+        }
+        before = change.offset();
+    }
+    None
 }
 
 // ---- locales -------------------------------------------------------------------------------------
@@ -650,24 +689,30 @@ fn parse_clock(text: &str) -> Option<(u32, u32)> {
     (h < 24 && m < 60).then_some((h, m))
 }
 
-/// A local date and time in the zone as microseconds since 1970 (`date -d`, which knows the zone's
-/// rules).
-fn local_usec(zone: &str, (y, mo, d): (i32, u32, u32), (h, mi, s): (u32, u32, u32)) -> Option<i64> {
-    let out = Command::new("date")
-        .env("TZ", zone)
-        .args(["-d", &format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}"), "+%s"])
-        .output()
-        .ok()?;
-    let secs: i64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
-    Some(secs * 1_000_000)
+/// A local date and time in the zone as microseconds since 1970; none for one that doesn't exist
+/// there (31 February, or in the hour the clocks skip).
+fn local_usec(tz: &TimeZone, (y, mo, d): (i32, u32, u32), (h, mi, s): (u32, u32, u32)) -> Option<i64> {
+    let dt = civil::DateTime::new(
+        i16::try_from(y).ok()?,
+        i8::try_from(mo).ok()?,
+        i8::try_from(d).ok()?,
+        i8::try_from(h).ok()?,
+        i8::try_from(mi).ok()?,
+        i8::try_from(s).ok()?,
+        0,
+    )
+    .ok()?;
+    let at = tz.to_ambiguous_timestamp(dt);
+    if matches!(at.offset(), AmbiguousOffset::Gap { .. }) {
+        return None;
+    }
+    Some(at.compatible().ok()?.as_microsecond())
 }
 
 /// The time of day in the zone right now, seconds and all.
-fn clock_now(zone: &str) -> Option<(u32, u32, u32)> {
-    let out = Command::new("date").env("TZ", zone).arg("+%H %M %S").output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut parts = text.split_whitespace().map(|p| p.parse::<u32>().ok());
-    Some((parts.next()??, parts.next()??, parts.next()??))
+fn clock_now(tz: &TimeZone) -> (u32, u32, u32) {
+    let now = Timestamp::now().to_zoned(tz.clone());
+    (now.hour() as u32, now.minute() as u32, now.second() as u32)
 }
 
 /// What a click or an entry on the page does: (verb, number, text).
@@ -696,12 +741,12 @@ pub fn act(weak: &slint::Weak<MainWindow>, state: &mut State, verb: &str, value:
             let time = if verb == "time" {
                 parse_clock(text).map(|(h, m)| (h, m, 0))
             } else {
-                // A new date keeps the time of day as it is now: the page's clock is up to 20 s
-                // old and has no seconds, so it set the clock back by up to a minute (C1-6).
-                clock_now(&zone).or_else(|| parse_clock(&state.read.now.iso_time).map(|(h, m)| (h, m, 0)))
+                // A new date keeps the time of day as it is now, seconds and all: the page's clock
+                // has no seconds, so it set the clock back by up to a minute (C1-6).
+                Some(clock_now(&time_zone(&zone)))
             };
             match (parse_date(date), time) {
-                (Some(d), Some(t)) => match local_usec(&zone, d, t) {
+                (Some(d), Some(t)) => match local_usec(&time_zone(&zone), d, t) {
                     Some(usec) => change(weak, state, Call::Time(usec)),
                     None => state.error = Some("That date and time don't exist in this time zone.".into()),
                 },
@@ -783,7 +828,7 @@ pub fn view(state: &State) -> DateView {
     };
     v.state = s("list");
     v.sub = s(sub(state));
-    let zone_line = format!("{}, {}", read.now.abbrev, utc(&read.now.offset));
+    let zone_line = format!("{}, {}", read.now.abbrev, utc(read.now.offset));
     v.hero = HeroInfo {
         icon: s("clock"),
         name: s(&read.now.time),
@@ -846,13 +891,18 @@ mod tests {
     use super::*;
 
     /// A new date keeps the seconds of the time of day (C1-6): they reach the timestamp, and the
-    /// time of day is read as it is now.
+    /// time of day is read as it is now. A time the clocks skip doesn't exist.
     #[test]
     fn a_new_date_keeps_the_seconds() {
-        let at = |s| local_usec("UTC", (2026, 11, 25), (14, 32, s)).unwrap();
+        let at = |s| local_usec(&TimeZone::UTC, (2026, 11, 25), (14, 32, s)).unwrap();
         assert_eq!(at(55) - at(0), 55_000_000);
-        let (h, m, s) = clock_now("UTC").expect("date reads the time");
+        assert_eq!(at(0), 1_795_617_120_000_000);
+        let (h, m, s) = clock_now(&TimeZone::UTC);
         assert!(h < 24 && m < 60 && s < 61);
+        let zurich = TimeZone::posix(ZURICH).unwrap();
+        assert_eq!(local_usec(&zurich, (2026, 3, 29), (2, 30, 0)), None);
+        assert_eq!(local_usec(&zurich, (2026, 2, 31), (12, 0, 0)), None);
+        assert_eq!(local_usec(&zurich, (2026, 3, 29), (3, 0, 0)), Some(1_774_746_000_000_000));
     }
 
     #[test]
@@ -909,29 +959,84 @@ mod tests {
         let india = parse_keys("decimal_point=\".\"\nthousands_sep=\",\"\ngrouping=3;2\n");
         assert_eq!(number(&india, 1234567, 0), "12,34,567.00");
         assert_eq!(number(&parse_keys(""), 1234, 56), "1234.56");
-        assert_eq!(utc("+0100"), "UTC+1");
-        assert_eq!(utc("+0530"), "UTC+5:30");
-        assert_eq!(utc("-0300"), "UTC-3");
-        assert_eq!(utc("+0000"), "UTC");
+        assert_eq!(utc(3600), "UTC+1");
+        assert_eq!(utc(19_800), "UTC+5:30");
+        assert_eq!(utc(-10_800), "UTC-3");
+        assert_eq!(utc(-9_000), "UTC-2:30");
+        assert_eq!(utc(0), "UTC");
+    }
+
+    /// tzdata's rules for Zurich and Dublin, as their files end (POSIX TZ): the tests don't need
+    /// the system's tzdata.
+    const ZURICH: &str = "CET-1CEST,M3.5.0,M10.5.0/3";
+    const DUBLIN: &str = "IST-1GMT0,M10.5.0,M3.5.0/1";
+
+    fn on(date: &str) -> Timestamp {
+        format!("{date}T12:00:00Z").parse().unwrap()
     }
 
     #[test]
-    fn the_next_change_to_summer_time() {
-        let zdump = "Europe/Zurich  Sun Oct 26 00:59:59 2025 UT = Sun Oct 26 02:59:59 2025 CEST isdst=1 gmtoff=7200\n\
-                     Europe/Zurich  Sun Oct 26 01:00:00 2025 UT = Sun Oct 26 02:00:00 2025 CET isdst=0 gmtoff=3600\n\
-                     Europe/Zurich  Sun Mar 29 00:59:59 2026 UT = Sun Mar 29 01:59:59 2026 CET isdst=0 gmtoff=3600\n\
-                     Europe/Zurich  Sun Mar 29 01:00:00 2026 UT = Sun Mar 29 03:00:00 2026 CEST isdst=1 gmtoff=7200\n\
-                     Europe/Zurich  Sun Oct 25 00:59:59 2026 UT = Sun Oct 25 02:59:59 2026 CEST isdst=1 gmtoff=7200\n\
-                     Europe/Zurich  Sun Oct 25 01:00:00 2026 UT = Sun Oct 25 02:00:00 2026 CET isdst=0 gmtoff=3600\n";
-        // 25 November 2025: forward next, on 29 March.
-        let nov = days(2025, 11, 25) * 86_400;
-        assert_eq!(parse_change(zdump, nov), Some((true, 29, "March")));
-        // 1 May 2026: back, on 25 October.
-        assert_eq!(parse_change(zdump, days(2026, 5, 1) * 86_400), Some((false, 25, "October")));
-        assert_eq!(days(1970, 1, 1), 0);
-        assert_eq!(epoch("2026", "Mar", "29", "01:00:00"), Some(1_774_746_000));
-        // UTC has no changes.
-        assert_eq!(parse_change("", nov), None);
+    fn the_next_change_of_the_clocks() {
+        let zurich = TimeZone::posix(ZURICH).unwrap();
+        // 25 November 2025: forward next, on 29 March; 1 May 2026: back, on 25 October.
+        assert_eq!(change_after(&zurich, on("2025-11-25")), Some((true, 29, "March")));
+        assert_eq!(change_after(&zurich, on("2026-05-01")), Some((false, 25, "October")));
+        // UTC, and a zone without changes, have none.
+        assert_eq!(change_after(&TimeZone::UTC, on("2025-11-25")), None);
+        assert_eq!(change_after(&TimeZone::fixed(jiff::tz::offset(9)), on("2025-11-25")), None);
+    }
+
+    /// The picker's offsets come from tzdata in process (R10-4); the zone's own when it has one.
+    #[test]
+    fn every_zone_has_its_offset() {
+        let zones = zones("Europe/Zurich", on("2026-01-15"));
+        assert_eq!(zones.last(), Some(&("UTC".to_owned(), "UTC".to_owned())));
+        if let Some((_, offset)) = zones.iter().find(|(z, _)| z == "Asia/Kolkata") {
+            assert_eq!(offset, "UTC+5:30");
+        }
+        if let Some((_, offset)) = zones.iter().find(|(z, _)| z == "Europe/Zurich") {
+            assert_eq!(offset, "UTC+1");
+        }
+    }
+
+    /// The clock in the zone and the formats, in process (R10-4): the names of days and months
+    /// in the formats' language, their date and time without seconds, the zone's abbreviation.
+    #[test]
+    fn the_clock_in_the_formats() {
+        let zurich = TimeZone::posix(ZURICH).unwrap();
+        let at = "2026-03-29T14:05:09Z".parse::<Timestamp>().unwrap().to_zoned(zurich);
+        let german = parse_keys(
+            "abday=\"So;Mo;Di;Mi;Do;Fr;Sa\"\nday=\"Sonntag;Montag;Dienstag;Mittwoch;Donnerstag;Freitag;Samstag\"\n\
+             abmon=\"Jan;Feb;Mär;Apr;Mai;Jun;Jul;Aug;Sep;Okt;Nov;Dez\"\n\
+             mon=\"Januar;Februar;März;April;Mai;Juni;Juli;August;September;Oktober;November;Dezember\"\n\
+             am_pm=\";\"\nd_fmt=\"%d.%m.%Y\"\nt_fmt=\"%T\"\n",
+        );
+        let now = now_at(&at, &german);
+        assert_eq!(now.time, "16:05");
+        assert_eq!(now.long_date, "Sonntag, 29 März 2026");
+        assert_eq!(now.short_date, "29.03.2026");
+        assert_eq!((now.abbrev.as_str(), now.offset), ("CEST", 7200));
+        assert_eq!((now.iso_date.as_str(), now.iso_time.as_str()), ("2026-03-29", "16:05"));
+        assert_eq!(preview_date(&now), "Sonntag, 29.03.2026");
+        // The US: 12 hours with AM/PM; glibc's O modifier; a name with a % in it stays as it is.
+        let us = parse_keys("am_pm=\"AM;PM\"\nd_fmt=\"%m/%d/%Y\"\nt_fmt=\"%r\"\nabmon=\"J%n;F\"\n");
+        assert_eq!(now_at(&at, &us).time, "04:05 PM");
+        assert_eq!(strftime("%OH:%M %b", &us, &at), "16:05 Mar");
+        let january = "2026-01-02T08:00:00Z".parse::<Timestamp>().unwrap().to_zoned(TimeZone::UTC);
+        assert_eq!(strftime("%b", &us, &january), "J%n");
+        // No formats: the C locale's.
+        let c = now_at(&at, &HashMap::new());
+        assert_eq!(
+            (c.time.as_str(), c.long_date.as_str(), c.short_date.as_str()),
+            ("16:05", "Sunday, 29 March 2026", "03/29/26")
+        );
+    }
+
+    #[test]
+    fn the_clock_turns_with_the_minute() {
+        let at = |ms: u64| UNIX_EPOCH + Duration::from_millis(ms);
+        assert_eq!(until_next_minute(at(1_800_000_000_000)), Duration::from_millis(60_020));
+        assert_eq!(until_next_minute(at(1_800_000_059_500)), Duration::from_millis(520));
     }
 
     /// The picker offers every country's zone once: zone.tab's (Europe/Oslo, Europe/Amsterdam…),
@@ -959,16 +1064,13 @@ mod tests {
     /// the clocks go forward or back comes from the offset (R7-4).
     #[test]
     fn irelands_clocks_go_forward_in_march() {
-        let zdump = "Europe/Dublin  Sun Oct 26 00:59:59 2025 UT = Sun Oct 26 01:59:59 2025 IST isdst=0 gmtoff=3600\n\
-                     Europe/Dublin  Sun Oct 26 01:00:00 2025 UT = Sun Oct 26 01:00:00 2025 GMT isdst=1 gmtoff=0\n\
-                     Europe/Dublin  Sun Mar 29 00:59:59 2026 UT = Sun Mar 29 00:59:59 2026 GMT isdst=1 gmtoff=0\n\
-                     Europe/Dublin  Sun Mar 29 01:00:00 2026 UT = Sun Mar 29 02:00:00 2026 IST isdst=0 gmtoff=3600\n\
-                     Europe/Dublin  Sun Oct 25 00:59:59 2026 UT = Sun Oct 25 01:59:59 2026 IST isdst=0 gmtoff=3600\n\
-                     Europe/Dublin  Sun Oct 25 01:00:00 2026 UT = Sun Oct 25 01:00:00 2026 GMT isdst=1 gmtoff=0\n";
-        // 25 November 2025: forward, on 29 March.
-        assert_eq!(parse_change(zdump, days(2025, 11, 25) * 86_400), Some((true, 29, "March")));
-        // 1 May 2026: back, on 25 October.
-        assert_eq!(parse_change(zdump, days(2026, 5, 1) * 86_400), Some((false, 25, "October")));
+        let dublin = TimeZone::posix(DUBLIN).unwrap();
+        assert_eq!(change_after(&dublin, on("2025-11-25")), Some((true, 29, "March")));
+        assert_eq!(change_after(&dublin, on("2026-05-01")), Some((false, 25, "October")));
+        // And with the system's tzdata, where it has Dublin.
+        if let Ok(dublin) = TimeZone::get("Europe/Dublin") {
+            assert_eq!(change_after(&dublin, on("2025-11-25")), Some((true, 29, "March")));
+        }
     }
 
     /// A service's answer to a change: the error `name` with its `text`.

@@ -16,8 +16,9 @@ lxqt-policykit, soteria or COSMIC's. When the password isn't given, the page say
 password wasn't given, so nothing changed."
 
 The top of the page shows the time, the date and the time zone, and whether the clock is
-"synced", "not synced yet" or "set by hand". The sidebar shows the time too. The page is read
-again each time it's opened, and the clock every 20 seconds.
+"synced", "not synced yet" or "set by hand". The sidebar shows the time too, and it turns with
+the minute. The page is read again each time it's opened, and when timedated or localed says
+something changed, also when it was changed with `timedatectl` or `localectl`.
 
 ![The Date & language page: the time set automatically, the time zone, the language and formats with a preview](../../../assets/screenshots/date-language.png)
 

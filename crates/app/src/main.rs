@@ -401,7 +401,8 @@ fn main() -> Result<(), slint::PlatformError> {
     power::spawn(window.as_weak());
     appearance::spawn(window.as_weak());
     datetime::spawn(window.as_weak());
-    datetime::spawn_clock(window.as_weak());
+    datetime::spawn_watch(window.as_weak());
+    datetime::start_clock(window.as_weak());
     printers::spawn(window.as_weak());
     printers::spawn_watch(window.as_weak());
     accessibility::spawn(window.as_weak());
