@@ -697,17 +697,20 @@ pub fn new_settings(kind: Kind, uuid: &str) -> Settings {
     s
 }
 
-/// A new connection to an Enterprise network: its name and security filled in, PEAP with
-/// MSCHAPv2 (what eduroam and most companies use) to start from.
-pub fn enterprise_settings(ssid: &[u8], suite_b: bool, uuid: &str) -> Settings {
-    let mut s = new_settings(Kind::Wifi, uuid);
-    put(&mut s, "connection", "id", Value::from(String::from_utf8_lossy(ssid).into_owned()));
-    put(&mut s, "802-11-wireless", "ssid", Value::from(ssid.to_vec()));
+/// The form of a new connection to an Enterprise network picked from the list: a new Wi-Fi
+/// connection's (the user's own, the password in the keyring, the server checked against the
+/// system's certificates), with the network's name and security, and PEAP with MSCHAPv2 (what
+/// eduroam and most companies use) to start from.
+pub fn enterprise_form(ssid: &[u8], suite_b: bool) -> Form {
+    let name = String::from_utf8_lossy(ssid).into_owned();
+    let mut f = new_form(Kind::Wifi, &name);
     let key_mgmt = if suite_b { "wpa-eap-suite-b-192" } else { "wpa-eap" };
-    put(&mut s, "802-11-wireless-security", "key-mgmt", Value::from(key_mgmt));
-    put(&mut s, "802-1x", "eap", Value::from(vec!["peap".to_owned()]));
-    put(&mut s, "802-1x", "phase2-auth", Value::from("mschapv2"));
-    s
+    f.ssid = name;
+    f.security = KEY_MGMT.iter().position(|k| *k == key_mgmt).unwrap_or(5);
+    f.eap.enabled = true;
+    f.eap.method = EAP_METHODS.iter().position(|(m, _)| *m == "peap").unwrap_or(0);
+    f.eap.phase2 = PHASE2.iter().position(|(m, _)| *m == "mschapv2").unwrap_or(0);
+    f
 }
 
 // Checking.
@@ -1481,15 +1484,28 @@ fn write_ip(s: &mut Settings, setting: &str, v6: bool, initial: Option<&IpForm>,
 
 #[cfg(test)]
 mod tests {
+    /// An Enterprise network picked from the list starts like any new Wi-Fi connection: the
+    /// user's own, its password in their keyring, and the server checked against the system's
+    /// certificates. Not everyone's, with the password in NetworkManager's files and any server
+    /// believed, so that a fake access point could take the password.
     #[test]
     fn a_new_enterprise_connection_starts_filled_in() {
-        let s = super::enterprise_settings(b"eduroam", false, "u-1");
-        let (kind, form) = super::read(&s);
-        assert_eq!(kind, super::Kind::Wifi);
+        use super::Kind;
+        let form = super::enterprise_form(b"eduroam", false);
         assert_eq!((form.name.as_str(), form.ssid.as_str()), ("eduroam", "eduroam"));
         assert_eq!(super::KEY_MGMT[form.security], "wpa-eap");
-        assert!(form.eap.enabled);
         assert_eq!(super::EAP_METHODS[form.eap.method].0, "peap");
+        assert_eq!(super::PHASE2[form.eap.phase2].0, "mschapv2");
+        assert!(form.only_me && form.autoconnect);
+        assert_eq!(form.eap.storage, 0, "for me only");
+        assert!(form.eap.system_ca, "the server is checked");
+        assert_eq!(super::KEY_MGMT[super::enterprise_form(b"corp", true).security], "wpa-eap-suite-b-192");
+        let s = super::write(Kind::Wifi, &super::new_settings(Kind::Wifi, "u-1"), None, &form, "giosuel");
+        assert_eq!(super::strings(&s, "connection", "permissions"), ["user:giosuel:"]);
+        assert_eq!(super::int(&s, "802-1x", "password-flags"), Some(1));
+        assert_eq!(super::boolean(&s, "802-1x", "system-ca-certs"), Some(true));
+        assert_eq!(super::bytes(&s, "802-11-wireless", "ssid"), b"eduroam");
+        assert_eq!(super::string(&s, "802-11-wireless-security", "key-mgmt").as_deref(), Some("wpa-eap"));
     }
 
     use super::*;
@@ -1702,7 +1718,8 @@ mod tests {
         assert_eq!(check(kind, Some(&initial), &wpa3).password, "Type the network's password.");
         let asked = Form { storage: 2, ..initial.clone() };
         assert!(!saved_password(Some(&asked), &initial), "asked each time: nothing saved");
-        let eduroam = enterprise_settings(b"eduroam", false, "u-1");
+        let eduroam = enterprise_form(b"eduroam", false);
+        let eduroam = write(Kind::Wifi, &new_settings(Kind::Wifi, "u-1"), None, &eduroam, "u");
         let (kind, initial) = read(&eduroam);
         assert!(saved_eap_password(kind, Some(&initial), &initial));
         assert!(!saved_eap_password(kind, None, &initial));

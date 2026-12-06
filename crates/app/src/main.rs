@@ -2619,13 +2619,12 @@ async fn run(
             return Ok(None);
         }
         NewEnterprise { ssid, suite_b } => {
-            let settings = editor::enterprise_settings(ssid, *suite_b, &secrets::new_uuid());
             let zones = client.firewall_zones().await;
+            let (ssid, suite_b) = (ssid.clone(), *suite_b);
             let _ = weak.upgrade_in_event_loop(move |window| {
-                // Like an imported file: new, but filled in already.
-                APP.with(|app| {
-                    editing::open(&mut app.borrow_mut(), None, settings, zones, None, editing::Extras::default())
-                });
+                // A new Wi-Fi connection, with the network's name and security filled in.
+                let form = editor::enterprise_form(&ssid, suite_b);
+                APP.with(|app| editing::open_new(&mut app.borrow_mut(), editor::Kind::Wifi, form, zones));
                 render(&window);
             });
             return Ok(None);

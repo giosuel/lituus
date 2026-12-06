@@ -147,6 +147,20 @@ impl EditorState {
         state
     }
 
+    /// A new connection whose form is filled in already (an Enterprise network picked from the
+    /// list): a new connection's defaults, with some fields set. Unlike an import, nothing is read
+    /// from settings, so the defaults are new_form's, not those of a profile without them.
+    fn new_filled(kind: Kind, form: Form, zones: Vec<String>, snap: Option<&Snapshot>) -> Self {
+        let uuid = crate::secrets::new_uuid();
+        let original = editor::new_settings(kind, &uuid);
+        let mut state = Self::blank(None, kind, original, None, form, uuid, zones);
+        if let Some(snap) = snap {
+            state.fill_from(snap);
+        }
+        state.opened = state.form.clone();
+        state
+    }
+
     /// A new connection whose form comes from an imported file.
     fn filled(
         kind: Kind,
@@ -1398,6 +1412,13 @@ pub fn open(
     state.wg_key = extras.wg_key;
     state.banner = extras.banner;
     state.import = extras.import;
+    discard(app.editor.replace(state));
+}
+
+/// Opens the editor for a new connection with its form filled in already (see
+/// [`EditorState::new_filled`]).
+pub fn open_new(app: &mut App, kind: Kind, form: Form, zones: Vec<String>) {
+    let state = EditorState::new_filled(kind, form, zones, app.snapshot.as_ref());
     discard(app.editor.replace(state));
 }
 

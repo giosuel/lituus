@@ -394,7 +394,13 @@ component EapPage inherits VerticalLayout {
     FormRow {
         label: "Server domain";
         HorizontalLayout { alignment: start; TextField { text <=> root.eap.domain; mono: true; width: 360px; label: "Server domain"; placeholder: "radius.example.org"; } }
-        Hint { text: "Checked against the server's certificate, so a fake access point can't take your password."; }
+        // The system's certificates alone believe any server with a certificate from a public
+        // authority: a fake access point can have one for its own domain.
+        if root.eap.domain == "" && root.eap.system-ca && root.eap.ca-cert == "": Hint {
+            text: "Without it, any server with a certificate from a public authority is believed, a fake access point's too. Your network's instructions name it.";
+            color: Theme.warn-text;
+        }
+        if root.eap.domain != "" && (root.eap.system-ca || root.eap.ca-cert != ""): Hint { text: "Checked against the server's certificate, so a fake access point can't take your password."; }
     }
 }
 
