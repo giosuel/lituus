@@ -221,15 +221,17 @@ pub fn act(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, verb: &str
                     *f = now.to_owned();
                 }
             }
-            let path = crate::config::path();
-            for (key, value) in [
-                ("lid_battery", &state.lid_battery),
-                ("lid_plugged", &state.lid_plugged),
-                ("lid_external", &state.lid_external),
-                ("power_key", &state.power_key),
-            ] {
-                let _ = crate::config::set(&path, "power", key, value.as_str());
-            }
+            let _ = crate::config::set_all(
+                &crate::config::path(),
+                "power",
+                [
+                    ("lid_battery", &state.lid_battery),
+                    ("lid_plugged", &state.lid_plugged),
+                    ("lid_external", &state.lid_external),
+                    ("power_key", &state.power_key),
+                ]
+                .map(|(key, value)| (key, toml_edit::Value::from(value.as_str()))),
+            );
             let file = crate::setup::file();
             let text = binds(state, file.lua);
             if let Err(e) = file.write_section(SECTION, &text) {

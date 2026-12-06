@@ -58,9 +58,6 @@ slint::include_modules!();
 /// The app ID, also the Wayland app_id that Hyprland window rules match on.
 const APP_ID: &str = "ch.giosuel.Lituus";
 
-/// How often the colour sources are checked for changes.
-const THEME_POLL: Duration = Duration::from_secs(1);
-
 #[derive(Parser)]
 #[command(name = "lituus", version = env!("APP_VERSION"), about = "Settings app for Hyprland and other desktops without one")]
 struct Cli {
@@ -315,7 +312,9 @@ fn main() -> Result<(), slint::PlatformError> {
     if matches!(claim, instance::Claim::Passed) {
         return Ok(());
     }
-    let settings = Settings::from(&config::load(&config::path()));
+    // Read once at the start; the theme watcher follows it from then on.
+    let config = config::load(&config::path());
+    let settings = Settings::from(&config);
     APP.with(|app| {
         let mut app = app.borrow_mut();
         app.settings = settings;
@@ -391,7 +390,6 @@ fn main() -> Result<(), slint::PlatformError> {
     bluetooth::spawn(window.as_weak(), bt_receiver);
     sound::spawn(window.as_weak());
     {
-        let config = config::load(&config::path());
         APP.with(|app| power::read_files(&mut app.borrow_mut().power, &config));
         APP.with(|app| {
             let night = &mut app.borrow_mut().night;
@@ -407,7 +405,7 @@ fn main() -> Result<(), slint::PlatformError> {
     printers::spawn(window.as_weak());
     printers::spawn_watch(window.as_weak());
     accessibility::spawn(window.as_weak());
-    files::spawn(window.as_weak(), config::load(&config::path()).bluetooth.accept_files_from);
+    files::spawn(window.as_weak(), config.bluetooth.accept_files_from);
     displays::refresh(&window.as_weak());
     input::refresh(&window.as_weak());
     shortcuts::refresh(&window.as_weak());
@@ -3495,14 +3493,22 @@ fn signature(config_path: &std::path::Path, config: &config::Config) -> Signatur
 }
 
 /// Re-reads config.toml and the colour sources whenever one of them changes, so the window
-/// recolours with the wallpaper.
+/// recolours with the wallpaper. It waits for the file system to say so (it used to look once a
+/// second), and resolves the colours again only when the sources or `[theme]` changed: every
+/// setting saved went through it, Lituus's own included (R3-7).
 fn spawn_theme_watcher(weak: slint::Weak<MainWindow>) {
     std::thread::spawn(move || {
         let path = config::path();
+        let mut watcher = config::Watcher::new();
         let mut last: Option<Signature> = None;
+        // What the colours were resolved from last, and what they gave.
+        type Resolved = (Vec<theme::SourceStatus>, Option<theme::Palette>, Option<theme::Palette>);
+        let mut resolved: Option<(Signature, bool, Resolved)> = None;
         loop {
             let (config, note) = config::load_noting(&path);
             let now = signature(&path, &config);
+            let sources: Vec<std::path::PathBuf> = config.theme.sources.iter().map(|s| s.resolved()).collect();
+            watcher.watch(std::iter::once(path.as_path()).chain(sources.iter().map(|p| p.as_path())));
             if last.as_ref() != Some(&now) {
                 // Once a change, not on every look.
                 if let Some((title, text)) = &note {
@@ -3510,8 +3516,18 @@ fn spawn_theme_watcher(weak: slint::Weak<MainWindow>) {
                 }
                 let (note_title, note) = note.unwrap_or_default();
                 let follow = config.theme.follow_wallpaper;
-                let (statuses, palette) = theme::resolve(&config.theme.sources, follow);
-                let wallpaper = theme::resolve(&config.theme.sources, true).1;
+                // The sources' part of the signature (the first is config.toml's own).
+                let of_sources = now[1..].to_vec();
+                let (statuses, palette, wallpaper) = match &resolved {
+                    Some((s, f, r)) if *s == of_sources && *f == follow => r.clone(),
+                    _ => {
+                        let (statuses, palette) = theme::resolve(&config.theme.sources, follow);
+                        let wallpaper = theme::resolve(&config.theme.sources, true).1;
+                        let r = (statuses, palette, wallpaper);
+                        resolved = Some((of_sources, follow, r.clone()));
+                        r
+                    }
+                };
                 let rows = source_rows(&config, &statuses, follow);
                 let (builtin, mode, gradient) = (config.theme.builtin, config.theme.mode, config.theme.gradient);
                 let overamplify = config.sound.overamplify;
@@ -3540,7 +3556,7 @@ fn spawn_theme_watcher(weak: slint::Weak<MainWindow>) {
                 });
                 last = Some(now);
             }
-            std::thread::sleep(THEME_POLL);
+            watcher.wait();
         }
     });
 }
