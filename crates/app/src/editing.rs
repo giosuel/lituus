@@ -39,9 +39,6 @@ impl PartialEq for Shared {
 }
 impl Eq for Shared {}
 
-/// A secret to put in the keyring before saving: (uuid, key, connection name, password).
-pub type KeyringSecret = (String, &'static str, String, String);
-
 pub struct EditorState {
     /// `None` for a new connection.
     pub path: Option<String>,
@@ -1329,20 +1326,14 @@ fn apply(app: &mut App) {
     }
     let ports = crate::virt::plan(state.kind, state.initial.as_ref().map(|i| &i.virt), &form.virt);
     let settings = editor::write(state.kind, &state.original, state.initial.as_ref(), &form, &owner);
-    // A new "for me only" password goes to the keyring first, where NetworkManager will ask for it.
-    let secret = (state.kind == Kind::Wifi
-        && matches!(form.security, 2..=4)
-        && form.storage == 0
-        && !form.password.is_empty())
-    .then(|| {
-        (state.uuid.clone(), if form.security == 2 { "wep-key0" } else { "psk" }, state.name(), form.password.clone())
-    });
+    // The keyring is changed in the same save, for every kind of secret.
+    let keyring = crate::secrets::KeyringChanges::new(state.path.as_ref().map(|_| &state.original), &settings);
     state.busy = true;
     state.sent = true;
     let command = Command::SaveConnection {
         path: state.path.clone(),
         settings: Shared(Arc::new(settings)),
-        secret,
+        keyring,
         reapply: state.active.clone(),
         ports,
     };

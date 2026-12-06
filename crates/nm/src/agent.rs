@@ -80,39 +80,104 @@ impl AgentConnection {
 
     /// The flags of a secret (its `<key>-flags`); for VPN secrets they're in `vpn.data`.
     pub fn secret_flags(&self, setting: &str, key: &str) -> u32 {
-        let flags = flags_key(key);
-        let group = self.settings.get(setting);
-        if setting == "vpn" {
-            let data =
-                group.and_then(|g| g.get("data")).and_then(|v| <HashMap<String, String>>::try_from(v.clone()).ok());
-            return data.and_then(|d| d.get(&flags).and_then(|f| f.parse().ok())).unwrap_or(0);
-        }
-        group.and_then(|g| g.get(&flags)).and_then(|v| u32::try_from(&**v).ok()).unwrap_or(0)
+        secret_flags(&self.settings, setting, key)
+    }
+
+    /// Whether a saved copy of this secret may answer NetworkManager: see [`kept_by_agent`].
+    pub fn kept_by_agent(&self, setting: &str, key: &str) -> bool {
+        kept_by_agent(&self.settings, setting, key)
     }
 
     /// The secrets in these settings that an agent keeps, as (setting, key, value).
     fn agent_owned(&self) -> Vec<(String, String, String)> {
-        let mut found = Vec::new();
-        for (setting, values) in &self.settings {
-            if setting == "vpn" {
-                let secrets = values.get("secrets").and_then(|v| <HashMap<String, String>>::try_from(v.clone()).ok());
-                for (key, value) in secrets.unwrap_or_default() {
-                    if self.secret_flags(setting, &key) & secret::AGENT_OWNED != 0 {
-                        found.push((setting.clone(), key, value));
-                    }
+        kept_secrets(&self.settings)
+    }
+}
+
+/// The flags of a secret (its `<key>-flags`); for VPN secrets they're in `vpn.data`.
+pub fn secret_flags(settings: &Settings, setting: &str, key: &str) -> u32 {
+    let flags = flags_key(key);
+    let group = settings.get(setting);
+    if setting == "vpn" {
+        let data = group.and_then(|g| g.get("data")).and_then(|v| <HashMap<String, String>>::try_from(v.clone()).ok());
+        return data.and_then(|d| d.get(&flags).and_then(|f| f.parse().ok())).unwrap_or(0);
+    }
+    group.and_then(|g| g.get(&flags)).and_then(|v| u32::try_from(&**v).ok()).unwrap_or(0)
+}
+
+/// Whether an agent keeps this secret, saved: agent-owned, and not asked for every time. Only
+/// such a secret may be answered from the keyring. An item saved before the secret was switched
+/// to "Ask each time" or to NetworkManager may still be there, and isn't an answer (nm-applet
+/// skips it too).
+pub fn kept_by_agent(settings: &Settings, setting: &str, key: &str) -> bool {
+    let flags = secret_flags(settings, setting, key);
+    flags & secret::AGENT_OWNED != 0 && flags & secret::NOT_SAVED == 0
+}
+
+/// The secrets in these settings that an agent keeps (see [`kept_by_agent`]), as (setting, key,
+/// value), sorted.
+pub fn kept_secrets(settings: &Settings) -> Vec<(String, String, String)> {
+    let mut found = Vec::new();
+    for (setting, values) in settings {
+        if setting == "vpn" {
+            let secrets = values.get("secrets").and_then(|v| <HashMap<String, String>>::try_from(v.clone()).ok());
+            for (key, value) in secrets.unwrap_or_default() {
+                if kept_by_agent(settings, setting, &key) {
+                    found.push((setting.clone(), key, value));
                 }
-                continue;
             }
-            for (key, value) in values {
-                let Ok(value) = <&str>::try_from(&**value) else { continue };
-                if values.contains_key(&flags_key(key)) && self.secret_flags(setting, key) & secret::AGENT_OWNED != 0 {
-                    found.push((setting.clone(), key.clone(), value.to_owned()));
-                }
+            continue;
+        }
+        for (key, value) in values {
+            let Ok(value) = <&str>::try_from(&**value) else { continue };
+            if values.contains_key(&flags_key(key)) && kept_by_agent(settings, setting, key) {
+                found.push((setting.clone(), key.clone(), value.to_owned()));
             }
         }
-        found.sort();
-        found
     }
+    found.sort();
+    found
+}
+
+/// The secrets these settings say an agent keeps (see [`kept_by_agent`]), as (setting, key), by
+/// their flags alone: whether the settings carry the secret itself or not (a saved connection's
+/// don't). WEP's shared flags stand for `wep-key0`, the key Lituus keeps.
+pub fn kept_keys(settings: &Settings) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for (setting, values) in settings {
+        let flag_keys: Vec<String> = if setting == "vpn" {
+            let data = values.get("data").and_then(|v| <HashMap<String, String>>::try_from(v.clone()).ok());
+            data.unwrap_or_default().into_keys().collect()
+        } else if setting == "connection" {
+            // `mptcp-flags` isn't a secret's.
+            Vec::new()
+        } else {
+            values.keys().filter(|k| *k != "phase1-auth-flags").cloned().collect()
+        };
+        for flags in flag_keys {
+            let Some(key) = flags.strip_suffix("-flags") else { continue };
+            let key = if key == "wep-key" { "wep-key0" } else { key };
+            if kept_by_agent(settings, setting, key) {
+                found.push((setting.clone(), key.to_owned()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Sets a secret's flags (in `vpn.data` for VPN secrets).
+pub fn set_secret_flags(settings: &mut Settings, setting: &str, key: &str, flags: u32) {
+    let group = settings.entry(setting.to_owned()).or_default();
+    let (name, value) = if setting == "vpn" {
+        let mut data =
+            group.get("data").and_then(|v| <HashMap<String, String>>::try_from(v.clone()).ok()).unwrap_or_default();
+        data.insert(flags_key(key), flags.to_string());
+        ("data".to_owned(), Value::from(data))
+    } else {
+        (flags_key(key), Value::from(flags))
+    };
+    group.insert(name, OwnedValue::try_from(value).expect("no file descriptors"));
 }
 
 /// Where a secret's flags are: `<key>-flags`, except that WEP's four keys share `wep-key-flags`.
@@ -422,6 +487,50 @@ mod tests {
         assert_eq!(c.ssid, "Aster Café".as_bytes());
         assert_eq!(c.string("802-11-wireless-security", "key-mgmt"), Some("wpa-psk"));
         assert_eq!(c.agent_owned(), vec![("802-11-wireless-security".into(), "psk".into(), "secret!".into())]);
+    }
+
+    /// The keyring answers only for what it is meant to keep. After the password is switched to
+    /// "Ask each time" (2) or to NetworkManager (0), the item saved before may still be in the
+    /// keyring, and answering with it would connect without asking, or with an old password.
+    #[test]
+    fn only_agent_kept_secrets_are_answered_from_the_keyring() {
+        let wifi = |flags: u32| {
+            let s = settings(&[(
+                "802-11-wireless-security",
+                &[("key-mgmt", "wpa-psk".into()), ("psk-flags", flags.into()), ("wep-key-flags", 1u32.into())],
+            )]);
+            AgentConnection::new(s, "/c/4".into())
+        };
+        assert!(wifi(1).kept_by_agent("802-11-wireless-security", "psk"));
+        assert!(!wifi(2).kept_by_agent("802-11-wireless-security", "psk"), "ask each time");
+        assert!(!wifi(3).kept_by_agent("802-11-wireless-security", "psk"), "ask each time");
+        assert!(!wifi(0).kept_by_agent("802-11-wireless-security", "psk"), "NetworkManager's");
+        assert!(wifi(0).kept_by_agent("802-11-wireless-security", "wep-key2"));
+        let data =
+            HashMap::from([("password-flags", "1"), ("otp-flags", "2")].map(|(k, v)| (k.to_owned(), v.to_owned())));
+        let vpn = AgentConnection::new(settings(&[("vpn", &[("data", Value::from(data))])]), "/c/5".into());
+        assert!(vpn.kept_by_agent("vpn", "password"));
+        assert!(!vpn.kept_by_agent("vpn", "otp"));
+    }
+
+    /// Which secrets an agent keeps, by their flags, whether or not the secret is there; and
+    /// changing a secret's flags, in `vpn.data` for a VPN's.
+    #[test]
+    fn kept_keys_come_from_the_flags() {
+        let data = HashMap::from([("password-flags", "1"), ("otp-flags", "2"), ("remote", "vpn.example.org")]);
+        let mut s = settings(&[
+            ("connection", &[("mptcp-flags", 1u32.into())]),
+            ("802-11-wireless-security", &[("key-mgmt", "none".into()), ("wep-key-flags", 1u32.into())]),
+            ("802-1x", &[("password-flags", 0u32.into()), ("phase1-auth-flags", 1u32.into())]),
+            ("vpn", &[("data", Value::from(data))]),
+        ]);
+        let pair = |s: &str, k: &str| (s.to_owned(), k.to_owned());
+        assert_eq!(kept_keys(&s), [pair("802-11-wireless-security", "wep-key0"), pair("vpn", "password")]);
+        set_secret_flags(&mut s, "vpn", "password", 0);
+        set_secret_flags(&mut s, "802-1x", "password", 1);
+        assert_eq!(kept_keys(&s), [pair("802-11-wireless-security", "wep-key0"), pair("802-1x", "password")]);
+        let data = <HashMap<String, String>>::try_from(s["vpn"]["data"].clone()).unwrap();
+        assert_eq!((data["password-flags"].as_str(), data["remote"].as_str()), ("0", "vpn.example.org"));
     }
 
     /// A new WEP key from the password dialog goes to the keyring like a WPA one: its flags are
