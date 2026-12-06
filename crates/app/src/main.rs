@@ -2512,6 +2512,16 @@ async fn tell_keyring(weak: slint::Weak<MainWindow>, keyrings: secrets::Keyrings
     });
 }
 
+/// Opens the editor and brings the window up for it. The editor opens later than the click that
+/// asked for it (after a round trip to NetworkManager), so an Enterprise network chosen in the tray
+/// menu or the quick popup would otherwise wait in the hidden window.
+fn open_editor(window: &MainWindow, open: impl FnOnce(&mut App)) {
+    APP.with(|app| open(&mut app.borrow_mut()));
+    hide_quick();
+    show_for_question(window);
+    render(window);
+}
+
 /// Brings the window up for a question only the user can answer (a Wi-Fi password, pairing a
 /// device, a file a device sends). Started in the background, or closed to the tray, nobody would
 /// see it, and what's waiting for the answer gives up.
@@ -2613,8 +2623,7 @@ async fn run(
             let zones = client.firewall_zones().await;
             let (path, new) = (connection.clone(), *new);
             let _ = weak.upgrade_in_event_loop(move |window| {
-                APP.with(|app| editing::open(&mut app.borrow_mut(), path, settings, zones, new, extras));
-                render(&window);
+                open_editor(&window, |app| editing::open(app, path, settings, zones, new, extras));
             });
             return Ok(None);
         }
@@ -2624,8 +2633,7 @@ async fn run(
             let _ = weak.upgrade_in_event_loop(move |window| {
                 // A new Wi-Fi connection, with the network's name and security filled in.
                 let form = editor::enterprise_form(&ssid, suite_b);
-                APP.with(|app| editing::open_new(&mut app.borrow_mut(), editor::Kind::Wifi, form, zones));
-                render(&window);
+                open_editor(&window, |app| editing::open_new(app, editor::Kind::Wifi, form, zones));
             });
             return Ok(None);
         }
@@ -3104,12 +3112,9 @@ async fn import_file(client: &lituus_nm::Client, weak: &slint::Weak<MainWindow>)
     };
     let zones = client.firewall_zones().await;
     let _ = weak.upgrade_in_event_loop(move |window| {
-        APP.with(|app| {
-            // An OpenVPN file's certificates are on disk already: they go if it isn't saved.
-            let extras = editing::Extras { banner, import: (!looks_wireguard).then_some(uuid), ..Default::default() };
-            editing::open(&mut app.borrow_mut(), None, settings, zones, None, extras)
-        });
-        render(&window);
+        // An OpenVPN file's certificates are on disk already: they go if it isn't saved.
+        let extras = editing::Extras { banner, import: (!looks_wireguard).then_some(uuid), ..Default::default() };
+        open_editor(&window, |app| editing::open(app, None, settings, zones, None, extras));
     });
 }
 
@@ -3133,11 +3138,8 @@ async fn import_saml(client: &lituus_nm::Client, weak: &slint::Weak<MainWindow>,
         let banner = format!("Imported from openconnect-saml ({file})");
         let zones = client.firewall_zones().await;
         let _ = weak.upgrade_in_event_loop(move |window| {
-            APP.with(|app| {
-                let extras = editing::Extras { banner, ..Default::default() };
-                editing::open(&mut app.borrow_mut(), None, settings, zones, None, extras)
-            });
-            render(&window);
+            let extras = editing::Extras { banner, ..Default::default() };
+            open_editor(&window, |app| editing::open(app, None, settings, zones, None, extras));
         });
         return;
     }
