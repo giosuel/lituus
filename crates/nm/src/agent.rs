@@ -272,8 +272,9 @@ pub enum AgentEvent {
 
 impl crate::Client {
     /// Registers the agent under `identifier` (the app ID) and hands every request to the
-    /// returned receiver. It registers again whenever NetworkManager restarts, and stops when the
-    /// receiver is dropped.
+    /// returned receiver. It registers whenever NetworkManager (re)appears: when it restarts, and
+    /// when it isn't up yet as Lituus starts (a fast login). It stops when the receiver is dropped.
+    /// An error is NetworkManager refusing the agent, such as outside a login session.
     pub async fn register_agent(&self, identifier: &str) -> Result<mpsc::UnboundedReceiver<AgentEvent>, Error> {
         let conn = self.connection().clone();
         let (events, receiver) = mpsc::unbounded_channel();
@@ -284,6 +285,8 @@ impl crate::Client {
             .member("NameOwnerChanged")?
             .arg(0, BUS_NAME)?
             .build();
+        // Watched before NetworkManager is first looked for, so an appearance in between isn't
+        // missed.
         let mut owners = MessageStream::for_match_rule(owner_rule, &conn, Some(16)).await?;
         // NetworkManager's unique name, the only caller the agent answers: read once, before the
         // stream of calls exists, and then kept current from `owners` (see `serve`).
@@ -293,12 +296,16 @@ impl crate::Client {
         // Read from now on, so no call is missed; and drained from now on, so the registration's
         // own reply can't get stuck behind it.
         tokio::spawn(serve(conn.clone(), MessageStream::from(&conn), events.clone(), owner.clone()));
-        register(&conn, identifier).await?;
+        // Not there: registered when it appears, below.
+        match register_when_ready(&conn, identifier).await {
+            Ok(()) | Err(Error::NotRunning) => {}
+            Err(error) => return Err(error),
+        }
 
         let identifier = identifier.to_owned();
         let (c, e) = (conn, events);
         tokio::spawn(async move {
-            // NetworkManager forgets its agents when it stops.
+            // NetworkManager forgets its agents when it stops, and has none when it starts.
             while let Some(Ok(message)) = owners.next().await {
                 if e.is_closed() {
                     break;
@@ -306,12 +313,37 @@ impl crate::Client {
                 let Ok((_, _, new_owner)) = message.body().deserialize::<(String, String, String)>() else { continue };
                 *owner.lock().expect("never poisoned") = Some(new_owner.clone()).filter(|n| !n.is_empty());
                 if !new_owner.is_empty() {
-                    let _ = register(&c, &identifier).await;
+                    let _ = register_when_ready(&c, &identifier).await;
                 }
             }
         });
         Ok(receiver)
     }
+}
+
+/// Registers, giving NetworkManager a few seconds when it has taken its name but doesn't answer
+/// for its AgentManager yet.
+async fn register_when_ready(conn: &Connection, identifier: &str) -> Result<(), Error> {
+    let mut wait = std::time::Duration::from_millis(250);
+    for _ in 0..5 {
+        match register(conn, identifier).await {
+            Err(Error::DBus(error)) if not_ready(&error) => {}
+            other => return other,
+        }
+        tokio::time::sleep(wait).await;
+        wait *= 2;
+    }
+    register(conn, identifier).await
+}
+
+/// NetworkManager is on the bus, but its AgentManager isn't (yet).
+fn not_ready(error: &zbus::Error) -> bool {
+    matches!(
+        crate::client::error_name(error).as_deref().unwrap_or_default(),
+        "org.freedesktop.DBus.Error.UnknownObject"
+            | "org.freedesktop.DBus.Error.UnknownMethod"
+            | "org.freedesktop.DBus.Error.UnknownInterface"
+    )
 }
 
 async fn register(conn: &Connection, identifier: &str) -> Result<(), Error> {
