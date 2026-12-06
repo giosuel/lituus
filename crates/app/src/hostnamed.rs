@@ -58,6 +58,16 @@ pub fn chosen_apart(name: &str, network: &str) -> bool {
     !name.is_empty() && !network.is_empty() && !network.eq_ignore_ascii_case(&network_name(name))
 }
 
+/// What the rename dialog starts with, from the names hostnamed has now (`pretty`, `network`):
+/// the name, the network name, and whether the network name was chosen apart from the name (then
+/// editing the name leaves it alone). NetworkManager's hostname (`from_nm`) stands in for a network
+/// name hostnamed didn't give.
+pub fn rename_fields(pretty: &str, network: &str, from_nm: &str) -> (String, String, bool) {
+    let network = if network.is_empty() { from_nm } else { network };
+    let name = if pretty.is_empty() { network } else { pretty };
+    (name.to_owned(), network.to_owned(), chosen_apart(pretty, network))
+}
+
 /// What's wrong with a network name, if anything: one label of a–z, 0–9 and hyphens, 1 to 63
 /// long, no hyphen at either end. Capitals are allowed (they're lowered when saved).
 pub fn network_name_problem(name: &str) -> Option<&'static str> {
@@ -151,6 +161,23 @@ mod tests {
             "Interactive authentication required.",
         ));
         assert!(no_prompt.starts_with("No password prompt is running"), "{no_prompt}");
+    }
+
+    /// The rename dialog starts with the names hostnamed has (R10-1). It took them from the
+    /// System page, which Ctrl K's "Rename this computer…" (or F2 while the page loads) opens before
+    /// the page is read: the name field showed the network name, and Save wrote it over the name.
+    #[test]
+    fn the_rename_dialog_starts_with_the_names() {
+        assert_eq!(
+            rename_fields("Giosuel's laptop", "thinkpad-x1", "thinkpad-x1"),
+            ("Giosuel's laptop".to_owned(), "thinkpad-x1".to_owned(), true)
+        );
+        assert_eq!(
+            rename_fields("", "thinkpad-x1", "other"),
+            ("thinkpad-x1".to_owned(), "thinkpad-x1".to_owned(), false)
+        );
+        // No hostnamed: NetworkManager's hostname stands for both.
+        assert_eq!(rename_fields("", "", "thinkpad-x1"), ("thinkpad-x1".to_owned(), "thinkpad-x1".to_owned(), false));
     }
 
     #[test]
