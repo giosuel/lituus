@@ -198,7 +198,9 @@ fn parse_offset(z: &str) -> Option<i64> {
 fn host_port(uri: &str) -> Option<(String, u16)> {
     let (scheme, rest) = uri.split_once("://")?;
     let port = match scheme {
-        "ipp" | "ipps" | "http" | "https" => 631,
+        "ipp" | "ipps" => 631,
+        "http" => 80,
+        "https" => 443,
         "socket" => 9100,
         "lpd" => 515,
         _ => return None,
@@ -1324,6 +1326,9 @@ pub(crate) mod tests {
         );
         assert_eq!(host_port("ipp://brother.local/ipp/print"), Some(("brother.local".into(), 631)));
         assert_eq!(host_port("socket://10.0.0.5:9101"), Some(("10.0.0.5".into(), 9101)));
+        // CUPS's own default ports for http and https addresses, not IPP's (R1-7).
+        assert_eq!(host_port("http://printer.local/ipp"), Some(("printer.local".into(), 80)));
+        assert_eq!(host_port("https://printer.local/ipp"), Some(("printer.local".into(), 443)));
         assert_eq!(host_port("ipp://[fe80::1]:8631/ipp"), Some(("fe80::1".into(), 8631)));
         assert_eq!(host_port("ipps://Brother%20HL._ipps._tcp.local/"), None);
         assert_eq!(host_port("usb://Brother/HL?serial=1"), None);
