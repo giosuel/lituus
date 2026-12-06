@@ -1106,8 +1106,13 @@ mod tests {
     #[test]
     fn without_a_lock_screen_nothing_offers_to_lock() {
         let idle = Idle { lock: Some(300), lock_before_sleep: true, ..Idle::default() };
-        let mut state =
-            State { hypridle: true, idle: idle.clone(), idle_owner: Owner::Ours, snapshot: Some(laptop()), ..State::default() };
+        let mut state = State {
+            hypridle: true,
+            idle: idle.clone(),
+            idle_owner: Owner::Ours,
+            snapshot: Some(laptop()),
+            ..State::default()
+        };
         assert!(!state.can_lock());
         let v = view(&state);
         assert!(v.no_locker && !v.lock_before_sleep);
