@@ -389,7 +389,11 @@ fn main() -> Result<(), slint::PlatformError> {
     sound::spawn(window.as_weak());
     {
         let config = config::load(&config::path());
-        APP.with(|app| power::read_files(&mut app.borrow_mut().power, &config));
+        APP.with(|app| {
+            let power = &mut app.borrow_mut().power;
+            power::read_files(power, &config);
+            power::rewrite_stale_binds(power, &setup::file(), setup::command());
+        });
         APP.with(|app| {
             let night = &mut app.borrow_mut().night;
             night::read(night, &config.night_light);

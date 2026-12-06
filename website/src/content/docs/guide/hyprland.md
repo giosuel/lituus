@@ -37,8 +37,9 @@ work too, whether you use that page or not: <kbd>Super</kbd> <kbd>=</kbd> and
 turns the screen reader on and off. Check that your own config doesn't use them for something
 else.
 
-The binds Lituus writes run `lituus`, so it has to be on your `PATH` under that name: packages put
-it there; for the AppImage, see [Installing](/install/#appimage).
+The binds Lituus writes run `lituus` when that's the one on your `PATH`, as packages put it, and
+otherwise Lituus where it is, such as an AppImage in your downloads; they follow it when it moves.
+Your own keybinds need `lituus` on your `PATH`: see [Installing](/install/#appimage).
 
 ## Without Hyprland
 
