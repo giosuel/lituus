@@ -304,7 +304,11 @@ impl Worker {
                         true
                     }
                 },
-                _ = tick.tick() => !self.due() || self.read(false).await,
+                // The tick only while the page shows: behind a hidden window or on another page
+                // the worker sleeps until a command or one of cupsd's signals (R3-2).
+                _ = tick.tick(), if self.shown => !self.due() || self.read(false).await,
+                // The bus broke: watch it again in 10 s, also while the page doesn't show.
+                _ = tokio::time::sleep(Duration::from_secs(10)), if changes.is_none() => true,
             };
             if !alive {
                 return;
