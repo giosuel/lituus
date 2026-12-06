@@ -232,7 +232,7 @@ pub fn refresh(weak: &slint::Weak<MainWindow>) {
             });
             // Only for the page in a window that's shown: the slideshow, in the background or
             // on another page, makes none.
-            if window.get_page() != "wallpaper" || !slint::ComponentHandle::window(&window).is_visible() {
+            if crate::APP.with(|app| crate::open_page(&window, &app.borrow())) != Some(crate::view::Page::Wallpaper) {
                 return;
             }
             // The pictures shown are known only now: the first time the page opens, their
@@ -1190,15 +1190,18 @@ pub fn view(state: &State) -> WallpaperView {
     v
 }
 
+/// The page, while it's open.
 pub fn render(window: &MainWindow, state: &State) {
-    if window.get_page() == "wallpaper" {
-        PAGE_OPEN.set(true);
-        // A new model each time: kept as one (as the Input pages do), its rows' thumbnails and
-        // lines didn't show their changes in the running app.
-        window.set_wallpaper(view(state));
-    } else if PAGE_OPEN.replace(false) {
-        // The page was left: its thumbnails go, with the model that holds them too. Opening it
-        // again takes them from the cache on disk.
+    PAGE_OPEN.set(true);
+    // A new model each time: kept as one (as the Input pages do), its rows' thumbnails and
+    // lines didn't show their changes in the running app.
+    window.set_wallpaper(view(state));
+}
+
+/// Another page is open: if this one was, its thumbnails go, with the model that holds them too.
+/// Opening it again takes them from the cache on disk.
+pub fn left(window: &MainWindow) {
+    if PAGE_OPEN.replace(false) {
         THUMBS.with(|t| t.borrow_mut().clear());
         HERO_THUMBS.with(|t| t.borrow_mut().clear());
         window.set_wallpaper(WallpaperView::default());
@@ -1841,7 +1844,7 @@ mod tests {
         render(&window, &state);
         assert_eq!(window.get_wallpaper().tiles.row_count(), 1);
         window.set_page("wifi".into());
-        render(&window, &state);
+        left(&window);
         assert!(kept(&THUMBS).is_empty() && kept(&HERO_THUMBS).is_empty());
         assert_eq!(window.get_wallpaper().tiles.row_count(), 0);
         clean(&d);

@@ -390,29 +390,55 @@ impl Mode {
     }
 }
 
-/// Sets one key, keeping the rest of the file as it is (comments and order included).
-/// A file that can't be read is an error, not an empty file to write the key to.
-pub fn set(path: &Path, table: &str, key: &str, value: impl Into<toml_edit::Value>) -> std::io::Result<()> {
+/// Every change to config.toml goes through this lock: each is a read, a change and a write of
+/// the whole file, and two at once (a switch on the window's thread, "Always accept" on the
+/// Bluetooth files thread) lost the first one's key, as the second wrote over it (R3-7).
+static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Changes config.toml under the lock: reads it (a file that can't be read is an error, not an
+/// empty file to write to), lets `change` edit it, and writes it once if that changed it.
+fn edit(path: &Path, change: impl FnOnce(&mut toml_edit::DocumentMut)) -> std::io::Result<()> {
+    let _writing = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let text = lituus_fs::read_or_empty(path)?;
-    let text = with(&text, table, key, value).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let mut doc: toml_edit::DocumentMut =
+        text.parse().map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    change(&mut doc);
+    let changed = doc.to_string();
+    if changed == text {
+        return Ok(());
+    }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    lituus_fs::write_atomic(path, text)
+    lituus_fs::write_atomic(path, changed)
+}
+
+/// Sets one key, keeping the rest of the file as it is (comments and order included).
+pub fn set(path: &Path, table: &str, key: &str, value: impl Into<toml_edit::Value>) -> std::io::Result<()> {
+    set_all(path, table, [(key, value.into())])
+}
+
+/// Sets several keys of one table with one write (a page that saves four keys at once wrote the
+/// whole file four times).
+pub fn set_all<'k>(
+    path: &Path,
+    table: &str,
+    values: impl IntoIterator<Item = (&'k str, toml_edit::Value)>,
+) -> std::io::Result<()> {
+    edit(path, |doc| {
+        for (key, value) in values {
+            with(doc, table, key, value);
+        }
+    })
 }
 
 /// Removes one key, keeping the rest of the file (and the table, even when it's empty).
 pub fn unset(path: &Path, table: &str, key: &str) -> std::io::Result<()> {
-    let text = match std::fs::read_to_string(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        read => read?,
-    };
-    let mut doc: toml_edit::DocumentMut =
-        text.parse().map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    if let Some(t) = doc.get_mut(table).and_then(|t| t.as_table_like_mut()) {
-        t.remove(key);
-    }
-    lituus_fs::write_atomic(path, doc.to_string())
+    edit(path, |doc| {
+        if let Some(t) = doc.get_mut(table).and_then(|t| t.as_table_like_mut()) {
+            t.remove(key);
+        }
+    })
 }
 
 /// Sets one key to a list of strings, keeping the rest of the file.
@@ -421,23 +447,89 @@ pub fn set_list(path: &Path, table: &str, key: &str, values: &[String]) -> std::
     set(path, table, key, array)
 }
 
-fn with(
-    text: &str,
-    table: &str,
-    key: &str,
-    value: impl Into<toml_edit::Value>,
-) -> Result<String, toml_edit::TomlError> {
-    let mut doc: toml_edit::DocumentMut = text.parse()?;
+fn with(doc: &mut toml_edit::DocumentMut, table: &str, key: &str, mut value: toml_edit::Value) {
     let entry = doc.entry(table).or_insert_with(toml_edit::table);
     if let Some(t) = entry.as_table_like_mut() {
-        let mut value = value.into();
         // A comment after the old value stays after the new one.
         if let Some(old) = t.get(key).and_then(|item| item.as_value()) {
             *value.decor_mut() = old.decor().clone();
         }
         t.insert(key, toml_edit::Item::Value(value));
     }
-    Ok(doc.to_string())
+}
+
+/// Waits for files to change, through inotify: config.toml and the colour sources. The running
+/// app read and parsed config.toml and looked at every source once a second, for as long as it
+/// ran (R3-7).
+///
+/// It watches the folder each file is in, not the file: config.toml is replaced by a rename on
+/// each write (ours and editors'), and a source may not exist yet. A folder that doesn't exist
+/// yet is waited for in the nearest one that does.
+pub struct Watcher {
+    inotify: Option<std::fs::File>,
+    /// The folders watched, and their watch descriptors.
+    watched: std::collections::HashMap<PathBuf, i32>,
+}
+
+impl Watcher {
+    pub fn new() -> Self {
+        use rustix::fs::inotify;
+        let inotify = match inotify::init(inotify::CreateFlags::CLOEXEC) {
+            Ok(fd) => Some(std::fs::File::from(fd)),
+            Err(e) => {
+                eprintln!("lituus: can't follow changes to config.toml ({e}); it's looked at every few seconds");
+                None
+            }
+        };
+        Self { inotify, watched: std::collections::HashMap::new() }
+    }
+
+    /// Watches the folders of `files`, and stops watching those no longer needed.
+    pub fn watch<'p>(&mut self, files: impl IntoIterator<Item = &'p Path>) {
+        use rustix::fs::inotify::{self, WatchFlags};
+        let Some(fd) = &self.inotify else { return };
+        let wanted: std::collections::HashSet<PathBuf> =
+            files.into_iter().filter_map(|f| f.ancestors().skip(1).find(|d| d.is_dir()).map(Path::to_owned)).collect();
+        self.watched.retain(|dir, wd| {
+            let keep = wanted.contains(dir);
+            if !keep {
+                let _ = inotify::remove_watch(fd, *wd);
+            }
+            keep
+        });
+        let flags = WatchFlags::CLOSE_WRITE
+            | WatchFlags::MOVED_TO
+            | WatchFlags::MOVED_FROM
+            | WatchFlags::CREATE
+            | WatchFlags::DELETE
+            | WatchFlags::ONLYDIR;
+        for dir in wanted {
+            if !self.watched.contains_key(&dir)
+                && let Ok(wd) = inotify::add_watch(fd, dir.as_path(), flags)
+            {
+                self.watched.insert(dir, wd);
+            }
+        }
+    }
+
+    /// Blocks until something changes in a watched folder, then lets the burst end (an editor
+    /// writes a backup, the file, and renames). Without inotify, a few seconds pass.
+    pub fn wait(&mut self) {
+        use std::io::Read;
+        // Room for a few events: each is 16 bytes and a name of at most 256.
+        let mut events = [0u8; 4096];
+        let read = self.inotify.as_mut().map(|file| file.read(&mut events));
+        match read {
+            Some(Ok(_)) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            _ => std::thread::sleep(std::time::Duration::from_secs(5)),
+        }
+    }
+}
+
+impl Default for Watcher {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 fn expand_home(path: &str) -> PathBuf {
@@ -502,13 +594,82 @@ mod tests {
 
     #[test]
     fn settings_keep_the_rest_of_the_file() {
-        let text = "# my colours\n[theme]\nmode = \"dark\" # night owl\n";
-        let text = with(text, "tray", "keep_running", false).unwrap();
-        let text = with(&text, "theme", "mode", "light").unwrap();
+        let mut doc: toml_edit::DocumentMut = "# my colours\n[theme]\nmode = \"dark\" # night owl\n".parse().unwrap();
+        with(&mut doc, "tray", "keep_running", false.into());
+        with(&mut doc, "theme", "mode", "light".into());
+        let text = doc.to_string();
         assert_eq!(text, "# my colours\n[theme]\nmode = \"light\" # night owl\n\n[tray]\nkeep_running = false\n");
         let config = parse(&text).unwrap();
         assert_eq!(config.theme.mode, Mode::Light);
         assert!(config.tray.enabled && !config.tray.keep_running && config.notifications.enabled);
+    }
+
+    /// Two threads setting keys at once (a switch on the window's thread, "Always accept" on the
+    /// files thread) both keep theirs: each read, change and write of the file is one at a time
+    /// (R3-7). Several keys of a table go in one write.
+    #[test]
+    fn settings_from_two_threads_are_all_kept() {
+        let dir = std::env::temp_dir().join(format!("lituus-config-two-threads-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "# mine\n").unwrap();
+        std::thread::scope(|scope| {
+            for table in ["tray", "notifications"] {
+                let path = &path;
+                scope.spawn(move || {
+                    for i in 0..40 {
+                        set(path, table, &format!("key{i}"), i64::from(i)).unwrap();
+                    }
+                });
+            }
+        });
+        set_all(
+            &path,
+            "accessibility",
+            [("zoom", toml_edit::Value::from(2.0)), ("contrast", toml_edit::Value::from(true))],
+        )
+        .unwrap();
+        let doc: toml_edit::DocumentMut = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+        for table in ["tray", "notifications"] {
+            for i in 0..40 {
+                assert_eq!(doc[table][&format!("key{i}")].as_integer(), Some(i64::from(i)), "{table}.key{i} was lost");
+            }
+        }
+        assert_eq!(doc["accessibility"]["zoom"].as_float(), Some(2.0));
+        assert_eq!(doc["accessibility"]["contrast"].as_bool(), Some(true));
+        assert!(doc.to_string().contains("# mine\n"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The watcher wakes when config.toml is replaced (as every write does), and when a folder
+    /// that didn't exist yet is made (R3-7).
+    #[test]
+    fn the_watcher_wakes_on_a_change() {
+        let dir = std::env::temp_dir().join(format!("lituus-config-watcher-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wakes = |watcher: Watcher, change: Box<dyn FnOnce() + Send>| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut watcher = watcher;
+                watcher.wait();
+                let _ = tx.send(watcher);
+            });
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            change();
+            rx.recv_timeout(std::time::Duration::from_secs(3)).expect("the watcher didn't wake")
+        };
+        let path = dir.join("lituus/config.toml");
+        let mut watcher = Watcher::new();
+        watcher.watch([path.as_path()]);
+        assert!(watcher.watched.contains_key(&dir), "the nearest folder that exists");
+        let lituus = dir.join("lituus");
+        let mut watcher = wakes(watcher, Box::new(move || std::fs::create_dir(&lituus).unwrap()));
+        watcher.watch([path.as_path()]);
+        assert_eq!(watcher.watched.keys().collect::<Vec<_>>(), [&dir.join("lituus")]);
+        let written = path.clone();
+        wakes(watcher, Box::new(move || set(&written, "tray", "enabled", false).unwrap()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// One key or table Lituus doesn't know (a typo, or a newer Lituus's) costs only that key, and

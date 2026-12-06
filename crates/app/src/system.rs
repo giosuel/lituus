@@ -208,14 +208,17 @@ pub fn check(weak: &slint::Weak<MainWindow>) {
     });
 }
 
-/// Every minute while the page is open: "Checked 4 min ago" moves on, and after 30 minutes it
-/// checks again.
+/// Every minute while the page is open and its window shows: "Checked 4 min ago" moves on, and
+/// after 30 minutes it checks again.
 pub fn spawn_timer(weak: &slint::Weak<MainWindow>) {
     let weak = weak.clone();
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, Duration::from_secs(60), move || {
         let Some(window) = weak.upgrade() else { return };
-        if window.get_page() != "system" {
+        // Open in a window that shows: closed to the tray on this page, Lituus went on running the
+        // package managers' checks every 30 minutes for as long as it ran (R3-2).
+        let page = crate::APP.with(|app| crate::open_page(&window, &app.borrow()));
+        if page != Some(crate::view::Page::System) {
             return;
         }
         let due =
@@ -876,10 +879,9 @@ pub fn terminal_text(state: &State) -> String {
     }
 }
 
+/// The page, while it's open.
 pub fn render(window: &MainWindow, state: &State) {
-    if window.get_page() == "system" {
-        window.set_system(view(state));
-    }
+    window.set_system(view(state));
 }
 
 /// Copy system info: "Copied" for two seconds.

@@ -1703,42 +1703,41 @@ thread_local! {
     static CATEGORY_CHIPS: RefCell<Vec<Rc<VecModel<SharedString>>>> = RefCell::default();
 }
 
+/// The page, while it's open.
 pub fn render(window: &MainWindow, state: &mut State) {
-    if window.get_page() == "apps" {
-        let mut v = view(state);
-        let sections: Vec<AppSection> = SECTION_ROWS.with(|kept| {
-            let mut kept = kept.borrow_mut();
-            v.sections
-                .iter()
-                .enumerate()
-                .map(|(i, mut section)| {
-                    if kept.len() <= i {
-                        kept.push(Rc::new(VecModel::default()));
-                    }
-                    section.rows = input::kept(&kept[i], &section.rows);
-                    section
-                })
-                .collect()
-        });
-        v.sections = LIST.with(|kept| input::kept(kept, &model(sections)));
-        v.actions = ACTIONS.with(|kept| input::kept(kept, &v.actions));
-        let lines: Vec<ChipLine> = CATEGORY_CHIPS.with(|kept| {
-            let mut kept = kept.borrow_mut();
-            v.category_lines
-                .iter()
-                .enumerate()
-                .map(|(i, mut line)| {
-                    if kept.len() <= i {
-                        kept.push(Rc::new(VecModel::default()));
-                    }
-                    line.items = input::kept(&kept[i], &line.items);
-                    line
-                })
-                .collect()
-        });
-        v.category_lines = CATEGORY_LINES.with(|kept| input::kept(kept, &model(lines)));
-        window.set_apps(v);
-    }
+    let mut v = view(state);
+    let sections: Vec<AppSection> = SECTION_ROWS.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        v.sections
+            .iter()
+            .enumerate()
+            .map(|(i, mut section)| {
+                if kept.len() <= i {
+                    kept.push(Rc::new(VecModel::default()));
+                }
+                section.rows = input::kept(&kept[i], &section.rows);
+                section
+            })
+            .collect()
+    });
+    v.sections = LIST.with(|kept| input::kept(kept, &model(sections)));
+    v.actions = ACTIONS.with(|kept| input::kept(kept, &v.actions));
+    let lines: Vec<ChipLine> = CATEGORY_CHIPS.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        v.category_lines
+            .iter()
+            .enumerate()
+            .map(|(i, mut line)| {
+                if kept.len() <= i {
+                    kept.push(Rc::new(VecModel::default()));
+                }
+                line.items = input::kept(&kept[i], &line.items);
+                line
+            })
+            .collect()
+    });
+    v.category_lines = CATEGORY_LINES.with(|kept| input::kept(kept, &model(lines)));
+    window.set_apps(v);
 }
 
 /// About how many characters of chips fit on a line of the details at their narrowest.

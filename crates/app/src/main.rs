@@ -58,9 +58,6 @@ slint::include_modules!();
 /// The app ID, also the Wayland app_id that Hyprland window rules match on.
 const APP_ID: &str = "ch.giosuel.Lituus";
 
-/// How often the colour sources are checked for changes.
-const THEME_POLL: Duration = Duration::from_secs(1);
-
 #[derive(Parser)]
 #[command(name = "lituus", version = env!("APP_VERSION"), about = "Settings app for Hyprland and other desktops without one")]
 struct Cli {
@@ -315,7 +312,9 @@ fn main() -> Result<(), slint::PlatformError> {
     if matches!(claim, instance::Claim::Passed) {
         return Ok(());
     }
-    let settings = Settings::from(&config::load(&config::path()));
+    // Read once at the start; the theme watcher follows it from then on.
+    let config = config::load(&config::path());
+    let settings = Settings::from(&config);
     APP.with(|app| {
         let mut app = app.borrow_mut();
         app.settings = settings;
@@ -339,6 +338,7 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     // Started from the bar for the popup: the window stays hidden, as in the background.
     let background = cli.background || cli.quick;
+    let weak_on_close = window.as_weak();
     window.window().on_close_requested(move || {
         // Closing the window answers its questions with "cancel": nobody sees them any more.
         APP.with(|app| {
@@ -353,7 +353,6 @@ fn main() -> Result<(), slint::PlatformError> {
             // Dropping the pairing requests rejects them; nobody looks for devices any more.
             app.bt.prompt = None;
             app.bt.prompts.clear();
-            bluetooth::set_open(&mut app.bt, false);
         });
         // In the background or the tray the agent keeps running; otherwise closing the window quits.
         let in_tray = APP.with(|app| {
@@ -364,6 +363,9 @@ fn main() -> Result<(), slint::PlatformError> {
             // The countdown after Apply ends with Lituus: the old display settings go back first.
             APP.with(|app| displays::revert_on_quit(&mut app.borrow_mut().displays));
             let _ = slint::quit_event_loop();
+        }
+        if let Some(window) = weak_on_close.upgrade() {
+            hide(&window);
         }
         slint::CloseRequestResponse::HideWindow
     });
@@ -388,7 +390,6 @@ fn main() -> Result<(), slint::PlatformError> {
     bluetooth::spawn(window.as_weak(), bt_receiver);
     sound::spawn(window.as_weak());
     {
-        let config = config::load(&config::path());
         APP.with(|app| power::read_files(&mut app.borrow_mut().power, &config));
         APP.with(|app| {
             let night = &mut app.borrow_mut().night;
@@ -404,7 +405,7 @@ fn main() -> Result<(), slint::PlatformError> {
     printers::spawn(window.as_weak());
     printers::spawn_watch(window.as_weak());
     accessibility::spawn(window.as_weak());
-    files::spawn(window.as_weak(), config::load(&config::path()).bluetooth.accept_files_from);
+    files::spawn(window.as_weak(), config.bluetooth.accept_files_from);
     displays::refresh(&window.as_weak());
     input::refresh(&window.as_weak());
     shortcuts::refresh(&window.as_weak());
@@ -447,6 +448,8 @@ fn main() -> Result<(), slint::PlatformError> {
         toggle_quick(&window);
     } else if !background {
         window.show()?;
+        // The pages are built only for a window that shows.
+        render(&window);
     }
     let quit = slint::run_event_loop_until_quit();
     stop_counting_traffic();
@@ -457,9 +460,7 @@ fn main() -> Result<(), slint::PlatformError> {
 /// What another start asked for (see instance.rs).
 fn handle_request(window: &MainWindow, request: instance::Request) {
     match request {
-        instance::Request::Show => {
-            let _ = window.show();
-        }
+        instance::Request::Show => show(window),
         instance::Request::Quick => toggle_quick(window),
         instance::Request::ToggleWifi => update(&window.as_weak(), |app| {
             if let Some(command) = app.snapshot.as_ref().map(view::wifi_switch) {
@@ -608,26 +609,45 @@ fn on_tray(window: &MainWindow, event: tray::Event) {
                 app.dialog.is_some() || app.confirm.is_some() || app.message.is_some()
             }) {
                 hide_quick();
-                let _ = window.show();
+                show(window);
             }
         }
         tray::Event::SetWifi(on) => update(&weak, |app| send(app, view::Command::SetWifi(on))),
         tray::Event::SetAirplane(on) => update(&weak, |app| set_airplane(app, on)),
         tray::Event::Open => {
             hide_quick();
-            let _ = window.show();
+            show(window);
         }
         tray::Event::Settings => {
             hide_quick();
             // As the sidebar opens it, so the page does what it does on opening: Settings finds
             // the package managers and the terminal (the Fable review's C1-2).
             window.invoke_navigate("settings".into());
-            let _ = window.show();
+            show(window);
         }
         tray::Event::Quit => {
             let _ = slint::quit_event_loop();
         }
     }
+}
+
+/// Shows the window, and builds what it shows now: behind a hidden window no page is built (see
+/// `render`). Not to be called while `APP` is borrowed.
+fn show(window: &MainWindow) {
+    let hidden = !window.window().is_visible();
+    let _ = window.show();
+    if hidden {
+        render(window);
+    }
+}
+
+/// Hides the window, and stops what follows it at once rather than at the next event: looking
+/// for Bluetooth devices, reading CUPS, counting traffic (see `render`). The close handler calls
+/// it before it returns, so that the render sees the window hidden. Not to be called while `APP`
+/// is borrowed.
+fn hide(window: &MainWindow) {
+    let _ = window.hide();
+    render(window);
 }
 
 fn hide_quick() {
@@ -713,7 +733,7 @@ fn toggle_quick(window: &MainWindow) {
                         app.ui.selected = Some(id.to_string());
                     }
                 });
-                let _ = window.show();
+                show(&window);
             }
         });
         popup.on_bt_switched({
@@ -764,7 +784,7 @@ fn toggle_quick(window: &MainWindow) {
                 window.invoke_navigate("sound".into());
                 // The first view, where the apps are.
                 window.set_sound_tab(0);
-                let _ = window.show();
+                show(&window);
             }
         });
         popup.on_airplane_switched({
@@ -2107,41 +2127,50 @@ fn can_open(app: &App, id: &str) -> bool {
     nav_entries(app).iter().find(|e| e.id == id).is_none_or(|e| e.off.is_empty())
 }
 
+/// Shows the state. What doesn't depend on the window (the tray and the popup, Airplane mode,
+/// what runs while a page is open) follows the state always; the window's own parts are built
+/// only while it shows, and of the pages only the one that's open (`render_window`).
 fn render(window: &MainWindow) {
     APP.with(|app| {
         let mut app = app.borrow_mut();
+        let app = &mut *app;
         app.ui.signing_in = app.signing_in.clone();
-        let state = &mut *app;
-        let airplane = airplane::follow(&mut state.airplane, state.snapshot.as_ref(), state.bt.snapshot.as_ref());
+        let airplane = airplane::follow(&mut app.airplane, app.snapshot.as_ref(), app.bt.snapshot.as_ref());
         app.ui.airplane = airplane;
-        let v = view::build(app.snapshot.as_ref(), app.error.as_ref(), &app.ui);
-        let network_keys = view::keys(&v);
-        let mut entries = nav_entries(&app);
-        let statuses = [&v.net_status, &v.net_items.wifi, &v.net_items.wired, &v.net_items.vpn, &v.net_items.hotspot];
-        for (entry, status) in entries.iter_mut().zip(statuses) {
-            entry.status = status.clone();
+        let page = open_page(window, app);
+        // What runs only while its page is open: looking for Bluetooth devices, and reading CUPS
+        // every few seconds. Behind a hidden window neither is (R3-1, R3-2).
+        bluetooth::set_open(&mut app.bt, page == Some(view::Page::Bluetooth));
+        printers::set_open(&window.as_weak(), &mut app.printers, page == Some(view::Page::Printers));
+        // What files.rs has to tell goes in the Bluetooth page's message.
+        if let Some(note) = app.files.note.take() {
+            app.bt.message = Some(bluetooth::Message { title: String::new(), text: note, tone: "info", retry: None });
         }
-        window.set_nav_groups(model(nav::groups(&entries, "", app.ui.page.id(), &app.nav_folded)));
-        window.set_net_sub(v.net_hero.sub.as_str().into());
-        window.set_count(v.count.as_str().into());
-        window.set_net_hero(HeroInfo {
-            icon: v.net_hero.icon.into(),
-            name: v.net_hero.name.as_str().into(),
-            meta: v.net_hero.meta.as_str().into(),
-            tone: v.net_hero.tone.into(),
-            detail: v.net_hero.detail.as_str().into(),
-        });
-        window.set_wifi_available(v.wifi_available);
-        let on_bluetooth = app.ui.page == view::Page::Bluetooth && window.window().is_visible();
-        bluetooth::set_open(&mut app.bt, on_bluetooth);
+        app.bt.tether = tether_offers(app.snapshot.as_ref());
+        if let Some(snap) = &app.snapshot {
+            app.system.hostname = snap.hostname.clone();
+            app.system.nm_version = snap.version.clone();
+        }
+        // Reads a page asked for when it was opened.
+        if std::mem::take(&mut app.appearance.reread) {
+            appearance::spawn(window.as_weak());
+        }
+        if std::mem::take(&mut app.date.reread) {
+            datetime::spawn(window.as_weak());
+        }
+        if std::mem::take(&mut app.printers.reread) {
+            let open = app.printers.open;
+            printers::refresh(&window.as_weak(), &mut app.printers, open);
+        }
+        if std::mem::take(&mut app.access.reread) {
+            accessibility::spawn(window.as_weak());
+        }
+        let counted = match page {
+            Some(page) => render_window(window, app, page),
+            None => None,
+        };
         // NetworkManager counts the traffic of the device whose details are on screen, and of no
         // other (see `follow_traffic`).
-        let counted = app
-            .snapshot
-            .as_ref()
-            .zip(v.selected.as_deref())
-            .filter(|_| window.window().is_visible())
-            .and_then(|(snap, id)| traffic_device(snap, id));
         if let Some(traffic) = &app.traffic {
             traffic.send_if_modified(|device| {
                 let changed = *device != counted;
@@ -2149,157 +2178,229 @@ fn render(window: &MainWindow) {
                 changed
             });
         }
-        // What files.rs has to tell goes in the Bluetooth page's message.
-        if let Some(note) = app.files.note.take() {
-            app.bt.message = Some(bluetooth::Message { title: String::new(), text: note, tone: "info", retry: None });
-        }
-        app.bt.tether = tether_offers(app.snapshot.as_ref());
-        bluetooth::render(window, &mut app);
-        window.set_page(app.ui.page.id().into());
-        window.set_page_title(v.page_title.into());
-        window.set_show_wifi_switch(v.show_wifi_switch);
-        window.set_wifi_on(v.wifi_on);
-        window.set_show_rescan(v.show_rescan);
-        window.set_show_add(v.show_add);
-        window.set_show_search(v.show_search);
-        window.set_search_placeholder(v.search_placeholder.into());
-        window.set_bottom_label(v.bottom_label.into());
-        window.set_sections(model(v.sections));
-        window.set_has_details(v.details.is_some());
-        if let Some(details) = v.details {
-            window.set_details(details);
-        }
-        let empty = v.empty.unwrap_or_default();
-        window.set_empty_icon(empty.icon.into());
-        window.set_empty_title(empty.title.into());
-        window.set_empty_text(empty.text.into());
-        window.set_empty_command(empty.command.into());
-        window.set_empty_action(empty.action.into());
-        window.set_empty_page(empty.page);
-        window.set_banner(v.banner.into());
-        window.set_hostname(v.hostname.into());
-        render_hotspot(window, &mut app, v.hotspot.as_ref());
-        window.set_share_open(app.share.is_some());
-        if let Some((title, password, text)) = &app.share {
-            window.set_share_title(title.into());
-            window.set_share_password(password.into());
-            if let Some(image) = qr::image(text, 8) {
-                window.set_share_qr(image);
-            }
-        }
-        let (message, tone) = app.message.clone().unwrap_or_default();
-        window.set_message(message.into());
-        window.set_message_tone(if tone.is_empty() { "info".into() } else { tone.into() });
-        window.set_confirm_open(app.confirm.is_some());
-        if let Some(confirm) = &app.confirm {
-            window.set_confirm_title(confirm.title.as_str().into());
-            window.set_confirm_text(confirm.text.as_str().into());
-            window.set_confirm_button(confirm.button.as_str().into());
-            window.set_confirm_destructive(confirm.destructive);
-        }
-        window.set_message_title(if app.message.is_some() { app.message_title.as_str().into() } else { "".into() });
-        window.set_message_action(if app.retry.is_some() { "Try again".into() } else { "".into() });
-        window.set_airplane(airplane);
-        let keyring = app.keyring;
-        window.set_keyring_label(
-            match keyring {
-                Some("KWallet") => "Kept in KWallet",
-                Some(_) => "Kept in your keyring (Secret Service)",
-                None => "No keyring found, so NetworkManager keeps them, readable by administrators",
-            }
-            .into(),
-        );
-        render_dialog(window, &mut app);
-        editing::render(window, &mut app);
-        window.set_add_open(app.add_open);
-        window.set_hostname_open(app.hostname_open);
-        window.set_hostname_error(app.hostname_error.as_str().into());
-        window.set_hostname_failure(app.hostname_failure.as_str().into());
-        window.set_hostname_saving(app.hostname_saving);
-        app.row_ids = v.row_ids;
-        // A selection that went away (a profile forgotten) doesn't stick; a network the last scan
-        // didn't find stays picked (see view::build).
-        app.ui.selected = v.selected;
-        let tray_sub = match (app.settings.tray, app.tray.is_some()) {
-            (true, false) => "Show Lituus in the system tray · no tray found: start a bar with one, such as Waybar",
-            _ => "Show Lituus in the system tray",
-        };
-        window.set_options(model(vec![
-            view::toggle("tray", "Tray icon", tray_sub, app.settings.tray),
-            view::toggle(
-                "keep_running",
-                "Close to tray",
-                "Closing the window keeps the tray icon running",
-                app.settings.keep_running,
-            ),
-            view::toggle(
-                "notifications",
-                "Notifications",
-                "Connected, disconnected and failed",
-                app.settings.notifications,
-            ),
-        ]));
-        render_appearance(window, &app);
-        sound::render(window, &app.sound);
-        power::render(window, &app.power);
-        appearance::render(window, &app.appearance);
-        night::render(window, &app.night);
-        if std::mem::take(&mut app.appearance.reread) {
-            appearance::spawn(window.as_weak());
-        }
-        datetime::render(window, &app.date);
-        if std::mem::take(&mut app.date.reread) {
-            datetime::spawn(window.as_weak());
-        }
-        app.printers.open = window.get_page() == "printers";
-        if app.printers.open {
-            printers::render(window, &app.printers);
-        }
-        if std::mem::take(&mut app.printers.reread) {
-            let open = app.printers.open;
-            printers::refresh(&window.as_weak(), &mut app.printers, open);
-        }
-        accessibility::render(window, &app.access, &app.appearance);
-        if std::mem::take(&mut app.access.reread) {
-            accessibility::spawn(window.as_weak());
-        }
-        displays::render(window, &app.displays);
-        let state = &mut *app;
-        input::render(window, &mut state.input, state.bt.snapshot.as_ref());
-        shortcuts::render(window, &app.shortcuts);
-        wallpaper::render(window, &app.wallpapers);
-        let state = &mut *app;
-        if let Some(snap) = &state.snapshot {
-            state.system.hostname = snap.hostname.clone();
-            state.system.nm_version = snap.version.clone();
-        }
-        system::render(window, &app.system);
-        defaultapps::render(window, &mut app.default_apps);
-        apps::render(window, &mut app.apps);
-        if window.get_page() == "settings" {
-            let rows = model(system::command_rows(&app.system));
-            window.set_update_commands(UPDATE_COMMANDS.with(|kept| input::kept(kept, &rows)));
-            window.set_update_terminal(system::terminal_text(&app.system).into());
-        }
-        files::render(window, &app.files);
-        // The keys that work on this page now, after the pages above worked out their lists.
-        let mut hints = vec![Hint::new("Ctrl K", "Find a setting"), Hint::new("F6", "Sidebar or page")];
-        hints.extend(match app.ui.page {
-            view::Page::Wifi | view::Page::Wired | view::Page::Vpn => network_keys,
-            view::Page::Bluetooth => bluetooth::keys(&app.bt),
-            view::Page::Keyboard => input::keyboard_keys(&app.input),
-            view::Page::Mouse => input::mouse_keys(&app.input),
-            view::Page::Shortcuts => shortcuts::keys(&app.shortcuts),
-            view::Page::Wallpaper => wallpaper::keys(&app.wallpapers),
-            view::Page::System => vec![Hint::new("F2", "Rename…")],
-            _ => Vec::new(),
-        });
-        window.set_hints(model(hints));
-        render_quick(&mut app, airplane);
-        let mut palette = palette::view(&app);
-        palette.rows = PALETTE_ROWS.with(|kept| input::kept(kept, &palette.rows));
-        window.set_palette_view(palette);
+        render_quick(app, airplane);
     });
+}
+
+/// The page that's open in a window that shows; `None` while the window is hidden (closed to
+/// the tray, or started in the background).
+fn open_page(window: &MainWindow, app: &App) -> Option<view::Page> {
+    window.window().is_visible().then_some(app.ui.page)
+}
+
+/// The window, while it shows: the sidebar, the header, the dialogs, and the open page only.
+/// Every event renders, and every page's view used to be built and handed to Slint each time,
+/// whichever page was open, and behind a hidden window too (R3-1). A hidden window is built when
+/// it's shown again (see `show`). Returns the device whose traffic is on screen.
+fn render_window(window: &MainWindow, app: &mut App, page: view::Page) -> Option<String> {
+    use view::Page;
+    let v = view::build(app.snapshot.as_ref(), app.error.as_ref(), &app.ui);
+    let mut entries = nav_entries(app);
+    let statuses = [&v.net_status, &v.net_items.wifi, &v.net_items.wired, &v.net_items.vpn, &v.net_items.hotspot];
+    for (entry, status) in entries.iter_mut().zip(statuses) {
+        entry.status = status.clone();
+    }
+    window.set_nav_groups(model(nav::groups(&entries, "", page.id(), &app.nav_folded)));
+    window.set_page(page.id().into());
+    window.set_page_title(v.page_title.as_str().into());
+    window.set_banner(v.banner.as_str().into());
+    window.set_hostname(v.hostname.as_str().into());
+    // The shell's dialogs and messages, over whichever page is open.
+    window.set_share_open(app.share.is_some());
+    if let Some((title, password, text)) = &app.share {
+        window.set_share_title(title.into());
+        window.set_share_password(password.into());
+        if let Some(image) = qr::image(text, 8) {
+            window.set_share_qr(image);
+        }
+    }
+    let (message, tone) = app.message.clone().unwrap_or_default();
+    window.set_message(message.into());
+    window.set_message_tone(if tone.is_empty() { "info".into() } else { tone.into() });
+    window.set_confirm_open(app.confirm.is_some());
+    if let Some(confirm) = &app.confirm {
+        window.set_confirm_title(confirm.title.as_str().into());
+        window.set_confirm_text(confirm.text.as_str().into());
+        window.set_confirm_button(confirm.button.as_str().into());
+        window.set_confirm_destructive(confirm.destructive);
+    }
+    window.set_message_title(if app.message.is_some() { app.message_title.as_str().into() } else { "".into() });
+    window.set_message_action(if app.retry.is_some() { "Try again".into() } else { "".into() });
+    window.set_airplane(app.ui.airplane);
+    window.set_keyring_label(
+        match app.keyring {
+            Some("KWallet") => "Kept in KWallet",
+            Some(_) => "Kept in your keyring (Secret Service)",
+            None => "No keyring found, so NetworkManager keeps them, readable by administrators",
+        }
+        .into(),
+    );
+    render_dialog(window, app);
+    editing::render(window, app);
+    window.set_add_open(app.add_open);
+    window.set_hostname_open(app.hostname_open);
+    window.set_hostname_error(app.hostname_error.as_str().into());
+    window.set_hostname_failure(app.hostname_failure.as_str().into());
+    window.set_hostname_saving(app.hostname_saving);
+    // Pairing a device and a file a device sends are asked about over whichever page is open.
+    bluetooth::render_dialogs(window, &mut app.bt);
+    files::render(window, &app.files);
+    // The device whose details are on screen, before `v` goes to the Network page.
+    let counted = app.snapshot.as_ref().zip(v.selected.as_deref()).and_then(|(snap, id)| traffic_device(snap, id));
+    // A selection that went away (a profile forgotten) doesn't stick; a network the last scan
+    // didn't find stays picked (see view::build). Off the Network pages there's none.
+    app.row_ids = v.row_ids.clone();
+    app.ui.selected = v.selected.clone();
+    // Wallpaper drops its thumbnails when it's left (not when the window is hidden: they're
+    // shown again as they were).
+    if page != Page::Wallpaper {
+        wallpaper::left(window);
+    }
+    // The open page.
+    let keys = match page {
+        Page::Wifi | Page::Wired | Page::Vpn | Page::Hotspot => {
+            let keys = view::keys(&v);
+            render_network(window, app, v);
+            keys
+        }
+        Page::Bluetooth => {
+            bluetooth::render(window, &mut app.bt);
+            bluetooth::keys(&app.bt)
+        }
+        Page::Sound => {
+            sound::render(window, &app.sound);
+            Vec::new()
+        }
+        Page::Power => {
+            power::render(window, &app.power);
+            Vec::new()
+        }
+        Page::Appearance => {
+            appearance::render(window, &app.appearance);
+            Vec::new()
+        }
+        Page::NightLight => {
+            night::render(window, &app.night);
+            Vec::new()
+        }
+        Page::DateLanguage => {
+            datetime::render(window, &app.date);
+            Vec::new()
+        }
+        Page::Printers => {
+            printers::render(window, &app.printers);
+            Vec::new()
+        }
+        Page::Accessibility => {
+            accessibility::render(window, &app.access, &app.appearance);
+            Vec::new()
+        }
+        Page::Displays => {
+            displays::render(window, &app.displays);
+            Vec::new()
+        }
+        Page::Keyboard => {
+            input::render_keyboard(window, &mut app.input);
+            input::keyboard_keys(&app.input)
+        }
+        Page::Mouse => {
+            input::render_mouse(window, &mut app.input, app.bt.snapshot.as_ref());
+            input::mouse_keys(&app.input)
+        }
+        Page::Shortcuts => {
+            shortcuts::render(window, &app.shortcuts);
+            shortcuts::keys(&app.shortcuts)
+        }
+        Page::Wallpaper => {
+            wallpaper::render(window, &app.wallpapers);
+            wallpaper::keys(&app.wallpapers)
+        }
+        Page::System => {
+            system::render(window, &app.system);
+            vec![Hint::new("F2", "Rename…")]
+        }
+        Page::DefaultApps => {
+            defaultapps::render(window, &mut app.default_apps);
+            Vec::new()
+        }
+        Page::Apps => {
+            apps::render(window, &mut app.apps);
+            Vec::new()
+        }
+        Page::Settings => {
+            render_settings(window, app);
+            Vec::new()
+        }
+    };
+    // The keys that work on this page now, after the page worked out its lists.
+    let mut hints = vec![Hint::new("Ctrl K", "Find a setting"), Hint::new("F6", "Sidebar or page")];
+    hints.extend(keys);
+    window.set_hints(model(hints));
+    let mut palette = palette::view(app);
+    palette.rows = PALETTE_ROWS.with(|kept| input::kept(kept, &palette.rows));
+    window.set_palette_view(palette);
+    counted
+}
+
+/// Network's pages: Wi-Fi, Wired, VPN and Hotspot.
+fn render_network(window: &MainWindow, app: &mut App, v: view::View) {
+    window.set_net_sub(v.net_hero.sub.as_str().into());
+    window.set_count(v.count.as_str().into());
+    window.set_net_hero(HeroInfo {
+        icon: v.net_hero.icon.into(),
+        name: v.net_hero.name.as_str().into(),
+        meta: v.net_hero.meta.as_str().into(),
+        tone: v.net_hero.tone.into(),
+        detail: v.net_hero.detail.as_str().into(),
+    });
+    window.set_wifi_available(v.wifi_available);
+    window.set_show_wifi_switch(v.show_wifi_switch);
+    window.set_wifi_on(v.wifi_on);
+    window.set_show_rescan(v.show_rescan);
+    window.set_show_add(v.show_add);
+    window.set_show_search(v.show_search);
+    window.set_search_placeholder(v.search_placeholder.into());
+    window.set_bottom_label(v.bottom_label.into());
+    window.set_sections(model(v.sections));
+    window.set_has_details(v.details.is_some());
+    if let Some(details) = v.details {
+        window.set_details(details);
+    }
+    let empty = v.empty.unwrap_or_default();
+    window.set_empty_icon(empty.icon.into());
+    window.set_empty_title(empty.title.into());
+    window.set_empty_text(empty.text.into());
+    window.set_empty_command(empty.command.into());
+    window.set_empty_action(empty.action.into());
+    window.set_empty_page(empty.page);
+    render_hotspot(window, app, v.hotspot.as_ref());
+}
+
+/// Settings: the window's own options, the colours and the update commands.
+fn render_settings(window: &MainWindow, app: &App) {
+    let tray_sub = match (app.settings.tray, app.tray.is_some()) {
+        (true, false) => "Show Lituus in the system tray · no tray found: start a bar with one, such as Waybar",
+        _ => "Show Lituus in the system tray",
+    };
+    window.set_options(model(vec![
+        view::toggle("tray", "Tray icon", tray_sub, app.settings.tray),
+        view::toggle(
+            "keep_running",
+            "Close to tray",
+            "Closing the window keeps the tray icon running",
+            app.settings.keep_running,
+        ),
+        view::toggle(
+            "notifications",
+            "Notifications",
+            "Connected, disconnected and failed",
+            app.settings.notifications,
+        ),
+    ]));
+    render_appearance(window, app);
+    let rows = model(system::command_rows(&app.system));
+    window.set_update_commands(UPDATE_COMMANDS.with(|kept| input::kept(kept, &rows)));
+    window.set_update_terminal(system::terminal_text(&app.system).into());
 }
 
 /// The command palette's callbacks. Its changes run through the pages' own handlers, outside
@@ -3392,14 +3493,22 @@ fn signature(config_path: &std::path::Path, config: &config::Config) -> Signatur
 }
 
 /// Re-reads config.toml and the colour sources whenever one of them changes, so the window
-/// recolours with the wallpaper.
+/// recolours with the wallpaper. It waits for the file system to say so (it used to look once a
+/// second), and resolves the colours again only when the sources or `[theme]` changed: every
+/// setting saved went through it, Lituus's own included (R3-7).
 fn spawn_theme_watcher(weak: slint::Weak<MainWindow>) {
     std::thread::spawn(move || {
         let path = config::path();
+        let mut watcher = config::Watcher::new();
         let mut last: Option<Signature> = None;
+        // What the colours were resolved from last, and what they gave.
+        type Resolved = (Vec<theme::SourceStatus>, Option<theme::Palette>, Option<theme::Palette>);
+        let mut resolved: Option<(Signature, bool, Resolved)> = None;
         loop {
             let (config, note) = config::load_noting(&path);
             let now = signature(&path, &config);
+            let sources: Vec<std::path::PathBuf> = config.theme.sources.iter().map(|s| s.resolved()).collect();
+            watcher.watch(std::iter::once(path.as_path()).chain(sources.iter().map(|p| p.as_path())));
             if last.as_ref() != Some(&now) {
                 // Once a change, not on every look.
                 if let Some((title, text)) = &note {
@@ -3407,8 +3516,18 @@ fn spawn_theme_watcher(weak: slint::Weak<MainWindow>) {
                 }
                 let (note_title, note) = note.unwrap_or_default();
                 let follow = config.theme.follow_wallpaper;
-                let (statuses, palette) = theme::resolve(&config.theme.sources, follow);
-                let wallpaper = theme::resolve(&config.theme.sources, true).1;
+                // The sources' part of the signature (the first is config.toml's own).
+                let of_sources = now[1..].to_vec();
+                let (statuses, palette, wallpaper) = match &resolved {
+                    Some((s, f, r)) if *s == of_sources && *f == follow => r.clone(),
+                    _ => {
+                        let (statuses, palette) = theme::resolve(&config.theme.sources, follow);
+                        let wallpaper = theme::resolve(&config.theme.sources, true).1;
+                        let r = (statuses, palette, wallpaper);
+                        resolved = Some((of_sources, follow, r.clone()));
+                        r
+                    }
+                };
                 let rows = source_rows(&config, &statuses, follow);
                 let (builtin, mode, gradient) = (config.theme.builtin, config.theme.mode, config.theme.gradient);
                 let overamplify = config.sound.overamplify;
@@ -3437,7 +3556,7 @@ fn spawn_theme_watcher(weak: slint::Weak<MainWindow>) {
                 });
                 last = Some(now);
             }
-            std::thread::sleep(THEME_POLL);
+            watcher.wait();
         }
     });
 }
@@ -6085,6 +6204,64 @@ mod tests {
         assert_ne!(field().accessible_value().unwrap(), "sudo pacman -Syu", "the typed x is gone");
         press(&window, "y");
         assert!(field().accessible_value().unwrap().contains('y'), "the field lost the focus");
+    }
+
+    /// Every event renders (R3-1). Closed to the tray or started in the background, there's nobody
+    /// to build the pages for: a hidden window's pages are left alone, and built when it's shown.
+    #[test]
+    fn a_hidden_window_builds_no_pages() {
+        let window = window();
+        super::APP.with(|app| {
+            let mut app = app.borrow_mut();
+            app.ui.page = view::Page::Sound;
+            app.sound.not_running = true;
+        });
+        super::hide(&window);
+        super::render(&window);
+        assert_eq!(window.get_sound().state, "", "the Sound page was built behind a hidden window");
+        super::show(&window);
+        assert_eq!(window.get_sound().state, "not-running", "showing the window builds its page");
+    }
+
+    /// And in a window that shows, only the page that's open is built (R3-1): the others' views
+    /// were built and handed to Slint on every event, whichever page was open.
+    #[test]
+    fn only_the_open_page_is_built() {
+        let window = window();
+        super::APP.with(|app| {
+            let mut app = app.borrow_mut();
+            app.sound.not_running = true;
+            app.ui.page = view::Page::Bluetooth;
+        });
+        super::render(&window);
+        assert_eq!(window.get_page(), "bluetooth");
+        assert_eq!(window.get_sound().state, "", "the Sound page was built while Bluetooth was open");
+        assert_eq!(window.get_empty_title(), "", "the Wi-Fi page was built while Bluetooth was open");
+        super::APP.with(|app| app.borrow_mut().ui.page = view::Page::Sound);
+        super::render(&window);
+        assert_eq!(window.get_sound().state, "not-running");
+        super::APP.with(|app| app.borrow_mut().ui.page = view::Page::Wifi);
+        super::render(&window);
+        assert_eq!(window.get_empty_title(), "Reading NetworkManager…");
+    }
+
+    /// The Printers page reads CUPS every few seconds while it's open (R3-2): not behind a hidden
+    /// window, where it went on for as long as Lituus ran in the tray, and not on another page.
+    /// Closing the window stops it at once, not at the next event.
+    #[test]
+    fn a_hidden_printers_page_is_not_open() {
+        let window = window();
+        let open = || super::APP.with(|app| app.borrow().printers.open);
+        super::APP.with(|app| app.borrow_mut().ui.page = view::Page::Printers);
+        super::render(&window);
+        assert!(open() && super::printers::ticking(), "open while the window shows");
+        super::hide(&window);
+        assert!(!open() && !super::printers::ticking(), "still open behind a hidden window");
+        super::show(&window);
+        assert!(open() && super::printers::ticking(), "showing the window opens it again");
+        super::APP.with(|app| app.borrow_mut().ui.page = view::Page::Sound);
+        super::render(&window);
+        assert!(!open() && !super::printers::ticking(), "still open on another page");
     }
 
     /// Add takes the name as it stands in the field, not as it was last handed over.
