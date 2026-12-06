@@ -321,7 +321,7 @@ fn bytes(s: &Settings, setting: &str, key: &str) -> Vec<u8> {
         _ => Vec::new(),
     }
 }
-fn dicts(s: &Settings, setting: &str, key: &str) -> Vec<HashMap<String, Value<'static>>> {
+fn dicts(s: &Settings, setting: &str, key: &str) -> Vec<Dict> {
     let Some(Value::Array(a)) = get(s, setting, key) else { return Vec::new() };
     a.iter()
         .filter_map(|d| {
@@ -337,6 +337,24 @@ fn dicts(s: &Settings, setting: &str, key: &str) -> Vec<HashMap<String, Value<'s
             Some(out)
         })
         .collect()
+}
+
+/// One entry of a list of dicts in NetworkManager's settings: a route, an address, a peer.
+type Dict = HashMap<String, Value<'static>>;
+
+/// The original entries of an edited list, handed out by key: each entry the form writes starts
+/// from the original one with the same key (each used once), so what the editor doesn't show of
+/// it survives, such as a route's table or onlink, an address's label, a peer's flags.
+fn originals(mut old: Vec<Dict>, key_of: impl Fn(&Dict) -> String) -> impl FnMut(&str) -> Dict {
+    move |key| old.iter().position(|d| key_of(d) == key).map(|i| old.remove(i)).unwrap_or_default()
+}
+
+fn dict_str(d: &Dict, key: &str) -> String {
+    d.get(key).and_then(|v| <&str>::try_from(v).ok()).unwrap_or_default().to_owned()
+}
+
+fn dict_u32(d: &Dict, key: &str) -> Option<u32> {
+    d.get(key).and_then(|v| u32::try_from(v).ok())
 }
 
 fn mac_string(bytes: &[u8]) -> String {
@@ -1318,20 +1336,31 @@ fn write_wg(s: &mut Settings, initial: Option<&WgForm>, w: &WgForm) {
     }
     if edited!(peers) {
         // The form has no pre-shared keys. A saved connection's settings have none either
-        // (NetworkManager keeps them), but an imported file's do: keep each peer's.
+        // (NetworkManager keeps them, and the peer keeps its flags), but an imported file's do:
+        // keep each peer's.
         let preshared = crate::wireguard::preshared_keys(s);
-        let peers: Vec<crate::wireguard::Peer> = w
+        let mut original_peer = originals(dicts(s, "wireguard", "peers"), |d| dict_str(d, "public-key"));
+        let peers: Vec<Dict> = w
             .peers
             .iter()
-            .map(|p| crate::wireguard::Peer {
-                public_key: p.public_key.trim().to_owned(),
-                preshared_key: preshared.get(p.public_key.trim()).cloned().unwrap_or_default(),
-                endpoint: p.endpoint.trim().to_owned(),
-                allowed_ips: p.allowed_ips.clone(),
-                keepalive: p.keepalive.trim().parse().unwrap_or(0),
+            .map(|p| {
+                let peer = crate::wireguard::Peer {
+                    public_key: p.public_key.trim().to_owned(),
+                    preshared_key: preshared.get(p.public_key.trim()).cloned().unwrap_or_default(),
+                    endpoint: p.endpoint.trim().to_owned(),
+                    allowed_ips: p.allowed_ips.clone(),
+                    keepalive: p.keepalive.trim().parse().unwrap_or(0),
+                };
+                let mut d = original_peer(peer.public_key.as_str());
+                // The form's fields, which peer_dict leaves out when they're empty.
+                for key in ["endpoint", "persistent-keepalive"] {
+                    d.remove(key);
+                }
+                d.extend(crate::wireguard::peer_dict(&peer));
+                d
             })
             .collect();
-        put(s, "wireguard", "peers", crate::wireguard::peers_value(&peers));
+        put(s, "wireguard", "peers", Value::from(peers));
     }
 }
 
@@ -1347,14 +1376,16 @@ fn write_ip(s: &mut Settings, setting: &str, v6: bool, initial: Option<&IpForm>,
     }
     if edited!(addresses) {
         remove(s, setting, "addresses");
-        let data: Vec<HashMap<&str, Value>> = ip
+        let mut original_address = originals(dicts(original, setting, "address-data"), |d| dict_str(d, "address"));
+        let data: Vec<Dict> = ip
             .addresses
             .iter()
             .map(|a| {
-                HashMap::from([
-                    ("address", Value::from(a.address.trim().to_owned())),
-                    ("prefix", Value::from(a.prefix.trim().parse::<u32>().unwrap_or(if v6 { 64 } else { 24 }))),
-                ])
+                let mut d = original_address(a.address.trim());
+                d.insert("address".into(), Value::from(a.address.trim().to_owned()));
+                let prefix = a.prefix.trim().parse::<u32>().unwrap_or(if v6 { 64 } else { 24 });
+                d.insert("prefix".into(), Value::from(prefix));
+                d
             })
             .collect();
         put(s, setting, "address-data", Value::from(data));
@@ -1396,19 +1427,26 @@ fn write_ip(s: &mut Settings, setting: &str, v6: bool, initial: Option<&IpForm>,
     }
     if edited!(routes) {
         remove(s, setting, "routes");
-        let data: Vec<HashMap<&str, Value>> = ip
+        let key = |dest: &str, prefix: u32| format!("{dest}/{prefix}");
+        let mut original_route = originals(dicts(original, setting, "route-data"), |d| {
+            key(&dict_str(d, "dest"), dict_u32(d, "prefix").unwrap_or(0))
+        });
+        let data: Vec<Dict> = ip
             .routes
             .iter()
             .map(|r| {
-                let mut d = HashMap::from([
-                    ("dest", Value::from(r.dest.trim().to_owned())),
-                    ("prefix", Value::from(r.prefix.trim().parse::<u32>().unwrap_or(0))),
-                ]);
+                let prefix = r.prefix.trim().parse::<u32>().unwrap_or(0);
+                let mut d = original_route(key(r.dest.trim(), prefix).as_str());
+                d.insert("dest".into(), Value::from(r.dest.trim().to_owned()));
+                d.insert("prefix".into(), Value::from(prefix));
+                // The form's fields, written only when they're filled in.
+                d.remove("next-hop");
+                d.remove("metric");
                 if !r.gateway.trim().is_empty() {
-                    d.insert("next-hop", Value::from(r.gateway.trim().to_owned()));
+                    d.insert("next-hop".into(), Value::from(r.gateway.trim().to_owned()));
                 }
                 if let Ok(metric) = r.metric.trim().parse::<u32>() {
-                    d.insert("metric", Value::from(metric));
+                    d.insert("metric".into(), Value::from(metric));
                 }
                 d
             })
@@ -1825,5 +1863,59 @@ mod tests {
         let mut wg: Settings = HashMap::new();
         wg.insert("wireguard".into(), saved["wireguard"].clone());
         assert_eq!(crate::wireguard::preshared_keys(&wg).len(), 1, "the peer's pre-shared key is saved");
+    }
+
+    /// A route keeps what the editor doesn't show of it (its table, onlink) when the routes are
+    /// edited; NetworkManager would otherwise drop them, and the traffic would go elsewhere.
+    #[test]
+    fn edited_routes_keep_what_the_editor_doesnt_show() {
+        let mut original = home();
+        let route = HashMap::from([
+            ("dest", Value::from("10.8.0.0")),
+            ("prefix", Value::from(16u32)),
+            ("table", Value::from(100u32)),
+            ("onlink", Value::from(true)),
+        ]);
+        put(&mut original, "ipv4", "route-data", Value::from(vec![route]));
+        let (kind, initial) = read(&original);
+        assert_eq!(initial.ip4.routes.len(), 1);
+        let mut f = initial.clone();
+        f.ip4.routes[0].metric = "50".into();
+        f.ip4.routes.push(Route { dest: "10.9.0.0".into(), prefix: "16".into(), ..Route::default() });
+        let s = write(kind, &original, Some(&initial), &f, "u");
+        let routes = dicts(&s, "ipv4", "route-data");
+        let by_dest = |dest: &str| {
+            routes.iter().find(|d| d.get("dest").and_then(|v| <&str>::try_from(v).ok()) == Some(dest)).unwrap()
+        };
+        let first = by_dest("10.8.0.0");
+        assert_eq!(first.get("table").and_then(|v| u32::try_from(v).ok()), Some(100), "{first:?}");
+        assert_eq!(first.get("onlink").and_then(|v| bool::try_from(v).ok()), Some(true));
+        assert_eq!(first.get("metric").and_then(|v| u32::try_from(v).ok()), Some(50));
+        assert!(!by_dest("10.9.0.0").contains_key("table"), "a new route has none");
+        assert_eq!(read(&s).1.ip4.routes, f.ip4.routes);
+    }
+
+    /// A WireGuard peer keeps its pre-shared key flags when the peers are edited. A saved
+    /// connection's peer comes without its key (NetworkManager or the agent keeps it), only its
+    /// flags: without them the key would become "not required" and the handshake would fail.
+    #[test]
+    fn edited_peers_keep_their_preshared_key_flags() {
+        let peer = HashMap::from([
+            ("public-key", Value::from("xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=")),
+            ("allowed-ips", Value::from(vec!["10.8.0.0/24".to_owned()])),
+            ("preshared-key-flags", Value::from(1u32)),
+        ]);
+        let original = settings(&[
+            ("connection", vec![("type", "wireguard".into()), ("id", "wg".into()), ("interface-name", "wg0".into())]),
+            ("wireguard", vec![("peers", Value::from(vec![peer]))]),
+        ]);
+        let (kind, initial) = read(&original);
+        assert_eq!(kind, Kind::WireGuard);
+        let mut f = initial.clone();
+        f.wg.peers[0].endpoint = "vpn.example.org:51820".into();
+        let s = write(kind, &original, Some(&initial), &f, "u");
+        let peers = dicts(&s, "wireguard", "peers");
+        assert_eq!(peers[0].get("preshared-key-flags").and_then(|v| u32::try_from(v).ok()), Some(1), "{peers:?}");
+        assert_eq!(peers[0].get("endpoint").and_then(|v| <&str>::try_from(v).ok()), Some("vpn.example.org:51820"));
     }
 }

@@ -189,27 +189,27 @@ fn put(s: &mut Settings, setting: &str, key: &str, value: Value<'_>) {
 
 /// NetworkManager's `wireguard.peers`.
 pub fn peers_value(peers: &[Peer]) -> Value<'static> {
-    let peers: Vec<HashMap<String, Value<'static>>> = peers
-        .iter()
-        .map(|p| {
-            let mut d = HashMap::from([
-                ("public-key".to_owned(), Value::from(p.public_key.clone())),
-                ("allowed-ips".to_owned(), Value::from(p.allowed_ips.clone())),
-            ]);
-            if !p.endpoint.is_empty() {
-                d.insert("endpoint".into(), Value::from(p.endpoint.clone()));
-            }
-            if p.keepalive > 0 {
-                d.insert("persistent-keepalive".into(), Value::from(p.keepalive));
-            }
-            if !p.preshared_key.is_empty() {
-                d.insert("preshared-key".into(), Value::from(p.preshared_key.clone()));
-                d.insert("preshared-key-flags".into(), Value::from(0u32));
-            }
-            d
-        })
-        .collect();
-    Value::from(peers)
+    Value::from(peers.iter().map(peer_dict).collect::<Vec<_>>())
+}
+
+/// One peer in NetworkManager's `peers`: only the keys it has (no endpoint, keepalive or
+/// pre-shared key when it has none).
+pub fn peer_dict(p: &Peer) -> HashMap<String, Value<'static>> {
+    let mut d = HashMap::from([
+        ("public-key".to_owned(), Value::from(p.public_key.clone())),
+        ("allowed-ips".to_owned(), Value::from(p.allowed_ips.clone())),
+    ]);
+    if !p.endpoint.is_empty() {
+        d.insert("endpoint".into(), Value::from(p.endpoint.clone()));
+    }
+    if p.keepalive > 0 {
+        d.insert("persistent-keepalive".into(), Value::from(p.keepalive));
+    }
+    if !p.preshared_key.is_empty() {
+        d.insert("preshared-key".into(), Value::from(p.preshared_key.clone()));
+        d.insert("preshared-key-flags".into(), Value::from(0u32));
+    }
+    d
 }
 
 /// The settings of a new WireGuard connection from a `.conf` file, named `name` (the file's
