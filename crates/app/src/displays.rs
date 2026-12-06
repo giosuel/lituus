@@ -709,9 +709,23 @@ pub fn act(weak: &slint::Weak<MainWindow>, state: &mut State, verb: &str, arg: &
             state.set_draft("scale".into(), None);
         }
         _ => {
+            let others = others(state, i);
             let rule = state.edit.get_mut(i)?;
             let monitor = state.monitors.get(i)?;
             let taken = edit(rule, monitor, &state.monitors, verb, arg, index, value);
+            // Off since Hyprland started, a monitor has no place yet (Hyprland says 0, 0): switched
+            // on, it goes next to the others, as a drop puts it. One that has a place, or was
+            // given one in this edit, stays where it is, a gap included.
+            if verb == "enabled"
+                && !rule.disabled
+                && rule.mirror.is_none()
+                && !monitor.set_up()
+                && (rule.x, rule.y) == (monitor.x, monitor.y)
+            {
+                let (w, h) = rule.logical_size();
+                let at = place(Rect { x: rule.x, y: rule.y, w, h }, &others);
+                (rule.x, rule.y) = (at.x, at.y);
+            }
             // A typed value that wasn't taken stays in its field, marked.
             let field = match verb {
                 "x" | "y" => Some((verb.to_owned(), arg)),
@@ -2314,6 +2328,51 @@ mod tests {
         act(&w, &mut st, "revert-now", "", 0.0);
         assert_eq!(st.edit.len(), st.monitors.len());
         assert!(st.edit.iter().zip(&st.monitors).all(|(r, m)| r.output == m.selector(&st.monitors)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A monitor that has been off since Hyprland started has no mode yet: Hyprland reports it
+    /// at 0 × 0. Switched on, it comes on in its preferred mode and next to the others, not as
+    /// `mode = "0x0"` at 0, 0 on the layout (a tile of no size, which no overlap check sees).
+    #[test]
+    fn a_monitor_off_since_login_comes_on_in_its_preferred_mode() {
+        let (mut st, dir) = state_in("off-since-login");
+        let mut monitors = fixture();
+        let m = monitors.iter_mut().find(|m| m.name == "DP-4").unwrap();
+        m.disabled = true;
+        (m.width, m.height, m.refresh_rate, m.x, m.y) = (0, 0, 0.0, 0, 0);
+        reread(&mut st, &monitors);
+        let i = st.monitors.iter().position(|m| m.name == "DP-4").unwrap();
+        let w = weak();
+        act(&w, &mut st, "select", &i.to_string(), 0.0);
+        act(&w, &mut st, "enabled", "", 0.0);
+        let rule = st.edit[i].clone();
+        assert!(!rule.disabled);
+        assert_eq!(rule.mode, st.monitors[i].modes()[0], "{rule:?}");
+        assert!(scale_is_valid(rule.mode.width, rule.mode.height, rule.scale));
+        let me = Rect { x: rule.x, y: rule.y, w: rule.logical_size().0, h: rule.logical_size().1 };
+        let others = others(&st, i);
+        assert!(others.iter().any(|o| me.touches(o)) && !others.iter().any(|o| me.overlaps(o)), "{me:?}");
+        assert!(problem(&st).is_none(), "{:?}", problem(&st));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A monitor that has a place keeps it when it's switched off and on again, a gap to the
+    /// others included (typed x and y allow one): only a monitor with no place yet is placed.
+    #[test]
+    fn a_monitor_switched_off_and_on_stays_where_it_was() {
+        let (mut st, dir) = state_in("off-and-on");
+        let w = weak();
+        let i = st.monitors.iter().position(|m| m.name == "DP-4").unwrap();
+        act(&w, &mut st, "select", &i.to_string(), 0.0);
+        act(&w, &mut st, "x", "7000", 0.0);
+        let at = (st.edit[i].x, st.edit[i].y);
+        act(&w, &mut st, "enabled", "", 0.0);
+        assert!(st.edit[i].disabled);
+        act(&w, &mut st, "enabled", "", 0.0);
+        assert!(!st.edit[i].disabled);
+        assert_eq!((st.edit[i].x, st.edit[i].y), at);
+        assert_eq!(st.edit[i].mode, st.live[i].mode);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
