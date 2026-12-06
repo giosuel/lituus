@@ -11,9 +11,12 @@ use slint::SharedString;
 
 use crate::{HeroInfo, MainWindow, NightView, update};
 
-/// The first line of a hyprsunset.conf Lituus wrote.
-const HEADER: &str =
-    "# Written by Lituus (Night light). Lituus rewrites this file; your own copy is hyprsunset.conf.bak.";
+/// How the first line of a hyprsunset.conf Lituus wrote starts: what tells it from someone else's
+/// (`lituus_fs::owner`). The rest of the line may change; earlier versions said where the copy was.
+const MARK: &str = "# Written by Lituus (Night light).";
+/// The first line of a hyprsunset.conf Lituus writes. The copy of the user's own has the first free
+/// name (`lituus_fs::backup_name`), and there may be none: the line says so.
+const HEADER: &str = "# Written by Lituus (Night light). Lituus rewrites this file; a hyprsunset.conf of yours that was here before is kept next to it as hyprsunset.conf.bak (or .bak.1, .bak.2, …).";
 pub const COOLEST: u32 = 6500;
 pub const WARMEST: u32 = 2500;
 
@@ -71,13 +74,8 @@ pub fn read(state: &mut State, config: &crate::config::NightLightConfig) {
     state.manual = (config.location == "manual").then_some((config.latitude, config.longitude));
     state.zone = zone();
     state.zone_place = place(&state.zone);
-    state.written = std::fs::read_to_string(path()).ok().filter(|text| ours(text));
+    state.written = std::fs::read_to_string(path()).ok().filter(|text| lituus_fs::marked(text, MARK));
     clock(state);
-}
-
-/// A hyprsunset.conf Lituus wrote.
-fn ours(text: &str) -> bool {
-    text.lines().next() == Some(HEADER)
 }
 
 /// At Lituus's start: with Night light on and its schedule in place, hyprsunset should run.
@@ -262,15 +260,11 @@ fn apply(weak: &slint::Weak<MainWindow>, state: &mut State, preview: bool) {
     let path = path();
     // Someone else's file (any bytes, not only UTF-8 text) is kept under a name no file has, and
     // when it can't be kept nothing is written (the Fable review's S2-5).
-    if let Ok(old) = std::fs::read(&path)
-        && old.split(|&b| b == b'\n').next().map(|l| l.strip_suffix(b"\r").unwrap_or(l)) != Some(HEADER.as_bytes())
+    if lituus_fs::owner(&path, MARK) == lituus_fs::Owner::Theirs
+        && let Err(e) = lituus_fs::back_up(&path)
     {
-        let backup = lituus_fs::backup_name(&path);
-        if let Err(e) = std::fs::copy(&path, &backup) {
-            let name = backup.file_name().unwrap_or_default().display().to_string();
-            state.error = Some(format!("Couldn't keep your hyprsunset.conf as {name}: {e}"));
-            return;
-        }
+        state.error = Some(format!("Couldn't keep a copy of your hyprsunset.conf: {e}"));
+        return;
     }
     let _ = std::fs::create_dir_all(lituus_hypr::config_dir());
     let text = conf(state);
@@ -763,8 +757,12 @@ mod tests {
             to: "07:00".into(),
             ..State::default()
         };
-        assert!(ours(&conf(&state)));
-        assert!(!ours("profile {\n    time = 20:00\n}\n"));
+        assert!(HEADER.starts_with(MARK) && lituus_fs::marked(&conf(&state), MARK));
+        assert!(!lituus_fs::marked("profile {\n    time = 20:00\n}\n", MARK));
+        // One an earlier version wrote: its first line said where the copy was.
+        let old =
+            "# Written by Lituus (Night light). Lituus rewrites this file; your own copy is hyprsunset.conf.bak.\n";
+        assert!(lituus_fs::marked(old, MARK));
     }
 
     #[test]

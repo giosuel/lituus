@@ -75,11 +75,7 @@ impl ConfigFile {
     /// Where Set up… keeps a copy of the user's config first: hyprland.lua.bak, or .bak.1 and on
     /// when that's taken (the user's own copy, or an earlier one).
     pub fn backup_path(&self) -> PathBuf {
-        let name = file_name(&self.main_path());
-        (0u32..)
-            .map(|n| self.dir.join(if n == 0 { format!("{name}.bak") } else { format!("{name}.bak.{n}") }))
-            .find(|p| !p.exists())
-            .expect("a free name")
+        lituus_fs::backup_name(&self.main_path())
     }
 
     /// Adds the load line at the end of the user's main config, after copying it to
@@ -98,8 +94,7 @@ impl ConfigFile {
             let comment = if self.lua { "--" } else { "#" };
             self.write(&format!("{comment} Lituus's file: its pages add their settings here.\n"))?;
         }
-        let backup = self.backup_path();
-        std::fs::copy(&main, &backup)?;
+        let backup = lituus_fs::back_up(&main)?;
         let (comment, line) = self.load_lines();
         // One empty line before it.
         let gap = match () {
@@ -222,10 +217,6 @@ pub fn with_section(text: &str, name: &str, part: &str) -> String {
     parts.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n")
 }
 
-fn file_name(path: &Path) -> String {
-    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,6 +244,21 @@ mod tests {
         assert!(file.loaded());
         // A copy that's already there is kept.
         assert_eq!(file.backup_path(), d.join("hyprland.lua.bak.1"));
+    }
+
+    /// A name for the copy that's a link to nothing is taken too: a copy made "to" it goes through
+    /// the link, to wherever it points, and the user's config is kept nowhere they'd look.
+    #[test]
+    fn set_up_doesnt_write_its_copy_through_a_link() {
+        let d = dir("setup-bak-link");
+        let file = ConfigFile::new(&d, true);
+        std::fs::write(file.main_path(), "-- mine\n").unwrap();
+        std::os::unix::fs::symlink(d.join("elsewhere"), d.join("hyprland.lua.bak")).unwrap();
+        let backup = file.add_load_line().unwrap();
+        assert_eq!(backup, d.join("hyprland.lua.bak.1"));
+        assert!(!d.join("elsewhere").exists(), "the copy went through the link");
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "-- mine\n");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// The line Set up… adds doesn't name a file that isn't there: Hyprland shows a config error

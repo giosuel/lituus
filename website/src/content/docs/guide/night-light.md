@@ -54,7 +54,8 @@ hyprsunset reads its schedule from `~/.config/hypr/hyprsunset.conf` when it star
 that file with each change: one profile at the time it turns on, with the temperature, and one at
 the time it turns off, with the screens' own colours. All the time is one profile with the
 temperature; off is one profile with the screens' own colours all day. The first line says Lituus
-wrote the file. When you have one of your own, Lituus first copies it to `hyprsunset.conf.bak`.
+wrote the file. When you have one of your own, Lituus first copies it to `hyprsunset.conf.bak` (or
+`.bak.1` and on, if that name is taken).
 
 Since hyprsunset reads the file only when it starts, Lituus starts it again after a change
 (through `systemctl --user` when hyprsunset runs as a service). That shows the screens' own colours
