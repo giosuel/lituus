@@ -1554,9 +1554,11 @@ fn conf_bind(name: &str, value: &str, path: &Path, line: usize, submap: &str) ->
 }
 
 /// The binds and unbinds in hyprlang `text` (a part of Lituus's file), as if it were `file`; its
-/// `source`s and variables aren't followed. Unbinds' keys are written as Lua writes them.
+/// `source`s and variables aren't followed, its `submap =` lines are. Unbinds' keys are written as
+/// Lua writes them.
 pub fn parse_conf(text: &str, file: &Path) -> Config {
     let mut config = Config::default();
+    let mut submap = String::new();
     for (i, raw) in text.lines().enumerate() {
         let line = conf_line(raw);
         let Some((name, value)) = line.split_once('=') else { continue };
@@ -1567,7 +1569,9 @@ pub fn parse_conf(text: &str, file: &Path) -> Config {
             let key = fields.next().unwrap_or_default();
             let keys = mods.iter().map(String::as_str).chain(std::iter::once(key)).collect::<Vec<_>>().join(" + ");
             config.unbinds.push(Unbind { keys, file: file.to_path_buf(), line: i + 1 });
-        } else if let Some(b) = conf_bind(name, value, file, i + 1, "") {
+        } else if name == "submap" {
+            submap = if value == "reset" { String::new() } else { value.to_owned() };
+        } else if let Some(b) = conf_bind(name, value, file, i + 1, &submap) {
             config.binds.push(b);
         }
     }

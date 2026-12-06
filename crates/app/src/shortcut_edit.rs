@@ -9,7 +9,8 @@
 use std::path::Path;
 
 use lituus_hypr::{
-    Action, Bind, Flags, LuaValue as Value, conf_keys, lua_string, normalized_keys, parse_conf, parse_lua,
+    Action, Bind, Flags, LuaValue as Value, conf_keys, hyprlang_text, lua_string, normalized_keys, parse_conf,
+    parse_lua,
 };
 
 /// The name of Lituus's part of its file.
@@ -74,9 +75,16 @@ fn conf_text(mine: &[Mine]) -> String {
         if let Mine::Over { keys, bind } = m {
             out.push('\n');
             out.push_str(&format!("unbind = {}\n", conf_keys(keys)));
-            if let Some(line) = bind.as_ref().and_then(Bind::to_conf) {
-                out.push_str(&line);
-                out.push('\n');
+            if let Some(b) = bind
+                && let Some(line) = b.to_conf()
+            {
+                // A hyprlang bind has no submap of its own: the lines around it say which, or it
+                // would take its keys everywhere (a resize submap's Escape or arrows).
+                if b.submap.is_empty() {
+                    out.push_str(&format!("{line}\n"));
+                } else {
+                    out.push_str(&format!("submap = {}\n{line}\nsubmap = reset\n", hyprlang_text(&b.submap)));
+                }
             }
         }
     }
@@ -570,6 +578,29 @@ mod tests {
         assert_eq!(strip(&again), strip(&mine));
         assert_eq!(strip(&from_conf), strip(&mine));
         assert_eq!(again[0].keys(), "super+d");
+    }
+
+    /// hyprlang's binds have no submap of their own: a changed bind of a submap is written between
+    /// `submap = …` and `submap = reset`, so it stays in its submap instead of taking its keys
+    /// everywhere (Escape, the arrows), and reads back in it.
+    #[test]
+    fn a_changed_bind_of_a_submap_stays_in_it_in_hyprlang() {
+        let mut right = bind(r#"hl.bind("right", hl.dsp.exec_cmd("kitty"))"#);
+        right.submap = "resize".into();
+        let mine = vec![Mine::Over { keys: "right".into(), bind: Some(right) }];
+        let conf = text(&mine, false);
+        assert!(
+            conf.contains("unbind = , right\nsubmap = resize\nbind = , right, exec, kitty\nsubmap = reset\n"),
+            "{conf}"
+        );
+        let back = parse(&conf, &PathBuf::from("lituus.conf"), false);
+        match &back[..] {
+            [Mine::Over { bind: Some(b), .. }] => assert_eq!(b.submap, "resize"),
+            other => panic!("{other:?}"),
+        }
+        // Lua says it in the bind's options.
+        let lua = text(&mine, true);
+        assert!(lua.contains(r#"hl.bind("right", hl.dsp.exec_cmd("kitty"), { submap = "resize" })"#), "{lua}");
     }
 
     /// Each of the dialog's actions, made and read back, is the same action.
