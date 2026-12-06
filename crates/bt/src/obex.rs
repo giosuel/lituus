@@ -157,26 +157,41 @@ impl Obex {
     /// Starts sending files to a device; they go one after another. Returns the session (to
     /// close with [`Self::close`]) and the transfers, in order.
     pub async fn send_files(&self, address: &str, files: &[PathBuf]) -> Result<(String, Vec<String>), Error> {
+        let session = self.connect(address).await?;
+        let transfers = self.push(&session, files).await?;
+        Ok((session, transfers))
+    }
+
+    /// Connects to a device to send it files: an obexd session, to close with [`Self::close`].
+    /// This is what takes long (seconds for a phone out of range), so it's a step of its own:
+    /// a send cancelled meanwhile closes the session before any file goes (R5-4).
+    pub async fn connect(&self, address: &str) -> Result<String, Error> {
         let mut args: HashMap<&str, Value> = HashMap::new();
         args.insert("Target", Value::from("opp"));
         let session: OwnedObjectPath =
             self.call(ROOT, "org.bluez.obex.Client1", "CreateSession", &(address, args)).await?;
+        Ok(session.to_string())
+    }
+
+    /// Queues files on a session; they go one after another. Returns the transfers, in order. If
+    /// one can't be queued, the session is closed.
+    pub async fn push(&self, session: &str, files: &[PathBuf]) -> Result<Vec<String>, Error> {
         let mut transfers = Vec::new();
         for file in files {
             let file = file.to_string_lossy().into_owned();
             let sent: Result<(OwnedObjectPath, HashMap<String, OwnedValue>), Error> =
-                self.call(session.as_str(), "org.bluez.obex.ObjectPush1", "SendFile", &(file,)).await;
+                self.call(session, "org.bluez.obex.ObjectPush1", "SendFile", &(file,)).await;
             match sent {
                 Ok((transfer, _)) => transfers.push(transfer.to_string()),
                 Err(e) => {
                     // The files queued so far would go on being sent, with nobody to show it to,
                     // and the connection to the device would stay open.
-                    let _ = self.close(session.as_str()).await;
+                    let _ = self.close(session).await;
                     return Err(e);
                 }
             }
         }
-        Ok((session.to_string(), transfers))
+        Ok(transfers)
     }
 
     pub async fn close(&self, session: &str) -> Result<(), Error> {

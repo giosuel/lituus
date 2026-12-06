@@ -1088,7 +1088,7 @@ fn connect_callbacks(window: &MainWindow) {
         update(&weak, |app| match verb.as_str() {
             "cancel" => app.files.send(files::Command::Cancel),
             "hide" => {
-                if app.files.sending.as_ref().is_some_and(|s| s.transfers.iter().all(lituus_bt::Transfer::done)) {
+                if app.files.sending.as_ref().is_some_and(|s| !s.running()) {
                     app.files.sending = None;
                 } else {
                     app.files.hidden = true;

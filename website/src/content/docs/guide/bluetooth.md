@@ -28,7 +28,8 @@ there or in another app shows here too. Volumes and outputs are on the [Sound](/
 
 ## Files
 
-**Send files…** on a device that takes files sends them, with their progress. When a paired device
+**Send files…** on a device that takes files connects to it and sends them, with their progress;
+**Cancel** stops it, also while it's still connecting. When a paired device
 sends you a file, Lituus asks whether to accept it, and saves it in your Downloads folder. Files from
 devices that aren't paired with this computer are refused. **Always accept files from** that device
 skips the question next time, for files up to 1 GB; a file whose size the device doesn't give is

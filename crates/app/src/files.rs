@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -106,13 +107,67 @@ fn decide(paired: bool, always: bool, address: &str, size: Option<u64>) -> Decis
 pub struct Sending {
     pub device: String,
     pub transfers: Vec<Transfer>,
+    /// Still connecting to the device: the files are waiting (R5-4).
+    pub connecting: bool,
 }
 
 impl Sending {
-    /// Files are still on their way.
+    /// Connecting, or files are still on their way.
     pub fn running(&self) -> bool {
-        !self.transfers.iter().all(Transfer::done)
+        self.connecting || !self.transfers.iter().all(Transfer::done)
     }
+}
+
+/// A send connecting to its device. obexd's CreateSession takes seconds (a phone out of range),
+/// so it runs on a task of its own, and the files thread answers everything else meanwhile: a
+/// file a device sends, Cancel, progress (R5-4).
+struct Connecting {
+    /// Which send it is: the result of one cancelled meanwhile is cleared away.
+    id: u64,
+    device: String,
+    files: Vec<PathBuf>,
+    /// Cancelled before its files were queued: they never go.
+    cancelled: Arc<AtomicBool>,
+    /// What obexd said about the send's transfers before the task said which they are: a small
+    /// file can be through by then.
+    early: Vec<(String, Option<String>, Option<u64>)>,
+}
+
+/// A send's connection: its id, and its session and transfers.
+type Connected = (u64, Result<(String, Vec<String>), lituus_bt::Error>);
+
+/// Where obexd keeps the transfers of the files it sends (those it receives are under
+/// `…/server/`).
+const SENT: &str = "/org/bluez/obex/client/";
+
+/// Connects to the device and queues the files, on a task of its own; the result comes to `done`.
+fn connect(obex: &Obex, address: String, c: &Connecting, done: &mpsc::UnboundedSender<Connected>) {
+    let (obex, files, cancelled, done, id) = (obex.clone(), c.files.clone(), c.cancelled.clone(), done.clone(), c.id);
+    tokio::spawn(async move {
+        let result = match obex.connect(&address).await {
+            // Cancelled while it connected: nothing goes.
+            Ok(session) if cancelled.load(Ordering::SeqCst) => {
+                let _ = obex.close(&session).await;
+                return;
+            }
+            Ok(session) => obex.push(&session, &files).await.map(|transfers| (session, transfers)),
+            Err(e) => Err(e),
+        };
+        let _ = done.send((id, result));
+    });
+}
+
+/// The files of a send, as they wait for the connection.
+fn waiting_files(files: &[PathBuf]) -> Vec<Transfer> {
+    files
+        .iter()
+        .map(|file| Transfer {
+            name: file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            size: std::fs::metadata(file).map(|m| m.len()).unwrap_or(0),
+            status: "queued".into(),
+            ..Transfer::default()
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -263,6 +318,9 @@ pub fn spawn(weak: slint::Weak<MainWindow>, always: Vec<String>) {
             // What's being sent, and its obexd session.
             let mut sending: Vec<Transfer> = Vec::new();
             let mut session: Option<String> = None;
+            let mut connecting: Option<Connecting> = None;
+            let (connected, mut connections) = mpsc::unbounded_channel::<Connected>();
+            let mut sends = 0;
             // Sent files obexd dropped, and since when: how they ended comes as an event.
             let mut gone: HashMap<String, Instant> = HashMap::new();
             let mut tick = tokio::time::interval(Duration::from_millis(300));
@@ -313,6 +371,8 @@ pub fn spawn(weak: slint::Weak<MainWindow>, always: Vec<String>) {
                                 }
                                 let list = sending.clone();
                                 post(&weak, move |s| if let Some(sending) = &mut s.sending { sending.transfers = list; });
+                            } else if let Some(c) = connecting.as_mut().filter(|_| transfer.starts_with(SENT)) {
+                                c.early.push((transfer, status, transferred));
                             } else {
                                 // More than the sender said: stopped, rather than left to fill
                                 // the disk. It ends as "error", and its file is cleared away (R5-2).
@@ -344,37 +404,25 @@ pub fn spawn(weak: slint::Weak<MainWindow>, always: Vec<String>) {
                             }
                             post(&weak, |s| s.incoming = None);
                         }
-                        Command::Send { device, .. } if sending.iter().any(|t| !t.done()) => {
+                        Command::Send { device, .. } if connecting.is_some() || sending.iter().any(|t| !t.done()) => {
                             // One send at a time: the one running comes back, to be waited for or cancelled.
                             let note = format!("Still sending files: cancel them first to send to {device}");
                             post(&weak, move |s| { s.hidden = false; s.note = Some(note); });
                         }
-                        Command::Send { address, device, files } => match obex.send_files(&address, &files).await {
-                            Ok((s, transfers)) => {
-                                if let Some(old) = session.replace(s) {
-                                    let _ = obex.close(&old).await;
-                                }
-                                sending.clear();
-                                gone.clear();
-                                for (t, file) in transfers.iter().zip(&files) {
-                                    let size = std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
-                                    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                                    let queued = Transfer { path: t.clone(), name, size, status: "queued".into(), ..Transfer::default() };
-                                    sending.push(obex.transfer(t).await.ok().flatten().unwrap_or(queued));
-                                }
-                                let list = sending.clone();
-                                post(&weak, move |s| { s.sending = Some(Sending { device, transfers: list }); s.hidden = false; });
-                            }
-                            Err(e) => {
-                                if matches!(e, lituus_bt::Error::NoObexd) {
-                                    installed = false;
-                                    tell_installed(&weak, false);
-                                }
-                                let note = format!("Couldn't send to {device}: {e}");
-                                post(&weak, move |s| s.note = Some(note));
-                            }
-                        },
+                        Command::Send { address, device, files } => {
+                            // The dialog at once, connecting, with Cancel (R5-4).
+                            sends += 1;
+                            let c = Connecting { id: sends, device: device.clone(), files, cancelled: Arc::default(), early: Vec::new() };
+                            connect(&obex, address, &c, &connected);
+                            let transfers = waiting_files(&c.files);
+                            connecting = Some(c);
+                            post(&weak, move |s| { s.sending = Some(Sending { device, transfers, connecting: true }); s.hidden = false; });
+                        }
                         Command::Cancel => {
+                            // Still connecting: its files never go (see `connect`).
+                            if let Some(c) = connecting.take() {
+                                c.cancelled.store(true, Ordering::SeqCst);
+                            }
                             for t in sending.iter().filter(|t| !t.done()) {
                                 let _ = obex.cancel(&t.path).await;
                             }
@@ -383,6 +431,50 @@ pub fn spawn(weak: slint::Weak<MainWindow>, always: Vec<String>) {
                             }
                             sending.clear();
                             post(&weak, |s| s.sending = None);
+                        }
+                    },
+                    Some((id, result)) = connections.recv() => {
+                        let Some(c) = connecting.take_if(|c| c.id == id) else {
+                            // Cancelled after its files were queued: they're stopped.
+                            if let Ok((s, transfers)) = result {
+                                for t in &transfers {
+                                    let _ = obex.cancel(t).await;
+                                }
+                                let _ = obex.close(&s).await;
+                            }
+                            continue;
+                        };
+                        match result {
+                            Ok((s, transfers)) => {
+                                if let Some(old) = session.replace(s) {
+                                    let _ = obex.close(&old).await;
+                                }
+                                sending.clear();
+                                gone.clear();
+                                for (t, queued) in transfers.iter().zip(waiting_files(&c.files)) {
+                                    let queued = Transfer { path: t.clone(), ..queued };
+                                    sending.push(obex.transfer(t).await.ok().flatten().unwrap_or(queued));
+                                }
+                                // What obexd said meanwhile.
+                                for (transfer, status, transferred) in c.early {
+                                    if let Some(t) = sending.iter_mut().find(|t| t.path == transfer && !t.done()) {
+                                        progress(t, status.as_deref(), transferred);
+                                    }
+                                }
+                                if sending.iter().all(Transfer::done) && let Some(s) = session.take() {
+                                    let _ = obex.close(&s).await;
+                                }
+                                let (list, device) = (sending.clone(), c.device);
+                                post(&weak, move |s| s.sending = Some(Sending { device, transfers: list, connecting: false }));
+                            }
+                            Err(e) => {
+                                if matches!(e, lituus_bt::Error::NoObexd) {
+                                    installed = false;
+                                    tell_installed(&weak, false);
+                                }
+                                let note = format!("Couldn't send to {}: {e}", c.device);
+                                post(&weak, move |s| { s.sending = None; s.note = Some(note); });
+                            }
                         }
                     },
                     _ = tick.tick() => {
@@ -675,8 +767,10 @@ pub fn view(state: &State) -> FilesView {
         let sent: u64 = s.transfers.iter().map(|t| if t.status == "complete" { t.size } else { t.transferred }).sum();
         let done = s.transfers.iter().filter(|t| t.status == "complete").count();
         let failed = s.transfers.iter().any(|t| t.status == "error");
-        v.send_done = s.transfers.iter().all(Transfer::done);
-        v.send_summary = if v.send_done && !failed {
+        v.send_done = !s.running();
+        v.send_summary = if s.connecting {
+            format!("Connecting to {}…", s.device).into()
+        } else if v.send_done && !failed {
             format!("All {} sent · {}", s.transfers.len(), size(total)).into()
         } else {
             format!("{done} of {} sent · {} of {}", s.transfers.len(), size(sent), size(total)).into()
@@ -846,6 +940,7 @@ mod tests {
                     t("b.mp4", 10 << 20, 5 << 20, "active"),
                     t("c.md", 6 << 10, 0, "queued"),
                 ],
+                ..Sending::default()
             }),
             ..State::default()
         };
@@ -855,6 +950,24 @@ mod tests {
         assert_eq!(v.send_summary, "1 of 3 sent · 9.0 MB of 14.0 MB");
         let statuses: Vec<String> = v.files.iter().map(|f| f.status.to_string()).collect();
         assert_eq!(statuses, ["Sent", "50 %", "Waiting"]);
+    }
+
+    /// Send files… shows its dialog at once, connecting to the device, with its files waiting and
+    /// Cancel; it's a send running, so another waits for it (R5-4).
+    #[test]
+    fn the_send_dialog_shows_the_connection() {
+        let d = std::env::temp_dir().join(format!("lituus-files-connecting-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a.jpg"), vec![0u8; 4096]).unwrap();
+        let transfers = waiting_files(&[d.join("a.jpg"), d.join("gone.pdf")]);
+        std::fs::remove_dir_all(&d).unwrap();
+        let sending = Sending { device: "Pixel 8".into(), transfers, connecting: true };
+        assert!(sending.running());
+        let v = view(&State { sending: Some(sending), ..State::default() });
+        assert!(v.sending && !v.send_done, "Cancel and Hide, not Close");
+        assert_eq!(v.send_summary, "Connecting to Pixel 8…");
+        let rows: Vec<String> = v.files.iter().map(|f| format!("{} {} {}", f.name, f.size, f.status)).collect();
+        assert_eq!(rows, ["a.jpg 4 KB Waiting", "gone.pdf 0 bytes Waiting"]);
     }
 
     #[test]
@@ -1010,8 +1123,10 @@ mod tests {
     fn a_declined_file_isnt_sent() {
         let mut a = t("a.jpg", 4000, 1200, "active");
         progress(&mut a, Some("error"), None);
-        let state =
-            State { sending: Some(Sending { device: "Pixel 8".into(), transfers: vec![a] }), ..State::default() };
+        let state = State {
+            sending: Some(Sending { device: "Pixel 8".into(), transfers: vec![a], ..Sending::default() }),
+            ..State::default()
+        };
         let v = view(&state);
         assert!(v.send_done);
         assert_eq!(v.send_summary, "0 of 1 sent · 1 KB of 3 KB");
