@@ -231,10 +231,10 @@ async fn missing(printers: &[Printer]) -> HashSet<String> {
     futures_util::future::join_all(probes).await.into_iter().flatten().collect()
 }
 
-/// Follows cupsd's signals (read again once they're quiet for 150 ms), and ticks every 2 seconds
-/// for a job on its way or cupsd starting.
+/// Follows cupsd's signals (read again once they're quiet for 150 ms). The tick for a job on its
+/// way or cupsd starting is `set_open`'s.
 pub fn spawn_watch(weak: slint::Weak<MainWindow>) {
-    let w = weak.clone();
+    let w = weak;
     std::thread::spawn(move || {
         let _ = block_on(async move {
             loop {
@@ -267,15 +267,40 @@ pub fn spawn_watch(weak: slint::Weak<MainWindow>) {
             }
         });
     });
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(Duration::from_secs(2));
-            let w = weak.clone();
-            if weak.upgrade_in_event_loop(move |_| update(&w.clone(), |app| tick(&w, &mut app.printers))).is_err() {
-                return;
-            }
+}
+
+thread_local! {
+    /// The tick, running only while the page is open (see `set_open`).
+    static TICK: slint::Timer = slint::Timer::default();
+}
+
+/// The page was opened in a window that shows, or left (or its window hidden): only while it's
+/// open, every 2 seconds, it looks whether a read is due (see `tick`).
+///
+/// This was a thread that woke every 2 seconds for as long as Lituus ran and went through
+/// `update`, which rendered the whole window each time: on whichever page, and in the tray too
+/// (R3-2). A tick shows nothing new by itself; the read it starts renders when it's back.
+pub fn set_open(weak: &slint::Weak<MainWindow>, state: &mut State, open: bool) {
+    if state.open == open {
+        return;
+    }
+    state.open = open;
+    TICK.with(|timer| {
+        if open {
+            let weak = weak.clone();
+            timer.start(slint::TimerMode::Repeated, Duration::from_secs(2), move || {
+                crate::APP.with(|app| tick(&weak, &mut app.borrow_mut().printers));
+            });
+        } else {
+            timer.stop();
         }
     });
+}
+
+/// Whether the tick runs.
+#[cfg(test)]
+pub fn ticking() -> bool {
+    TICK.with(|timer| timer.running())
 }
 
 fn tick(weak: &slint::Weak<MainWindow>, state: &mut State) {

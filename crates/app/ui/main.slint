@@ -462,11 +462,11 @@ export component MainWindow inherits Window {
             if event.text == "/" && root.page == "shortcuts" { root.shortcuts-search-requests += 1; return accept; }
             if event.text == "/" && root.page == "wallpaper" { root.wallpaper-search-requests += 1; return accept; }
             if event.text == Key.F2 && root.page == "system" { root.hostname-clicked(); return accept; }
-            if event.text == "/" && root.show-search { root.search-focus-requests += 1; return accept; }
+            if event.text == "/" && root.network-page && root.show-search { root.search-focus-requests += 1; return accept; }
             if event.text == Key.DownArrow { root.follow-selection = true; root.move-selection(1); return accept; }
             if event.text == Key.UpArrow { root.follow-selection = true; root.move-selection(-1); return accept; }
             if root.page == "bluetooth" && event.text == "p" { root.bt-act("key", event.text); return accept; }
-            if event.text == "e" && root.has-details { root.editor-from-details = true; root.action("edit"); return accept; }
+            if event.text == "e" && root.network-page && root.has-details { root.editor-from-details = true; root.action("edit"); return accept; }
             if event.text == Key.Return { root.editor-from-details = false; root.activate-selected(); return accept; }
             reject
         }

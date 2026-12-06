@@ -638,10 +638,9 @@ pub fn view(state: &mut State) -> DefaultAppsView {
     v
 }
 
+/// The page, while it's open.
 pub fn render(window: &MainWindow, state: &mut State) {
-    if window.get_page() == "default-apps" {
-        window.set_default_apps(view(state));
-    }
+    window.set_default_apps(view(state));
 }
 
 /// The line under a kind's app picker. A kind's label can name a role ("Web browser"), not what
