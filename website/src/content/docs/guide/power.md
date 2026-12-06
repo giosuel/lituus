@@ -12,7 +12,7 @@ and there's no battery and no lid. What happens when you're idle is hypridle's, 
 works on any computer.
 
 The top of the page shows the battery's charge and what it's doing ("On battery · 3 h left",
-"Plugged in, not charging"), or "Plugged in" without a battery. Beside it are the profiles
+"Plugged in, not charging", "Plugged in"), or "Plugged in" without a battery. Beside it are the profiles
 power-profiles-daemon offers, such as **Power saver**, **Balanced** and **Performance**. When the
 daemon holds performance back, the page says why: the laptop is on a lap, or it's hot.
 
@@ -24,6 +24,10 @@ daemon holds performance back, the page says why: the laptop is on a lap, or it'
 Wh"). **Charge cycles** says "Not known" when the battery doesn't report them. When UPower says
 the laptop can limit charging, **Limit charging to 80 %** turns that on or off. The percentage is
 the one UPower reports; it isn't set here.
+
+A laptop with two batteries (some ThinkPads) shows both together at the top, as UPower adds them
+up, with each one's charge under it, since one drains before the other. The card has each one's
+health and charge cycles, and the charge limit goes on or off for both.
 
 ## When idle
 
@@ -40,14 +44,21 @@ since it reads its file only when it starts.
 
 A `hypridle.conf` from your dotfiles isn't changed: the card shows its times without letting you
 change them. **Set up…** has a step for it, **Lituus manages hypridle.conf**: your file is kept as
-`hypridle.conf.bak` (or `.bak.1` and on), and Lituus writes its own with the same times, lock
-screen and lock before suspending. Listeners it doesn't recognise, such as one that sends a
-notification, aren't carried over. To go back, put the `.bak` copy back in its place.
+`hypridle.conf.bak` (or `.bak.1` and on), and Lituus writes its own, which does what yours does.
+Your own commands stay as they are (a listener that hibernates goes on hibernating, and its row
+says **Hibernate**), and so do the listeners Lituus doesn't show, such as one that sends a
+notification or turns off the keyboard's backlight, and `general`'s other options (comments
+between them are left out). What you change on the page is written Lituus's way. To go
+back, put the `.bak` copy back in its place.
 
 ## Lock
 
 **Lock before suspending** locks the screen before the computer sleeps. **Lock screen** chooses
 among the ones installed of hyprlock, swaylock and gtklock. Both are kept in `hypridle.conf` too.
+
+With none of them installed, and no lock command of your own in `hypridle.conf`, nothing could
+lock: the card says so, the **Lock** time and **Lock before suspending** are greyed out, the lid
+doesn't offer **Lock**, and Lituus writes no lock to `hypridle.conf`.
 
 ## When the lid is closed
 
