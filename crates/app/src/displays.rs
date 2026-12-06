@@ -604,9 +604,13 @@ fn reload_for_workspaces(weak: &slint::Weak<MainWindow>, state: &mut State, safe
     });
 }
 
-/// The changed rules, in the order to apply them: monitors turned off last, so one stays on.
+/// The rules of `to` that differ from `from`'s for the same monitor, or that `from` has none for
+/// (a monitor that went away since: Hyprland keeps its rule for when it's back), in the order to
+/// apply them: monitors turned off last, so one stays on. By monitor, not by place: a hotplug or
+/// a move changes the order and the length of the list.
 fn changes(from: &[MonitorRule], to: &[MonitorRule]) -> Vec<MonitorRule> {
-    let mut changed: Vec<MonitorRule> = to.iter().zip(from).filter(|(t, f)| t != f).map(|(t, _)| t.clone()).collect();
+    let mut changed: Vec<MonitorRule> =
+        to.iter().filter(|t| from.iter().find(|f| f.output == t.output) != Some(*t)).cloned().collect();
     changed.sort_by_key(|r| r.disabled);
     changed
 }
@@ -866,7 +870,9 @@ fn revert(weak: &slint::Weak<MainWindow>, state: &mut State) {
         let (rules, ws, unbind, after) = reverting(state, &previous);
         // The file still has what was there before Apply.
         let safe = state.loaded && state.saved.as_deref() == Some(state.text(&previous).as_str());
-        state.edit = previous;
+        // The monitors there are now, in the page's order, each back at its rule from before.
+        state.edit =
+            state.live.iter().map(|l| previous.iter().find(|p| p.output == l.output).unwrap_or(l).clone()).collect();
         state.applied = None;
         state.ws_applied = after.clone();
         state.ws_edit = state.ws_before.take().unwrap_or_else(|| state.store.workspaces.clone());
@@ -2275,6 +2281,34 @@ mod tests {
         act(&w, &mut st, "revert-now", "", 0.0);
         assert!(!st.keep_pending());
         assert_eq!(st.edit, previous);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A monitor that drops out during the countdown (some do on a mode they can't show) still
+    /// gets its rule from before Apply back when the countdown ends: Hyprland keeps it for when
+    /// the monitor comes back. The rules are compared by monitor, not by place in the list.
+    #[test]
+    fn a_revert_after_the_changed_monitor_dropped_out_still_takes_it_back() {
+        let (mut st, dir) = state_in("revert-hotplug");
+        let w = weak();
+        let previous = st.live.clone();
+        let dp4 = st.monitors.iter().position(|m| m.name == "DP-4").unwrap();
+        act(&w, &mut st, "select", &dp4.to_string(), 0.0);
+        act(&w, &mut st, "rate", "1", 0.0);
+        act(&w, &mut st, "apply", "", 0.0);
+        assert!(st.keep_pending());
+        // DP-4 drops out: Hyprland's monitors are read again without it.
+        let without: Vec<Monitor> = fixture().into_iter().filter(|m| m.name != "DP-4").collect();
+        reread(&mut st, &without);
+        assert!(st.keep_pending());
+        let (rules, ..) = reverting(&st, &previous);
+        assert!(rules.contains(&previous[dp4]), "DP-4's rule from before Apply: {rules:?}");
+        // Nothing else changed, so nothing else is sent.
+        assert_eq!(rules.len(), 1, "{rules:?}");
+        // The page lists the monitors there are, each with its own rule.
+        act(&w, &mut st, "revert-now", "", 0.0);
+        assert_eq!(st.edit.len(), st.monitors.len());
+        assert!(st.edit.iter().zip(&st.monitors).all(|(r, m)| r.output == m.selector(&st.monitors)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
