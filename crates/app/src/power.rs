@@ -47,10 +47,43 @@ pub struct State {
     commands: Option<Sender<Command>>,
 }
 
+impl State {
+    /// The screen can lock (R8-4): a lock screen Lituus knows is installed, or hypridle.conf
+    /// locks with one of its own. Someone else's file may start one Lituus doesn't know, so it
+    /// isn't said to be unable to. The page, `act`, the file written and the lid's Lock all go by
+    /// this.
+    pub fn can_lock(&self) -> bool {
+        (self.idle_file && !self.idle.ours) || locks(&self.lockers, &self.idle)
+    }
+
+    /// The lid's choices: Lock only when something locks.
+    fn lid_choices(&self) -> &'static [&'static str] {
+        if self.can_lock() { &LID } else { &LID_WITHOUT_LOCK }
+    }
+}
+
+/// Lituus's hypridle.conf would lock: with a lock screen installed, or its own lock_cmd.
+fn locks(lockers: &[String], idle: &Idle) -> bool {
+    !lockers.is_empty() || idle.own_locker()
+}
+
+/// What's written to hypridle.conf: nothing that locks when nothing would (a lock time already
+/// set isn't written again), and the first lock screen installed when none is chosen yet.
+fn lockable(lockers: &[String], idle: Idle) -> Idle {
+    if !locks(lockers, &idle) {
+        return idle.without_lock();
+    }
+    match lockers.first() {
+        Some(first) if idle.locker.is_empty() && !idle.own_locker() => Idle { locker: first.clone(), ..idle },
+        _ => idle,
+    }
+}
+
 /// The idle times offered, in minutes; a time from someone's file that isn't one is added.
 const MINUTES: [u32; 12] = [1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120];
 /// The lid's choices, and the power button's.
 const LID: [&str; 3] = ["suspend", "lock", "nothing"];
+const LID_WITHOUT_LOCK: [&str; 2] = ["suspend", "nothing"];
 const KEY: [&str; 3] = ["suspend", "poweroff", "nothing"];
 /// Lituus's section of its Hyprland file.
 const SECTION: &str = "Power";
@@ -64,8 +97,7 @@ pub fn idle_path() -> PathBuf {
 pub fn read_files(state: &mut State, config: &crate::config::Config) {
     let text = std::fs::read_to_string(idle_path());
     state.idle_file = text.is_ok();
-    state.idle =
-        text.map(|t| hypridle::parse(&t)).unwrap_or_else(|_| Idle { locker: "hyprlock".into(), ..Idle::default() });
+    state.idle = text.map(|t| hypridle::parse(&t)).unwrap_or_default();
     state.hypridle = installed("hypridle");
     state.lockers = hypridle::LOCKERS.iter().filter(|l| installed(l)).map(|l| (*l).to_owned()).collect();
     state.backlight = std::fs::read_dir("/sys/class/backlight").is_ok_and(|mut d| d.next().is_some());
@@ -182,6 +214,8 @@ pub fn act(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, verb: &str
                 send(state, Command::ChargeLimit(limited.iter().map(|b| b.path.clone()).collect(), on));
             }
         }
+        // Nothing would lock: the page greys these out (R8-4).
+        "lock" | "lock-before-sleep" | "locker" if !state.can_lock() => {}
         "dim" | "lock" | "screens-off" | "suspend" => {
             let choices = time_choices(current(&state.idle, verb));
             let mut idle = state.idle.clone();
@@ -199,10 +233,11 @@ pub fn act(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, verb: &str
             }
         }
         "lid-battery" | "lid-plugged" | "lid-external" | "power-key" => {
+            let lid = state.lid_choices();
             let (choices, field): (&[&str], &mut String) = match verb {
-                "lid-battery" => (&LID, &mut state.lid_battery),
-                "lid-plugged" => (&LID, &mut state.lid_plugged),
-                "lid-external" => (&LID, &mut state.lid_external),
+                "lid-battery" => (lid, &mut state.lid_battery),
+                "lid-plugged" => (lid, &mut state.lid_plugged),
+                "lid-external" => (lid, &mut state.lid_external),
                 _ => (&KEY, &mut state.power_key),
             };
             let Some(choice) = choices.get(value as usize) else { return };
@@ -292,7 +327,7 @@ fn write_idle(state: &mut State, idle: Idle) {
         return;
     }
     let path = idle_path();
-    let text = hypridle::write(&idle, state.backlight);
+    let text = hypridle::write(&lockable(&state.lockers, idle), state.backlight);
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -662,9 +697,21 @@ pub fn view(state: &State) -> PowerView {
         v.profiles = model(["power-saver", "balanced", "performance"].iter().map(|a| s(profile_name(a))).collect());
         v.profile = -1;
     }
-    // When idle.
-    let idle = &state.idle;
-    v.idle_editable = !state.idle_file || idle.ours;
+    // When idle: what Lituus writes, so without anything that locks no lock is shown, also one
+    // the file still has (R8-4); someone else's file as it is.
+    let can_lock = state.can_lock();
+    let foreign = state.idle_file && !state.idle.ours;
+    let idle = &if foreign { state.idle.clone() } else { lockable(&state.lockers, state.idle.clone()) };
+    v.no_locker = !can_lock;
+    v.lock_with = s(if state.lockers.contains(&idle.locker) {
+        format!("With {}", idle.locker)
+    } else if idle.own_locker() {
+        "With your own lock command".to_owned()
+    } else {
+        "No lock screen installed".to_owned()
+    });
+    v.sleep_label = s(idle.sleep_label());
+    v.idle_editable = !foreign;
     v.hypridle = state.hypridle;
     v.backlight = state.backlight;
     for (verb, now, names, at) in [
@@ -709,9 +756,28 @@ pub fn view(state: &State) -> PowerView {
         choices.iter().position(|x| *x == c).map_or(0, |i| i as i32)
     };
     v.has_lid = snap.lid;
-    v.lid_battery = pick(&state.lid_battery, lid_choice(&logind.lid), &LID);
-    v.lid_plugged = pick(&state.lid_plugged, lid_choice(&logind.lid_external_power), &LID);
-    v.lid_external = pick(&state.lid_external, lid_choice(&logind.lid_docked), &LID);
+    // Without anything that locks, Lock isn't offered, and a lid set to lock does nothing.
+    let lid = state.lid_choices();
+    let lid_pick = |chosen: &str, logind_now: &'static str| {
+        let c = if chosen.is_empty() { logind_now } else { chosen };
+        // Lock, when nothing would lock, is what happens then: nothing.
+        let at = |x: &str| lid.iter().position(|o| *o == x);
+        at(c).or_else(|| at("nothing")).map_or(0, |i| i as i32)
+    };
+    v.lid_options = model(
+        lid.iter()
+            .map(|c| {
+                s(match *c {
+                    "suspend" => "Suspend",
+                    "lock" => "Lock",
+                    _ => "Nothing",
+                })
+            })
+            .collect(),
+    );
+    v.lid_battery = lid_pick(&state.lid_battery, lid_choice(&logind.lid));
+    v.lid_plugged = lid_pick(&state.lid_plugged, lid_choice(&logind.lid_external_power));
+    v.lid_external = lid_pick(&state.lid_external, lid_choice(&logind.lid_docked));
     v.power_key = pick(&state.power_key, key_choice(&logind.power_key), &KEY);
     let chosen_lid = !state.lid_battery.is_empty();
     let chosen_key = !state.power_key.is_empty();
@@ -838,7 +904,7 @@ mod tests {
 
     #[test]
     fn a_laptop_shows_its_battery_profile_devices_and_lid() {
-        let state = State { snapshot: Some(laptop()), ..State::default() };
+        let state = State { snapshot: Some(laptop()), lockers: vec!["hyprlock".into()], ..State::default() };
         let v = view(&state);
         assert_eq!((v.hero.name.as_str(), v.hero.meta.as_str()), ("64 %", "Charging · 2 h 10 min to full"));
         assert_eq!(v.hero.detail, "BAT0 · health 91 %");
@@ -976,6 +1042,54 @@ mod tests {
         snap.on_battery = true;
         let state = State { snapshot: Some(snap), ..State::default() };
         assert_eq!(view(&state).hero.meta, "On battery");
+    }
+
+    /// Without a lock screen nothing offers to lock, a lock time already set isn't shown or
+    /// written again, and the lid has no Lock (R8-4). Someone else's file, or one that locks with
+    /// its own lock_cmd, may well lock.
+    #[test]
+    fn without_a_lock_screen_nothing_offers_to_lock() {
+        let idle = Idle { lock: Some(300), lock_before_sleep: true, ours: true, ..Idle::default() };
+        let mut state =
+            State { hypridle: true, idle: idle.clone(), idle_file: true, snapshot: Some(laptop()), ..State::default() };
+        assert!(!state.can_lock());
+        let v = view(&state);
+        assert!(v.no_locker && !v.lock_before_sleep);
+        assert_eq!((v.lock, v.lock_text.as_str(), v.lock_with.as_str()), (0, "Never", "No lock screen installed"));
+        let options: Vec<String> = v.lid_options.iter().map(|o| o.to_string()).collect();
+        assert_eq!(options, ["Suspend", "Nothing"]);
+        // logind locks on the lid of this one: shown as Nothing, which is what happens.
+        state.snapshot.as_mut().unwrap().logind.as_mut().unwrap().lid = "lock".into();
+        assert_eq!(view(&state).lid_battery, 1);
+        // What's written has no lock at all.
+        let text = hypridle::write(&lockable(&state.lockers, idle.clone()), true);
+        assert!(!text.contains("lock"), "{text}");
+        // A lock screen installed: Lock again, with it.
+        state.lockers = vec!["swaylock".into()];
+        assert!(state.can_lock());
+        let v = view(&state);
+        assert!(!v.no_locker && v.lock_before_sleep);
+        assert_eq!(
+            (v.lock_text.as_str(), v.lock_with.as_str(), v.lid_options.row_count()),
+            ("After 5 min", "With swaylock", 3)
+        );
+        let text = hypridle::write(&lockable(&state.lockers, idle.clone()), true);
+        assert!(text.contains("lock_cmd = pidof swaylock || swaylock"), "{text}");
+        // Someone else's file isn't said to be unable to lock, nor is a file with its own lock_cmd.
+        let theirs = State { idle: Idle { ours: false, ..idle }, idle_file: true, ..State::default() };
+        assert!(theirs.can_lock());
+        let own = hypridle::parse(&format!("{}\ngeneral {{\n lock_cmd = waylock\n}}\n", hypridle::HEADER));
+        let own = State { idle: own, idle_file: true, ..State::default() };
+        assert!(own.can_lock());
+        assert_eq!(view(&own).lock_with, "With your own lock command");
+    }
+
+    /// A hypridle.conf that hibernates says so in its row (R7-5).
+    #[test]
+    fn a_file_that_hibernates_says_hibernate() {
+        let idle = hypridle::parse("listener {\n timeout = 1800\n on-timeout = systemctl hibernate\n}\n");
+        let v = view(&State { idle, idle_file: true, ..State::default() });
+        assert_eq!((v.sleep_label.as_str(), v.suspend_text.as_str()), ("Hibernate", "After 30 min"));
     }
 
     #[test]
