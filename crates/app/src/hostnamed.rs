@@ -78,15 +78,7 @@ pub fn network_name_problem(name: &str) -> Option<&'static str> {
 
 /// Why a call failed, in words.
 fn problem(e: zbus::Error) -> String {
-    match e {
-        zbus::Error::MethodError(name, _, _)
-            if name.as_str().ends_with("NotAuthorized") || name.as_str().contains("Interactive") =>
-        {
-            "The admin password wasn't given, so the names stay as they were.".into()
-        }
-        zbus::Error::MethodError(_, Some(text), _) => text,
-        other => other.to_string(),
-    }
+    crate::polkit::problem(e, "the names stay as they were")
 }
 
 /// Whether hostnamed answers on this bus.
@@ -141,6 +133,24 @@ mod tests {
         assert!(network_name_problem("-orbis").is_some());
         assert!(network_name_problem("a.b").is_some());
         assert!(network_name_problem("").is_some());
+    }
+
+    /// The password prompt closed without the password: systemd answers AccessDenied, which the
+    /// dialog showed as "Access denied"; with no prompt to ask, InteractiveAuthorizationRequired,
+    /// which it called a password not given (R10-3).
+    #[test]
+    fn polkit_refusals_say_what_happened() {
+        let refusal = |name: &str, text: &str| {
+            let call = zbus::Message::method_call(PATH, "SetStaticHostname").unwrap().build(&()).unwrap();
+            zbus::Error::MethodError(zbus::names::OwnedErrorName::try_from(name).unwrap(), Some(text.to_owned()), call)
+        };
+        let dismissed = problem(refusal("org.freedesktop.DBus.Error.AccessDenied", "Access denied"));
+        assert!(dismissed.starts_with("The password wasn't given"), "{dismissed}");
+        let no_prompt = problem(refusal(
+            "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired",
+            "Interactive authentication required.",
+        ));
+        assert!(no_prompt.starts_with("No password prompt is running"), "{no_prompt}");
     }
 
     #[test]

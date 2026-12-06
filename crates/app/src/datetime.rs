@@ -158,7 +158,7 @@ fn read_all() -> Read {
         languages: iso_names(&iso("iso_639-3.json"), "639-3"),
         countries: iso_names(&iso("iso_3166-1.json"), "3166-1"),
         zones: zones(&zone),
-        agent: agent_running(),
+        agent: crate::polkit::agent_running(),
         clock,
         locale,
     }
@@ -513,28 +513,6 @@ fn days(y: i64, m: u32, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// A polkit agent runs for this user: hyprpolkitagent, polkit-gnome, KDE's, lxqt-policykit, soteria…
-pub(crate) fn agent_running() -> bool {
-    let me = std::fs::metadata("/proc/self").map(|m| std::os::unix::fs::MetadataExt::uid(&m)).ok();
-    let Ok(dir) = std::fs::read_dir("/proc") else { return false };
-    dir.flatten().any(|e| {
-        e.file_name().to_str().is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
-            && std::fs::metadata(e.path()).map(|m| std::os::unix::fs::MetadataExt::uid(&m)).ok() == me
-            && std::fs::read_to_string(e.path().join("cmdline"))
-                .ok()
-                .and_then(|c| c.split('\0').next().map(str::to_owned))
-                .is_some_and(|c| is_agent(&c))
-    })
-}
-
-/// A program's path or name that is a polkit agent.
-fn is_agent(program: &str) -> bool {
-    let name = program.rsplit('/').next().unwrap_or(program).to_ascii_lowercase();
-    // COSMIC's agent is its OSD: without it in this list, its users would find the page greyed out.
-    (name.contains("polkit") || name.contains("policykit") || name == "soteria" || name == "cosmic-osd")
-        && name != "polkitd"
-}
-
 // ---- locales -------------------------------------------------------------------------------------
 
 /// A category's locale in localed's settings: the category's own, else LANG's.
@@ -592,15 +570,7 @@ fn formats_name(locale: &str, read: &Read) -> String {
 
 /// Why a call failed, in words.
 fn problem(e: zbus::Error) -> String {
-    match e {
-        zbus::Error::MethodError(name, _, _)
-            if name.as_str().ends_with("NotAuthorized") || name.as_str().contains("Interactive") =>
-        {
-            "The password wasn't given, so nothing changed.".into()
-        }
-        zbus::Error::MethodError(_, Some(text), _) => text,
-        other => other.to_string(),
-    }
+    crate::polkit::problem(e, "nothing changed")
 }
 
 /// A change to timedated or localed, on a thread; then the page is read again, or says why not.
@@ -1001,19 +971,37 @@ mod tests {
         assert_eq!(parse_change(zdump, days(2026, 5, 1) * 86_400), Some((false, 25, "October")));
     }
 
+    /// A service's answer to a change: the error `name` with its `text`.
+    fn refusal(name: &str, text: &str) -> zbus::Error {
+        let call = zbus::Message::method_call(TIMEDATE_PATH, "SetTimezone").unwrap().build(&()).unwrap();
+        zbus::Error::MethodError(zbus::names::OwnedErrorName::try_from(name).unwrap(), Some(text.to_owned()), call)
+    }
+
+    /// What systemd answers when polkit refuses (R10-3): AccessDenied when the password prompt was
+    /// closed without the password (shown as "Access denied"), InteractiveAuthorizationRequired
+    /// when there was no prompt to ask with (said to be a password not given).
     #[test]
-    fn typed_dates_times_and_agents() {
+    fn polkit_refusals_say_what_happened() {
+        assert_eq!(
+            problem(refusal("org.freedesktop.DBus.Error.AccessDenied", "Access denied")),
+            "The password wasn't given, so nothing changed."
+        );
+        let no_prompt = problem(refusal(
+            "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired",
+            "Interactive authentication required.",
+        ));
+        assert!(no_prompt.starts_with("No password prompt is running"), "{no_prompt}");
+        let other = problem(refusal("org.freedesktop.DBus.Error.InvalidArgs", "Invalid or unknown time zone 'Mars'"));
+        assert_eq!(other, "Invalid or unknown time zone 'Mars'");
+    }
+
+    #[test]
+    fn typed_dates_and_times() {
         assert_eq!(parse_date("2026-11-25"), Some((2026, 11, 25)));
         assert_eq!(parse_date("25.11.2026"), Some((2026, 11, 25)));
         assert_eq!(parse_date("2026-13-01"), None);
         assert_eq!(parse_date("tomorrow"), None);
         assert_eq!(parse_clock("14:32"), Some((14, 32)));
         assert_eq!(parse_clock("24:00"), None);
-        assert!(is_agent("/usr/lib/hyprpolkitagent/hyprpolkitagent"));
-        assert!(is_agent("/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1"));
-        assert!(is_agent("lxqt-policykit-agent"));
-        assert!(is_agent("/usr/bin/cosmic-osd"));
-        assert!(!is_agent("/usr/lib/polkit-1/polkitd"));
-        assert!(!is_agent("firefox"));
     }
 }

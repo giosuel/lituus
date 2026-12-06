@@ -139,7 +139,7 @@ fn read_all(probe: bool) -> Read {
     let mut r = Read {
         installed: lituus_print::installed(),
         elsewhere: lituus_print::elsewhere(),
-        agent: probe && crate::datetime::agent_running(),
+        agent: probe && crate::polkit::agent_running(),
         offset: local_offset(),
         now: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -304,7 +304,9 @@ enum Change {
 
 fn problem(e: &Error, through_helper: bool) -> String {
     match e {
-        Error::NotAllowed(_) if through_helper => "The password wasn't given, so nothing changed.".into(),
+        // cups-pk-helper's refusal: polkit's error name, or its own text.
+        Error::NotAllowed(why) if through_helper => crate::polkit::refusal(why, "nothing changed")
+            .unwrap_or_else(|| crate::polkit::not_given("nothing changed")),
         Error::NotAllowed(_) => {
             "Only CUPS's administrators can change printers. With cups-pk-helper you can, with your password.".into()
         }

@@ -31,6 +31,7 @@ mod notify;
 mod openconnect;
 mod openvpn;
 mod palette;
+mod polkit;
 mod portal;
 mod power;
 mod printers;
