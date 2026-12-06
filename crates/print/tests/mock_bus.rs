@@ -150,6 +150,47 @@ async fn cupsds_signals_are_changes() {
     assert!(matches!(got, Ok(Some(()))), "{got:?}");
 }
 
+/// Avahi installed but not started, as on Arch (it comes with CUPS; its bus name can be activated,
+/// but the unit behind it isn't enabled): the name is activatable, yet nothing answers. That isn't
+/// "running", and the Add dialog must say how to start it (R1-3).
+#[tokio::test]
+async fn avahi_that_cant_be_started_isnt_running() {
+    if std::env::var("LITUUS_DBUSMOCK").as_deref() != Ok("1") {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("lituus-print-avahi-off-{}", std::process::id()));
+    let services = dir.join("services");
+    std::fs::create_dir_all(&services).unwrap();
+    std::fs::write(
+        services.join("org.freedesktop.Avahi.service"),
+        "[D-BUS Service]\nName=org.freedesktop.Avahi\nExec=/bin/false\n",
+    )
+    .unwrap();
+    let config = format!(
+        "<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><servicedir>{}</servicedir>\
+         <policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/>\
+         <allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>",
+        services.display()
+    );
+    std::fs::write(dir.join("bus.conf"), config).unwrap();
+    let mut daemon = Command::new("dbus-daemon")
+        .arg(format!("--config-file={}", dir.join("bus.conf").display()))
+        .args(["--nofork", "--print-address=1"])
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("dbus-daemon runs");
+    let mut line = String::new();
+    BufReader::new(daemon.stdout.take().unwrap()).read_line(&mut line).await.unwrap();
+    let conn = zbus::connection::Builder::address(line.trim()).unwrap().build().await.unwrap();
+    // The bus offers to start it, as Arch's does.
+    let dbus = zbus::fdo::DBusProxy::new(&conn).await.unwrap();
+    let names = dbus.list_activatable_names().await.unwrap();
+    assert!(names.iter().any(|n| n.as_str() == "org.freedesktop.Avahi"), "{names:?}");
+    assert!(!lituus_print::avahi::running(&conn).await);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A mock Avahi: ServiceBrowserPrepare gives a browser whose Start announces one printer.
 #[tokio::test]
 async fn avahi_finds_printers_and_resolves_them() {

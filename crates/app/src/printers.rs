@@ -531,9 +531,10 @@ fn open_add(weak: &slint::Weak<MainWindow>, state: &mut State) {
                 post(&weak, Box::new(|a: &mut Add| (a.avahi, a.searching) = (Some(false), false)));
                 return;
             };
-            let running = avahi::running(&conn).await;
-            post(&weak, Box::new(move |a: &mut Add| a.avahi = Some(running)));
-            let events = if running { avahi::browse(&conn).await.ok() } else { None };
+            // "On" only once it's being browsed: an Avahi that can't be, finds nothing.
+            let events = if avahi::running(&conn).await { avahi::browse(&conn).await.ok() } else { None };
+            let on = events.is_some();
+            post(&weak, Box::new(move |a: &mut Add| a.avahi = Some(on)));
             let Some(mut events) = events else {
                 post(&weak, Box::new(|a: &mut Add| a.searching = false));
                 return;
