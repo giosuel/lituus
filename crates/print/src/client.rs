@@ -543,6 +543,9 @@ pub fn address(typed: &str) -> Option<(String, String, u16)> {
     let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
         let (h, after) = v6.split_once(']')?;
         (h.to_string(), after.strip_prefix(':').map(|p| p.parse().ok()).unwrap_or(Some(631))?)
+    } else if authority.matches(':').count() > 1 {
+        // An IPv6 address typed without its brackets: all of it is the host.
+        (authority.to_string(), 631)
     } else {
         match authority.rsplit_once(':') {
             Some((h, p)) => (h.to_string(), p.parse().ok()?),
@@ -705,6 +708,9 @@ mod tests {
             Some(("ipps://p.local/ipp/print".into(), "p.local".into(), 631))
         );
         assert_eq!(address("[fe80::1]"), Some(("ipp://[fe80::1]/ipp/print".into(), "fe80::1".into(), 631)));
+        // An IPv6 address typed bare: its last group isn't a port (R1-6).
+        assert_eq!(address("2001:db8::2"), Some(("ipp://[2001:db8::2]/ipp/print".into(), "2001:db8::2".into(), 631)));
+        assert_eq!(address("fe80::1/ipp/print"), Some(("ipp://[fe80::1]/ipp/print".into(), "fe80::1".into(), 631)));
         assert_eq!(address("http://x"), None);
         assert_eq!(address("a b"), None);
         assert_eq!(address(""), None);
