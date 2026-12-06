@@ -75,7 +75,8 @@ impl AcceptFrom {
     }
 }
 
-/// "Always accept" goes up to this size: a larger file is asked about all the same (S2-8).
+/// "Always accept" goes up to this size: a larger file, or one whose size the sender didn't
+/// give, is asked about all the same (S2-8, R5-2).
 const ALWAYS_UP_TO: u64 = 1 << 30;
 
 /// What becomes of a file a device pushes.
@@ -91,10 +92,10 @@ enum Decision {
 /// Only a device paired with this computer, and not blocked, may send files (D-91; the Fable
 /// review's S1-2): from any other device nearby, a push is refused. An unknown (empty) address
 /// is never paired, and never always accepted (S1-3). `always`: the sender is on the list.
-fn decide(paired: bool, always: bool, address: &str, size: u64) -> Decision {
+fn decide(paired: bool, always: bool, address: &str, size: Option<u64>) -> Decision {
     if !paired || address.is_empty() {
         Decision::Refuse
-    } else if always && size <= ALWAYS_UP_TO {
+    } else if always && size.is_some_and(|n| n <= ALWAYS_UP_TO) {
         Decision::Take
     } else {
         Decision::Ask
@@ -119,7 +120,8 @@ pub struct Incoming {
     pub device: String,
     pub address: String,
     pub name: String,
-    pub size: u64,
+    /// As the sender said, if it did.
+    pub size: Option<u64>,
     pub kind: String,
     /// Where it goes, as shown.
     pub folder: String,
@@ -293,10 +295,17 @@ pub fn spawn(weak: slint::Weak<MainWindow>, always: Vec<String>) {
                                 }
                                 let list = sending.clone();
                                 post(&weak, move |s| if let Some(sending) = &mut s.sending { sending.transfers = list; });
-                            } else if let Some(status) = status
-                                && let Some(note) = receiving.ended(&transfer, &status, &downloads())
-                            {
-                                post(&weak, move |s| s.note = Some(note));
+                            } else {
+                                // More than the sender said: stopped, rather than left to fill
+                                // the disk. It ends as "error", and its file is cleared away (R5-2).
+                                if transferred.is_some_and(|n| receiving.overrun(&transfer, n)) {
+                                    let _ = obex.cancel(&transfer).await;
+                                }
+                                if let Some(status) = status
+                                    && let Some(note) = receiving.ended(&transfer, &status, &downloads())
+                                {
+                                    post(&weak, move |s| s.note = Some(note));
+                                }
                             }
                         }
                     },
@@ -419,8 +428,8 @@ struct Received {
     /// Where obexd writes it.
     path: PathBuf,
     name: String,
-    /// As the sender said; 0 if it didn't.
-    size: u64,
+    /// As the sender said, if it did.
+    size: Option<u64>,
     /// Since when its transfer is gone.
     gone: Option<Instant>,
 }
@@ -462,6 +471,12 @@ impl Receiving {
         list
     }
 
+    /// Whether a transfer's file came past the size its sender gave. obexd writes whatever comes,
+    /// so this is what holds a sender to its size, and "Always accept" to 1 GB (R5-2).
+    fn overrun(&self, transfer: &str, transferred: u64) -> bool {
+        self.files.iter().find(|f| f.transfer == transfer).and_then(|f| f.size).is_some_and(|size| transferred > size)
+    }
+
     /// A transfer's status changed. A device's files come one after another over one transfer,
     /// each with its own end: "complete" or "error" ends the first file still waiting on it.
     fn ended(&mut self, transfer: &str, status: &str, downloads: &Path) -> Option<String> {
@@ -488,7 +503,7 @@ impl Receiving {
             if now.duration_since(*f.gone.get_or_insert(now)) < GONE {
                 return note;
             }
-            let ok = std::fs::metadata(&f.path).is_ok_and(|m| m.len() > 0 && (f.size == 0 || m.len() == f.size));
+            let ok = std::fs::metadata(&f.path).is_ok_and(|m| m.len() > 0 && f.size.is_none_or(|n| m.len() == n));
             note = Some(self.settle(i, ok, downloads));
         }
         note
@@ -663,7 +678,8 @@ pub fn view(state: &State) -> FilesView {
         v.incoming = true;
         v.in_title = format!("{} wants to send you a file", i.device).into();
         v.in_name = safe_name(&i.name).into();
-        v.in_meta = format!("{} · {}", kind(&i.kind, &i.name), size(i.size)).into();
+        let bytes = i.size.map_or_else(|| "size unknown".to_owned(), size);
+        v.in_meta = format!("{} · {}", kind(&i.kind, &i.name), bytes).into();
         v.in_folder = i.folder.as_str().into();
         v.in_always_label = format!("Always accept files from {}", i.device).into();
         v.in_always = state.always;
@@ -685,12 +701,44 @@ mod tests {
     #[test]
     fn only_paired_devices_send_files() {
         let always = AcceptFrom::new(vec!["AA:BB:CC:DD:EE:FF".to_owned(), String::new()], None);
-        let decide = |paired, address: &str, size| decide(paired, always.has(address), address, size);
+        let decide = |paired, address: &str, size| decide(paired, always.has(address), address, Some(size));
         assert_eq!(decide(false, "AA:BB:CC:DD:EE:FF", 10), Decision::Refuse);
         assert_eq!(decide(true, "aa:bb:cc:dd:ee:ff", 10), Decision::Take);
         assert_eq!(decide(true, "AA:BB:CC:DD:EE:FF", 2 << 30), Decision::Ask);
         assert_eq!(decide(true, "11:22:33:44:55:66", 10), Decision::Ask);
         assert_eq!(decide(true, "", 10), Decision::Refuse);
+    }
+
+    /// A file whose size the sender didn't give (OBEX's length is optional) is asked about, even
+    /// from a device files are always accepted from: "up to 1 GB" can't be told (R5-2).
+    #[test]
+    fn a_file_of_unknown_size_is_asked_about() {
+        assert_eq!(decide(true, true, "AA:BB:CC:DD:EE:FF", None), Decision::Ask);
+        assert_eq!(decide(true, true, "AA:BB:CC:DD:EE:FF", Some(0)), Decision::Take);
+        let state = State {
+            incoming: Some(Incoming {
+                device: "Pixel 8".into(),
+                address: "AA".into(),
+                name: "a.bin".into(),
+                ..Incoming::default()
+            }),
+            ..State::default()
+        };
+        assert_eq!(view(&state).in_meta, "BIN file · size unknown");
+    }
+
+    /// A device that sends more than the size it gave is stopped rather than left to fill the
+    /// disk; one that gave none was accepted as it is (R5-2).
+    #[test]
+    fn a_file_larger_than_said_is_stopped() {
+        let t = "/org/bluez/obex/server/session1/transfer0";
+        let mut r = Receiving::default();
+        r.files.push(received(t, Path::new("/nowhere/a.jpg"), 3000));
+        assert!(!r.overrun(t, 3000));
+        assert!(r.overrun(t, 3001));
+        assert!(!r.overrun("/org/bluez/obex/server/session2/transfer0", 1 << 40), "another device's transfer");
+        r.files[0].size = None;
+        assert!(!r.overrun(t, 1 << 40));
     }
 
     /// The list is turned on and off by address, in any case, saved only when it changes, and
@@ -785,7 +833,7 @@ mod tests {
                 device: "Pixel 8".into(),
                 address: "AA".into(),
                 name: "../PXL_1.jpg".into(),
-                size: 3_565_158,
+                size: Some(3_565_158),
                 kind: "image/jpeg".into(),
                 folder: "~/Téléchargements".into(),
             }),
@@ -801,7 +849,7 @@ mod tests {
     /// A file being received, accepted into `path`.
     fn received(transfer: &str, path: &Path, size: u64) -> Received {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        Received { transfer: transfer.into(), path: path.into(), name, size, gone: None }
+        Received { transfer: transfer.into(), path: path.into(), name, size: Some(size), gone: None }
     }
 
     /// obexd's folder and a Downloads folder, for one test.
@@ -946,7 +994,10 @@ mod tests {
         i_slint_backend_testing::init_no_event_loop();
         let window = MainWindow::new().unwrap();
         assert!(!window.window().is_visible());
-        ask(&window, Incoming { address: "AA".into(), name: "PXL_1.jpg".into(), size: 3000, ..Incoming::default() });
+        ask(
+            &window,
+            Incoming { address: "AA".into(), name: "PXL_1.jpg".into(), size: Some(3000), ..Incoming::default() },
+        );
         assert!(window.window().is_visible(), "the question waits in a hidden window");
         assert!(window.get_files().incoming);
     }

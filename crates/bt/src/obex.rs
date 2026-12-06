@@ -52,7 +52,9 @@ impl Transfer {
 pub struct IncomingFile {
     pub transfer: String,
     pub name: String,
-    pub size: u64,
+    /// As the sender said; `None` when it didn't (OBEX's length is optional, and obexd then
+    /// has no Size). Nothing makes the sender keep to it: see the app's `Receiving::overrun`.
+    pub size: Option<u64>,
     /// A MIME type, when the sender gave one.
     pub kind: String,
     /// The sender's Bluetooth address.
@@ -347,7 +349,7 @@ async fn authorize(obex: Obex, message: Message, events: mpsc::UnboundedSender<O
     let file = IncomingFile {
         transfer: transfer.to_string(),
         name: text("Name"),
-        size: props.get("Size").and_then(|v| u64::try_from(v.clone()).ok()).unwrap_or(0),
+        size: props.get("Size").and_then(|v| u64::try_from(v.clone()).ok()),
         kind: text("Type"),
         address: obex.sender_address(&session).await,
         cache: obex.cache.clone(),

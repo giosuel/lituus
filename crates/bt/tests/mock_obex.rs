@@ -120,7 +120,7 @@ async fn sends_and_receives_files() {
     obex.register_agent().await.unwrap();
     push(&conn, "../PXL_1.jpg", 3000);
     let file = pushed(&mut events).await;
-    assert_eq!((file.name.as_str(), file.size, file.address.as_str()), ("../PXL_1.jpg", 3000, PHONE));
+    assert_eq!((file.name.as_str(), file.size, file.address.as_str()), ("../PXL_1.jpg", Some(3000), PHONE));
     let transfer = file.transfer.clone();
     let path = file.accept("../PXL_1.jpg").unwrap();
     assert_eq!(ended(&mut events, &transfer).await, "complete");
