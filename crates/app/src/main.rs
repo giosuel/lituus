@@ -2552,6 +2552,16 @@ async fn tell_keyring(weak: slint::Weak<MainWindow>, keyrings: secrets::Keyrings
     });
 }
 
+/// Opens the editor and brings the window up for it. The editor opens later than the click that
+/// asked for it (after a round trip to NetworkManager), so an Enterprise network chosen in the tray
+/// menu or the quick popup would otherwise wait in the hidden window.
+fn open_editor(window: &MainWindow, open: impl FnOnce(&mut App)) {
+    APP.with(|app| open(&mut app.borrow_mut()));
+    hide_quick();
+    show_for_question(window);
+    render(window);
+}
+
 /// Brings the window up for a question only the user can answer (a Wi-Fi password, pairing a
 /// device, a file a device sends). Started in the background, or closed to the tray, nobody would
 /// see it, and what's waiting for the answer gives up.
@@ -2653,20 +2663,17 @@ async fn run(
             let zones = client.firewall_zones().await;
             let (path, new) = (connection.clone(), *new);
             let _ = weak.upgrade_in_event_loop(move |window| {
-                APP.with(|app| editing::open(&mut app.borrow_mut(), path, settings, zones, new, extras));
-                render(&window);
+                open_editor(&window, |app| editing::open(app, path, settings, zones, new, extras));
             });
             return Ok(None);
         }
         NewEnterprise { ssid, suite_b } => {
-            let settings = editor::enterprise_settings(ssid, *suite_b, &secrets::new_uuid());
             let zones = client.firewall_zones().await;
+            let (ssid, suite_b) = (ssid.clone(), *suite_b);
             let _ = weak.upgrade_in_event_loop(move |window| {
-                // Like an imported file: new, but filled in already.
-                APP.with(|app| {
-                    editing::open(&mut app.borrow_mut(), None, settings, zones, None, editing::Extras::default())
-                });
-                render(&window);
+                // A new Wi-Fi connection, with the network's name and security filled in.
+                let form = editor::enterprise_form(&ssid, suite_b);
+                open_editor(&window, |app| editing::open_new(app, editor::Kind::Wifi, form, zones));
             });
             return Ok(None);
         }
@@ -2719,10 +2726,9 @@ async fn run(
             }
             return Ok(None);
         }
-        SaveConnection { path, settings, secret, reapply, ports } => {
+        SaveConnection { path, settings, keyring, reapply, ports } => {
             let result =
-                save_connection(client, keyrings, path.as_deref(), &settings.0, secret.as_ref(), reapply.as_ref())
-                    .await;
+                save_connection(client, keyrings, weak, path.as_deref(), &settings.0, keyring, reapply.as_ref()).await;
             let result = match (result, ports) {
                 (Ok((path, saved)), Some(plan)) => {
                     save_ports(client, &saved, plan).await.map(|added| (path, saved, added))
@@ -2916,7 +2922,7 @@ async fn run(
                     None => {
                         join.storage = lituus_nm::Storage::System;
                         let name = String::from_utf8_lossy(&join.ssid).into_owned();
-                        notice(weak, &no_keyring_note(&name));
+                        notice(weak, &no_keyring_note(&name, true));
                     }
                 }
             }
@@ -3037,9 +3043,10 @@ fn signing_in(weak: &slint::Weak<MainWindow>, uuid: String, on: bool) {
 const OPENVPN_MISSING: &str = "OpenVPN needs NetworkManager's OpenVPN plugin: networkmanager-openvpn on Arch, network-manager-openvpn on Debian and Ubuntu, NetworkManager-openvpn on Fedora. Install it, then try again.";
 
 /// "For me only" with no keyring answering: where the password went instead.
-fn no_keyring_note(network: &str) -> String {
+fn no_keyring_note(network: &str, yours_alone: bool) -> String {
+    let still = if yours_alone { " The connection is still yours alone." } else { "" };
     format!(
-        "No keyring answered, so NetworkManager keeps the password for {network}, readable by administrators. The connection is still yours alone."
+        "No keyring answered, so NetworkManager keeps the password for {network}, readable by administrators.{still}"
     )
 }
 
@@ -3145,12 +3152,9 @@ async fn import_file(client: &lituus_nm::Client, weak: &slint::Weak<MainWindow>)
     };
     let zones = client.firewall_zones().await;
     let _ = weak.upgrade_in_event_loop(move |window| {
-        APP.with(|app| {
-            // An OpenVPN file's certificates are on disk already: they go if it isn't saved.
-            let extras = editing::Extras { banner, import: (!looks_wireguard).then_some(uuid), ..Default::default() };
-            editing::open(&mut app.borrow_mut(), None, settings, zones, None, extras)
-        });
-        render(&window);
+        // An OpenVPN file's certificates are on disk already: they go if it isn't saved.
+        let extras = editing::Extras { banner, import: (!looks_wireguard).then_some(uuid), ..Default::default() };
+        open_editor(&window, |app| editing::open(app, None, settings, zones, None, extras));
     });
 }
 
@@ -3174,11 +3178,8 @@ async fn import_saml(client: &lituus_nm::Client, weak: &slint::Weak<MainWindow>,
         let banner = format!("Imported from openconnect-saml ({file})");
         let zones = client.firewall_zones().await;
         let _ = weak.upgrade_in_event_loop(move |window| {
-            APP.with(|app| {
-                let extras = editing::Extras { banner, ..Default::default() };
-                editing::open(&mut app.borrow_mut(), None, settings, zones, None, extras)
-            });
-            render(&window);
+            let extras = editing::Extras { banner, ..Default::default() };
+            open_editor(&window, |app| editing::open(app, None, settings, zones, None, extras));
         });
         return;
     }
@@ -3233,9 +3234,10 @@ async fn save_ports(
 async fn save_connection(
     client: &lituus_nm::Client,
     keyrings: &secrets::Keyrings,
+    weak: &slint::Weak<MainWindow>,
     path: Option<&str>,
     settings: &lituus_nm::Settings,
-    secret: Option<&editing::KeyringSecret>,
+    keyring: &secrets::KeyringChanges,
     reapply: Option<&(String, Option<String>)>,
 ) -> Result<(String, lituus_nm::Settings), String> {
     let explain = |e: lituus_nm::Error| {
@@ -3247,21 +3249,35 @@ async fn save_connection(
         other => format!("Couldn't save: {other}."),
     }
     };
-    if let Some((uuid, key, name, password)) = secret {
-        match keyrings.get().await {
-            Some(keyring) => {
-                let entry = lituus_keyring::Entry { uuid, setting: secrets::WIFI_SECURITY, key };
-                keyring
-                    .store(entry, name, password)
-                    .await
-                    .map_err(|e| format!("The keyring didn't take the password ({e})."))?;
-            }
-            None => return Err("No keyring is running for \"for me only\". Pick \"All users\" or start one.".into()),
+    let mut settings = settings.clone();
+    let mut changes = keyring.clone();
+    let text = |key: &str| {
+        settings.get("connection").and_then(|c| c.get(key)).and_then(|v| <&str>::try_from(&**v).ok()).map(str::to_owned)
+    };
+    let (uuid, name) = (text("uuid").unwrap_or_default(), text("id").unwrap_or_default());
+    let touched = !changes.store.is_empty() || !changes.handed_over.is_empty() || !changes.stale.is_empty();
+    let keyring = if touched { keyrings.get().await } else { None };
+    // What an agent keeps from now on goes to the keyring first, where NetworkManager asks for it
+    // when it connects, right after the save.
+    if let Some(keyring) = &keyring {
+        for (setting, key, value) in &changes.store {
+            let entry = lituus_keyring::Entry { uuid: &uuid, setting, key };
+            keyring
+                .store(entry, &name, value)
+                .await
+                .map_err(|e| format!("The keyring didn't take the password ({e})."))?;
         }
+    } else if changes.without_keyring(&mut settings) {
+        // No keyring: NetworkManager keeps it, as when joining a network (S1-8), and it's said.
+        let yours_alone = settings
+            .get("connection")
+            .and_then(|c| c.get("permissions"))
+            .and_then(|v| <Vec<String>>::try_from(v.try_clone().ok()?).ok())
+            .is_some_and(|p| !p.is_empty());
+        notice(weak, &no_keyring_note(&name, yours_alone));
     }
     let path = match path {
         Some(path) => {
-            let mut settings = settings.clone();
             // A new WireGuard private key replaces every saved secret: put the pre-shared keys
             // back with it. Without one, the update carries no secret and NetworkManager keeps
             // them all.
@@ -3279,8 +3295,18 @@ async fn save_connection(
             client.update(path, &settings).await.map_err(explain)?;
             path.to_owned()
         }
-        None => client.add(settings).await.map_err(explain)?,
+        None => client.add(&settings).await.map_err(explain)?,
     };
+    // What an agent kept before and doesn't now ("Ask each time", or NetworkManager keeps it)
+    // mustn't stay behind in the keyring, where it would still be found.
+    if let Some(keyring) = &keyring {
+        for (setting, key) in &changes.stale {
+            let entry = lituus_keyring::Entry { uuid: &uuid, setting, key };
+            if let Err(error) = keyring.forget(entry).await {
+                eprintln!("lituus: couldn't delete an old password of {name}: {error}");
+            }
+        }
+    }
     // Up already: apply it there too, or reconnect when that isn't possible.
     if let Some((_, Some(device))) = reapply
         && client.reapply(device).await.is_err()
