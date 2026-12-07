@@ -622,26 +622,7 @@ fn on_tray(window: &MainWindow, event: tray::Event) {
     match event {
         tray::Event::Activate => toggle_quick(window),
         tray::Event::Connect(id) | tray::Event::Toggle(id) => {
-            update(&weak, |app| {
-                let Some(snap) = &app.snapshot else { return };
-                let q = quick::build(Some(snap), app.quick.airplane, &app.signing_in);
-                let page = if id.starts_with("wifi:") { "wifi" } else { "vpn" };
-                let action = if id.starts_with("wifi:") {
-                    if q.networks.iter().any(|n| n.id == id && n.active) {
-                        return;
-                    }
-                    "connect"
-                } else if id.strip_prefix("conn:").is_some_and(|uuid| app.signing_in.iter().any(|u| u == uuid)) {
-                    "cancel-sign-in"
-                } else if q.vpns.iter().any(|v| v.id == id && v.on) {
-                    "disconnect"
-                } else {
-                    "connect"
-                };
-                go(app, page);
-                app.ui.selected = Some(id);
-                act(app, action);
-            });
+            update(&weak, |app| quick_act(app, &id));
             // A password to type, or something to confirm: that's the window's job.
             if APP.with(|app| {
                 let app = app.borrow();
@@ -667,6 +648,34 @@ fn on_tray(window: &MainWindow, event: tray::Event) {
         tray::Event::Quit => {
             let _ = slint::quit_event_loop();
         }
+    }
+}
+
+/// A network's or a VPN's row in the tray menu or the quick popup: connect it, disconnect a VPN
+/// that's on, or cancel its sign-in. The window stays on its page, search and all; it goes to the
+/// row only for what it has to show: a password to type, or something to confirm.
+fn quick_act(app: &mut App, id: &str) {
+    let Some(snap) = &app.snapshot else { return };
+    let q = quick::build(Some(snap), app.quick.airplane, &app.signing_in);
+    let wifi = id.starts_with("wifi:");
+    let action = if wifi {
+        if q.networks.iter().any(|n| n.id == id && n.active) {
+            return;
+        }
+        "connect"
+    } else if id.strip_prefix("conn:").is_some_and(|uuid| app.signing_in.iter().any(|u| u == uuid)) {
+        "cancel-sign-in"
+    } else if q.vpns.iter().any(|v| v.id == id && v.on) {
+        "disconnect"
+    } else {
+        "connect"
+    };
+    act_on(app, id, action);
+    if app.dialog.is_some() || app.confirm.is_some() {
+        let attempt = app.attempt.clone();
+        go(app, if wifi { "wifi" } else { "vpn" });
+        app.ui.selected = Some(id.to_owned());
+        app.attempt = attempt;
     }
 }
 
@@ -726,11 +735,7 @@ fn toggle_quick(window: &MainWindow) {
                     && APP.with(|app| app.borrow().quick.networks.iter().any(|n| n.id == id.as_str() && n.active))
                 {
                     // The connected network: Disconnect, as in its details.
-                    update(&main, |app| {
-                        go(app, "wifi");
-                        app.ui.selected = Some(id.to_string());
-                        act(app, "disconnect");
-                    });
+                    update(&main, |app| act_on(app, &id, "disconnect"));
                 } else if id.starts_with("wifi:") {
                     on_tray(&window, tray::Event::Connect(id.into()));
                 } else {
@@ -1711,7 +1716,14 @@ fn accept_dialog(app: &mut App, (name, security, password, storage, autoconnect)
 
 /// A details button (or Enter, for "connect") on the selected row.
 fn act(app: &mut App, action: &str) {
-    let (Some(snapshot), Some(selected)) = (app.snapshot.as_ref(), app.ui.selected.as_deref()) else { return };
+    if let Some(selected) = app.ui.selected.clone() {
+        act_on(app, &selected, action);
+    }
+}
+
+/// `act` on row `selected`, which needn't be on the page shown (the quick popup's rows).
+fn act_on(app: &mut App, selected: &str, action: &str) {
+    let Some(snapshot) = app.snapshot.as_ref() else { return };
     // Its sign-in window is open: Enter, the popup and the tray don't open a second one.
     if action == "connect"
         && selected.strip_prefix("conn:").is_some_and(|uuid| app.signing_in.iter().any(|u| u == uuid))
@@ -3904,6 +3916,19 @@ mod tests {
         app.signing_in.clear();
         act(&mut app, "connect");
         assert!(matches!(commands.try_recv(), Ok(view::Command::Activate { .. })));
+    }
+
+    /// Connect in the quick popup or the tray leaves the window on its page, with what was typed
+    /// in its search: it moves to the row only for a password to type or something to confirm
+    /// (R8-2).
+    #[test]
+    fn the_popup_connects_without_moving_the_window() {
+        let (mut app, mut commands) = with_a_vpn();
+        app.ui = view::UiState { page: view::Page::Sound, ..Default::default() };
+        super::quick_act(&mut app, "conn:u-uzh");
+        assert_eq!(app.ui.page, view::Page::Sound);
+        assert!(matches!(commands.try_recv(), Ok(view::Command::Activate { .. })));
+        assert_eq!(app.attempt, Some(("conn:u-uzh".into(), "UZH VPN".into())), "a failure names its row");
     }
 
     /// A sign-in that fails after minutes is reported against its VPN, not the network joined
