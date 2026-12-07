@@ -71,8 +71,9 @@ them comes back on, here or elsewhere. Turning it off brings back the radios tha
 
 ## The tray icon and the quick popup
 
-While Lituus runs, its icon is in Waybar's `tray` module (or any other StatusNotifierItem tray),
-showing the signal of the network you're on.
+While Lituus runs, its logo is in Waybar's `tray` module (or any other StatusNotifierItem tray).
+Its tooltip says which Wi-Fi network you're on, and whether a wired connection, a VPN or airplane
+mode is on.
 
 - **Right-click** for the menu: Wi-Fi, the networks in range, your VPNs, airplane mode, Open
   Lituus, Settings and Quit.

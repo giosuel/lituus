@@ -2153,7 +2153,7 @@ pub(crate) mod tests {
         let view = build(Some(&snap), None, &UiState::default());
         assert_eq!(view.sections[0].rows.iter().next().unwrap().bars, 2);
         let q = crate::quick::build(Some(&snap), false, &[]);
-        assert_eq!((q.networks[0].bars, q.icon), (2, crate::quick::TrayIcon::Wifi(2)));
+        assert_eq!(q.networks[0].bars, 2);
     }
 
     /// An internal card NetworkManager doesn't manage, listed before the adapter in use.
@@ -2186,7 +2186,7 @@ pub(crate) mod tests {
     fn the_quick_panel_follows_the_adapter_in_use() {
         let q = crate::quick::build(Some(&two_adapters()), false, &[]);
         assert_eq!(q.status, "Wi-Fi: Lumen Home");
-        assert_eq!(q.icon, crate::quick::TrayIcon::Wifi(4));
+        assert_eq!(q.networks.iter().find(|n| n.active).map(|n| n.bars), Some(4));
     }
 
     /// Both adapters managed and in range, the connection on the second one.
@@ -2953,7 +2953,6 @@ pub(crate) mod tests {
         let q = crate::quick::build(Some(&snap), false, &[]);
         assert_eq!(q.status, "Wi-Fi: hotspot");
         assert!(q.networks.iter().all(|n| !n.active && n.name != "thinkpad-x1"));
-        assert_eq!(q.icon, crate::quick::TrayIcon::Hotspot);
     }
 
     /// Of two hotspot profiles, the page is about the one that's on.

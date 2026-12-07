@@ -19,7 +19,8 @@ pub struct Quick {
     pub networks: Vec<QuickNetwork>,
     pub vpns: Vec<QuickVpn>,
     pub airplane: bool,
-    pub icon: TrayIcon,
+    /// An Ethernet connection is up: the tray's tooltip says so.
+    pub wired: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -43,42 +44,6 @@ pub struct QuickVpn {
     /// Connected or connecting.
     pub on: bool,
     pub connected: bool,
-}
-
-/// What the tray icon shows, from the most important connection.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TrayIcon {
-    #[default]
-    Offline,
-    Airplane,
-    WifiOff,
-    Connecting,
-    /// The Wi-Fi card runs the hotspot.
-    Hotspot,
-    /// Wi-Fi with 0 to 4 bars.
-    Wifi(u8),
-    Wired,
-    Vpn,
-}
-
-impl TrayIcon {
-    /// The icon theme's name for it (Adwaita, Papirus and Breeze all have these).
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Offline => "network-offline-symbolic",
-            Self::Airplane => "airplane-mode-symbolic",
-            Self::WifiOff => "network-wireless-disabled-symbolic",
-            Self::Connecting => "network-wireless-acquiring-symbolic",
-            Self::Hotspot => "network-wireless-hotspot-symbolic",
-            Self::Wifi(0) => "network-wireless-signal-none-symbolic",
-            Self::Wifi(1) => "network-wireless-signal-weak-symbolic",
-            Self::Wifi(2) => "network-wireless-signal-ok-symbolic",
-            Self::Wifi(3) => "network-wireless-signal-good-symbolic",
-            Self::Wifi(_) => "network-wireless-signal-excellent-symbolic",
-            Self::Wired => "network-wired-symbolic",
-            Self::Vpn => "network-vpn-symbolic",
-        }
-    }
 }
 
 /// The popup's and the tray's rows; `airplane` is whether airplane mode is on (see `airplane.rs`),
@@ -159,8 +124,7 @@ pub fn build(snap: Option<&Snapshot>, airplane: bool, signing_in: &[String]) -> 
             None => "Wi-Fi: not connected".to_owned(),
         }
     };
-    let icon = icon(snap, connected, hotspot, vpns.iter().any(|v| v.connected), airplane);
-    Quick { wifi_available, wifi_on, status, networks, vpns, airplane, icon }
+    Quick { wifi_available, wifi_on, status, networks, vpns, airplane, wired: wired(snap) }
 }
 
 /// Puts `networks` in the order `before` had them, new ones after. While the popup is open, a
@@ -170,24 +134,14 @@ pub fn keep_order(networks: &mut [QuickNetwork], before: &[QuickNetwork]) {
     networks.sort_by_key(|n| before.iter().position(|b| b.id == n.id).unwrap_or(usize::MAX));
 }
 
-fn icon(snap: &Snapshot, wifi: Option<&QuickNetwork>, hotspot: bool, vpn: bool, airplane: bool) -> TrayIcon {
-    let wired = snap.devices.iter().any(|d| {
+fn wired(snap: &Snapshot) -> bool {
+    snap.devices.iter().any(|d| {
         d.kind == DeviceKind::Ethernet
             && d.active_connection
                 .as_deref()
                 .and_then(|a| snap.active_connection(a))
                 .is_some_and(|a| a.state == ActiveState::Activated)
-    });
-    match wifi {
-        _ if vpn => TrayIcon::Vpn,
-        _ if wired => TrayIcon::Wired,
-        Some(n) if n.connecting => TrayIcon::Connecting,
-        Some(n) => TrayIcon::Wifi(n.bars),
-        None if hotspot => TrayIcon::Hotspot,
-        None if airplane => TrayIcon::Airplane,
-        None if view::wifi_device(snap).is_some() && !snap.wireless_enabled => TrayIcon::WifiOff,
-        None => TrayIcon::Offline,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -206,8 +160,7 @@ mod tests {
         assert_eq!(q.networks[1].meta, "WPA2 · 2.4 GHz");
         assert!(q.networks[0].active && !q.networks[1].active);
         assert_eq!(q.networks[0].bars, 4);
-        assert_eq!(q.icon, TrayIcon::Wifi(4));
-        assert_eq!(q.icon.name(), "network-wireless-signal-excellent-symbolic");
+        assert!(!q.wired);
     }
 
     #[test]
@@ -258,9 +211,7 @@ mod tests {
         assert_eq!(q.status, "Wi-Fi: off");
         assert!(q.networks.is_empty());
         // Wi-Fi off isn't airplane mode, even with mobile broadband off too.
-        assert_eq!(q.icon, TrayIcon::WifiOff);
         assert!(!q.airplane);
-        assert_eq!(build(Some(&snap), true, &[]).icon, TrayIcon::Airplane);
-        assert_eq!(build(None, false, &[]).icon, TrayIcon::Offline);
+        assert!(build(Some(&snap), true, &[]).airplane);
     }
 }
