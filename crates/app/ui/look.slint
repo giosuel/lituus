@@ -4,7 +4,7 @@
 import { Theme, Type, Size } from "theme.slint";
 import { CardTitle, Notice, Scroll } from "controls.slint";
 import { Select, Segmented } from "dialogs.slint";
-import { Hero, HeroSubject, HeroInfo, Card, ScrollCard, SettingRow, EmptyState, LoadBanner } from "shell.slint";
+import { Hero, HeroSubject, HeroInfo, Card, ScrollCard, SettingRow, EmptyState, LoadBanner, CarriedNotice, Setup } from "shell.slint";
 
 /// state: "loading" or "list". Each list with the choice in use (-1: none).
 export struct AppearanceView {
@@ -133,6 +133,7 @@ export component AppearancePage inherits VerticalLayout {
     if root.page.not-loaded && root.page.state == "list": LoadBanner {
         text: "The cursor goes back to Hyprland's own when Hyprland restarts.";
     }
+    if root.page.state == "list" && Setup.carried.look.text != "": CarriedNotice { field: "look"; note: Setup.carried.look; }
     body := Scroll {
         property <bool> two-columns: self.width >= 880px;
         min-width: 0;

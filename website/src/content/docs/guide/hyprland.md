@@ -22,7 +22,10 @@ its keys):
 
 Each page writes only its own part of the file. The line goes at the end of your config, after
 your own settings and shortcuts, so Lituus's come last: a shortcut changed on the Shortcuts page
-only takes effect when Lituus's file loads after the bind it replaces.
+only takes effect when Lituus's file loads after the bind it replaces. A monitor, input setting or
+shortcut that your config sets again later (further down, or in a file it loads after Lituus's)
+wins over Lituus's at every start; Displays, Keyboard, Mouse & touchpad and Shortcuts then name
+that line.
 
 Until your config has the line, those pages say **Your Hyprland config doesn't load Lituus's file
 yet**: what you change applies at once, but is lost when Hyprland restarts. **Set up…** on that
@@ -30,6 +33,13 @@ notice adds the line for you. It shows the line and the file first, keeps a copy
 `hyprland.lua.bak` (or `.bak.1` and on, if that name is taken), adds the line at the end, and has
 Hyprland reload. A config that's a link into your dotfiles stays a link. This is the only time
 Lituus writes to your config, and only after you confirm.
+
+When you move from `hyprland.conf` to `hyprland.lua`, Lituus carries its settings over the next
+time it starts: each page's part of `lituus.conf` is written to `lituus.lua` the way that page
+writes it for Lua, and `lituus.conf` is kept as `lituus.conf.bak`. Each page says what came over.
+A part with lines Lituus didn't write (changed by hand) isn't carried over: it stays in
+`lituus.conf`, and its page says to set it again. Your new `hyprland.lua` still needs the line
+`require("lituus")`; **Set up…** adds it.
 
 Once your config loads Lituus's file, three keys from [Accessibility](/guide/accessibility/#zoom)
 work too, whether you use that page or not: <kbd>Super</kbd> <kbd>=</kbd> and

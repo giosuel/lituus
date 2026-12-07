@@ -266,16 +266,70 @@ pub struct Unbind {
     pub line: usize,
 }
 
-/// What a config makes: its binds and unbinds in the order they run, and where it loads each
-/// file: Lua's `require`s (the module's name, the file and line of the call) and hyprlang's
-/// `source`s (the file named, with `~`, variables and patterns put in; the file and line of the
-/// `source`).
+/// What a config makes: its binds and unbinds and the settings Lituus's pages also write, in the
+/// order they run, and where it loads each file: Lua's `require`s and hyprlang's `source`s.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Config {
     pub binds: Vec<Bind>,
     pub unbinds: Vec<Unbind>,
-    pub requires: Vec<(String, PathBuf, usize)>,
-    pub sources: Vec<(PathBuf, PathBuf, usize)>,
+    pub settings: Vec<Setting>,
+    pub requires: Vec<Require>,
+    pub sources: Vec<Source>,
+}
+
+/// A `require("name")` (also through `pcall`): the module's name, the file and line of the call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Require {
+    pub name: String,
+    pub file: PathBuf,
+    pub line: usize,
+    pub before: Ran,
+}
+
+/// A `source = …`: the file named (`~`, variables and patterns put in), the file and line of the
+/// `source`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub target: PathBuf,
+    pub file: PathBuf,
+    pub line: usize,
+    pub before: Ran,
+}
+
+/// How far the config had run at a line: the binds and settings it had made before it (indices
+/// into `Config::binds` and `Config::settings`). What the loaded file and the lines after it make
+/// comes after these.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ran {
+    pub binds: usize,
+    pub settings: usize,
+}
+
+/// A setting in the config of the kind Lituus's pages write too: a monitor's rule (`hl.monitor`,
+/// `monitor =`), an `input` option (`hl.config({ input = … })`, `input { … }`, `input:…`), or a
+/// device's (`hl.device`, `device { … }`). With the file and line it's on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Setting {
+    pub what: Set,
+    pub file: PathBuf,
+    pub line: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Set {
+    /// The rule's output: a connector or "desc:…".
+    Monitor(String),
+    /// An `input` option, as `InputSettings::from_fields` names it: "kb_layout",
+    /// "touchpad.tap_to_click".
+    Input(String),
+    /// A device's option: the device's name, the option ("sensitivity").
+    Device(String, String),
+}
+
+impl Config {
+    fn ran(&self) -> Ran {
+        Ran { binds: self.binds.len(), settings: self.settings.len() }
+    }
 }
 
 /// The binds in the config in `dir`: hyprland.lua and the files it requires (`lua`, as the
@@ -641,7 +695,8 @@ impl LuaReader {
 
     /// `require("monitors")`: monitors.lua (or monitors/init.lua) in the config folder.
     fn require(&mut self, name: &str, from: &Path, line: usize) {
-        self.config.requires.push((name.to_owned(), from.to_path_buf(), line));
+        let before = self.config.ran();
+        self.config.requires.push(Require { name: name.to_owned(), file: from.to_path_buf(), line, before });
         if !self.follow {
             return;
         }
@@ -1194,6 +1249,16 @@ impl Chunk<'_> {
                 }
                 Value::Unknown
             }
+            Some(p @ ("hl.monitor" | "hl.config" | "hl.device")) => {
+                let made = lua_settings(p, args.first().unwrap_or(&Value::Unknown));
+                let file = self.file.clone();
+                self.reader.config.settings.extend(made.into_iter().map(|what| Setting {
+                    what,
+                    file: file.clone(),
+                    line,
+                }));
+                Value::Unknown
+            }
             Some(p) if p.starts_with("hl.dsp.") => Value::Dispatcher(p["hl.dsp.".len()..].to_owned(), args),
             _ => {
                 if let Some(Value::Text(name)) = require.and_then(|at| args.get(at)) {
@@ -1261,6 +1326,38 @@ impl Chunk<'_> {
             end_line,
             submap,
         });
+    }
+}
+
+/// What an `hl.monitor`, `hl.config` or `hl.device` call sets of what Lituus's pages write.
+fn lua_settings(call: &str, table: &Value) -> Vec<Set> {
+    let Value::Table(fields) = table else { return Vec::new() };
+    match call {
+        "hl.monitor" => {
+            table.field("output").and_then(Value::as_text).map(|o| Set::Monitor(o.to_owned())).into_iter().collect()
+        }
+        "hl.device" => {
+            let Some(name) = table.field("name").and_then(Value::as_text) else { return Vec::new() };
+            fields
+                .iter()
+                .filter_map(|(k, _)| k.as_deref().filter(|k| *k != "name"))
+                .map(|k| Set::Device(name.to_owned(), k.to_owned()))
+                .collect()
+        }
+        _ => {
+            let Some(Value::Table(input)) = table.field("input") else { return Vec::new() };
+            let mut out = Vec::new();
+            for (k, v) in input {
+                let Some(k) = k else { continue };
+                match v {
+                    Value::Table(inner) => out.extend(
+                        inner.iter().filter_map(|(k2, _)| k2.as_ref()).map(|k2| Set::Input(format!("{k}.{k2}"))),
+                    ),
+                    _ => out.push(Set::Input(k.clone())),
+                }
+            }
+            out
+        }
     }
 }
 
@@ -1488,8 +1585,34 @@ fn read_conf(path: &Path, vars: &mut HashMap<String, String>, config: &mut Confi
     let Ok(text) = std::fs::read_to_string(path) else { return };
     let dir = path.parent().unwrap_or(Path::new("."));
     let mut submap = String::new();
+    // The blocks the line is in ("input", "touchpad"), and the device block's name and options.
+    let mut blocks: Vec<String> = Vec::new();
+    let mut device: Option<(String, Vec<(String, usize)>)> = None;
+    let is_device = |b: &str| b == "device" || b.starts_with("device:");
     for (i, raw) in text.lines().enumerate() {
         let line = conf_line(raw);
+        let trimmed = line.trim();
+        if let Some(block) = trimmed.strip_suffix('{').filter(|b| !b.contains('=')).map(str::trim) {
+            if is_device(block) {
+                // `device:name {` before Hyprland 0.38.
+                device = Some((block.strip_prefix("device:").unwrap_or_default().trim().to_owned(), Vec::new()));
+            }
+            blocks.push(block.to_owned());
+            continue;
+        }
+        if trimmed == "}" {
+            if blocks.pop().is_some_and(|b| is_device(&b))
+                && let Some((name, options)) = device.take()
+                && !name.is_empty()
+            {
+                config.settings.extend(options.into_iter().map(|(option, line)| Setting {
+                    what: Set::Device(name.clone(), option),
+                    file: path.to_path_buf(),
+                    line,
+                }));
+            }
+            continue;
+        }
         let Some((name, value)) = line.split_once('=') else { continue };
         let (name, value) = (name.trim(), value.trim());
         if let Some(var) = name.strip_prefix('$') {
@@ -1498,11 +1621,29 @@ fn read_conf(path: &Path, vars: &mut HashMap<String, String>, config: &mut Confi
             continue;
         }
         let value = substitute(value, vars);
+        if let Some((device_name, options)) = device.as_mut() {
+            if name == "name" {
+                *device_name = value;
+            } else {
+                options.push((name.replace('-', "_"), i + 1));
+            }
+            continue;
+        }
+        if let Some(what) = conf_setting(&blocks, name, &value) {
+            config.settings.push(Setting { what, file: path.to_path_buf(), line: i + 1 });
+            continue;
+        }
         match name {
             "source" => {
                 // Noted also when the file isn't there (yet), or was read before.
                 for target in sourced(&expand_home(&value, dir)) {
-                    config.sources.push((target.clone(), path.to_path_buf(), i + 1));
+                    let before = config.ran();
+                    config.sources.push(Source {
+                        target: target.clone(),
+                        file: path.to_path_buf(),
+                        line: i + 1,
+                        before,
+                    });
                     read_conf(&target, vars, config, seen);
                 }
             }
@@ -1513,6 +1654,23 @@ fn read_conf(path: &Path, vars: &mut HashMap<String, String>, config: &mut Confi
                 }
             }
         }
+    }
+}
+
+/// What a hyprlang line `name = value` in `blocks` sets of what Lituus's pages write: a
+/// monitor's rule (`monitor = DP-1, …`, or `output` in a `monitorv2` block) or an `input` option,
+/// in a block or as `input:touchpad:tap-to-click`.
+fn conf_setting(blocks: &[String], name: &str, value: &str) -> Option<Set> {
+    let path: Vec<&str> = blocks.iter().map(String::as_str).chain(name.split(':')).map(str::trim).collect();
+    match path.as_slice() {
+        ["monitor"] => {
+            let output = value.split(',').next().unwrap_or_default().trim();
+            // A rule without an output is for the monitors no rule names.
+            (!output.is_empty()).then(|| Set::Monitor(output.to_owned()))
+        }
+        ["monitorv2", "output"] => Some(Set::Monitor(value.to_owned())),
+        ["input", rest @ ..] if !rest.is_empty() => Some(Set::Input(rest.join(".").replace('-', "_"))),
+        _ => None,
     }
 }
 
@@ -1826,19 +1984,22 @@ end)
             Path::new("l.lua"),
         );
         assert_eq!(c.unbinds, [Unbind { keys: "SUPER + Q".into(), file: "l.lua".into(), line: 1 }]);
-        assert_eq!(c.requires, [("lituus".to_owned(), PathBuf::from("l.lua"), 2)]);
+        let at = |c: &Config| c.requires.iter().map(|r| (r.name.clone(), r.file.clone(), r.line)).collect::<Vec<_>>();
+        assert_eq!(at(&c), [("lituus".to_owned(), PathBuf::from("l.lua"), 2)]);
+        // Nothing ran before it but the unbind.
+        assert_eq!(c.requires[0].before, Ran { binds: 0, settings: 0 });
         assert_eq!(c.binds.len(), 1);
         // Through pcall, and by a name from a table the config goes through.
         let c = parse_lua("pcall(require, \"lituus\")\n", Path::new("l.lua"));
-        assert_eq!(c.requires, [("lituus".to_owned(), PathBuf::from("l.lua"), 1)]);
+        assert_eq!(at(&c), [("lituus".to_owned(), PathBuf::from("l.lua"), 1)]);
         let c = parse_lua(
             "local mods = { \"binds\", \"lituus\" }\nfor _, m in ipairs(mods) do\n  require(m)\nend\n\
              for name, keys in pairs({ term = \"SUPER + T\" }) do hl.bind(keys, hl.dsp.exec_cmd(name)) end\n",
             Path::new("l.lua"),
         );
-        let names: Vec<&str> = c.requires.iter().map(|(n, _, _)| n.as_str()).collect();
+        let names: Vec<&str> = c.requires.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["binds", "lituus"]);
-        assert!(c.requires.iter().all(|(_, _, line)| *line == 3));
+        assert!(c.requires.iter().all(|r| r.line == 3));
         assert_eq!(c.binds.len(), 1);
         // Something the reader doesn't know is gone through once, as before.
         let c = parse_lua("for _, m in ipairs(list()) do require(m) end\n", Path::new("l.lua"));

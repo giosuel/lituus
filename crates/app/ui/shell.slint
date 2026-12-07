@@ -629,7 +629,26 @@ export struct SetupStep {
 /// Set up… (D-44, and all of Lituus's setup in one go since K6): the changes Lituus makes once
 /// to files of the user's, each kept as a .bak first. Rust fills `steps` when it's opened, and
 /// the window shows it while `shown`.
+/// What a page says about its part of Lituus's file carried over from lituus.conf to lituus.lua
+/// when Hyprland moved to hyprland.lua: "info" (done) or "warn" (left in lituus.conf); no text:
+/// nothing to say.
+export struct CarriedNote { tone: string, text: string }
+
+/// The same for each page with a part in Lituus's file (Keyboard and Mouse & touchpad share
+/// Input's).
+export struct CarriedNotes {
+    displays: CarriedNote,
+    input: CarriedNote,
+    shortcuts: CarriedNote,
+    power: CarriedNote,
+    look: CarriedNote,
+    access: CarriedNote,
+}
+
 export global Setup {
+    /// Said once, until closed (`dismiss-carried` with the page's field name).
+    in-out property <CarriedNotes> carried;
+    callback dismiss-carried(string);
     in-out property <bool> shown;
     in property <[SetupStep]> steps;
     /// Some step is chosen and not done: Set up does something.
@@ -715,6 +734,16 @@ export component SetupStepRow inherits Rectangle {
             line-field := TextInput { visible: false; width: 0; height: 0; text: root.step.comment + "\n" + root.step.line + "\n"; read-only: true; }
         }
     }
+}
+
+/// Above a page with a part in Lituus's file, after Hyprland moved to hyprland.lua: whether
+/// that part came over from lituus.conf. `field` names the page in `Setup.carried`.
+export component CarriedNotice inherits Notice {
+    in property <string> field;
+    in property <CarriedNote> note;
+    tone: root.note.tone;
+    text: root.note.text;
+    dismissed => { Setup.dismiss-carried(root.field); }
 }
 
 /// Above a page that writes Lituus's file to Hyprland's config folder, while Hyprland's own

@@ -8,7 +8,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use lituus_hypr::{
-    ConfigFile, Hyprland, Mode, Monitor, MonitorRule, Version, WorkspaceRule, config_dir, scale_is_valid, valid_scales,
+    ConfigFile, Hyprland, Mode, Monitor, MonitorRule, Set, Setting, Version, WorkspaceRule, config_dir, scale_is_valid,
+    valid_scales,
 };
 use slint::{Model, ModelRc, SharedString, VecModel};
 
@@ -31,6 +32,9 @@ pub struct State {
     pub error: Option<String>,
     file: Option<ConfigFile>,
     loaded: bool,
+    /// The monitor rules of the user's config that run after Lituus's file
+    /// (`ConfigFile::later_in`), and so win over its rules.
+    later: Vec<Setting>,
     monitors: Vec<Monitor>,
     /// The rules as the monitors are now, and as edited.
     live: Vec<MonitorRule>,
@@ -306,7 +310,11 @@ fn auto_switch(weak: &slint::Weak<MainWindow>, state: &mut State) {
     state.store.workspaces = ws;
     save_store(state);
     send(weak, state, changed, send_ws, unbind);
-    if let Some(file) = &state.file {
+    // Not over a Displays part still in lituus.conf that couldn't be carried over to lituus.lua
+    // (R2-4): only the user resolves that, or its lines would go to .bak behind their back.
+    if let Some(file) = &state.file
+        && !(file.lua && crate::setup::left_in_conf(&file.dir, SECTION))
+    {
         // The monitors the profile has off are off by choice.
         let off: Vec<String> = rules.iter().filter(|r| r.disabled).map(|r| r.output.clone()).collect();
         let text = state.text_with(&rules, &off);
@@ -382,7 +390,15 @@ fn loaded(state: &mut State, read: Result<(Hyprland, bool, Vec<Monitor>), lituus
             let selected = state.monitors.get(state.selected).map(|m| m.name.clone());
             monitors.sort_by_key(|m| (m.disabled, m.x, m.y));
             let file = ConfigFile::new(state.hypr_dir.clone().unwrap_or_else(config_dir), lua);
-            state.loaded = file.loaded();
+            let config = lituus_hypr::read_binds(&file.dir, lua);
+            state.loaded = file.loaded_in(&config).is_some();
+            state.later = file
+                .later_in(&config)
+                .settings
+                .into_iter()
+                .filter(|s| matches!(s.what, Set::Monitor(_)))
+                .cloned()
+                .collect();
             state.saved = file.read_section(SECTION);
             state.file = Some(file);
             state.hypr = Some(h);
@@ -1304,6 +1320,44 @@ pub fn status(state: &State) -> String {
     }
 }
 
+/// Whether a rule's output names monitor `m`: its connector, or `desc:` and the start of its
+/// description, as Hyprland matches them.
+fn names(output: &str, m: &Monitor) -> bool {
+    match output.strip_prefix("desc:") {
+        Some(desc) => !desc.trim().is_empty() && m.description.starts_with(desc.trim()),
+        None => output == m.name,
+    }
+}
+
+/// The lines of the user's config that set a monitor of Lituus's file again after it, as the
+/// status says it; none when nothing does.
+fn overridden(state: &State) -> Option<String> {
+    let file = state.file.as_ref()?;
+    let mine = lituus_hypr::unreported(state.saved.as_deref()?);
+    let mut monitors = Vec::new();
+    let at: Vec<(PathBuf, usize)> = state
+        .later
+        .iter()
+        .filter_map(|s| {
+            let Set::Monitor(output) = &s.what else { return None };
+            let m = state.monitors.iter().find(|m| names(output, m))?;
+            mine.iter().any(|w| names(&w.output, m)).then(|| {
+                if !monitors.contains(&m.name) {
+                    monitors.push(m.name.clone());
+                }
+                (s.file.clone(), s.line)
+            })
+        })
+        .collect();
+    (!at.is_empty()).then(|| {
+        format!(
+            "A later line in your config overrides this: {} sets {} again after Lituus's file",
+            crate::setup::lines_named(&file.dir, &at),
+            monitors.join(" and ")
+        )
+    })
+}
+
 pub fn view(state: &State) -> DisplaysView {
     let mut v = DisplaysView::default();
     if state.not_running {
@@ -1520,6 +1574,9 @@ pub fn view(state: &State) -> DisplaysView {
         ("Applied; lost when Hyprland restarts".to_owned(), "warn")
     } else if saved {
         ("Everything is applied and saved".to_owned(), "muted")
+    } else if let Some(over) = overridden(state) {
+        // Not older: the user's config sets these monitors again after Lituus's file (R6-5).
+        (over, "warn")
     } else {
         // Changed outside Lituus, or by "Name monitors by description".
         ("The config file has older settings than the monitors now".to_owned(), "warn")
@@ -1529,7 +1586,8 @@ pub fn view(state: &State) -> DisplaysView {
     let dirty = changed > 0;
     v.can_apply = dirty && problem.is_none() && state.keep.is_none();
     v.can_revert = dirty && state.keep.is_none();
-    v.can_save = !dirty && state.saved.is_some() && !saved && state.keep.is_none();
+    // Saving what a later rule of the user's config set wouldn't change what wins.
+    v.can_save = !dirty && state.saved.is_some() && !saved && state.keep.is_none() && overridden(state).is_none();
     if let Some((deadline, _)) = &state.keep {
         let left = deadline.saturating_duration_since(Instant::now());
         v.keep_open = true;
@@ -2267,6 +2325,39 @@ mod tests {
         assert_eq!(st.edit[3].x, 7000);
     }
 
+    /// A monitor rule in the user's config that runs after Lituus's file wins at every load
+    /// (R6-5). The status names it instead of calling Lituus's file older, and Save, which
+    /// wouldn't change what wins, is off.
+    #[test]
+    fn a_later_rule_in_the_config_is_named() {
+        let (mut st, dir) = state_in("later");
+        act(&weak(), &mut st, "save", "", 0.0);
+        std::fs::write(dir.join("hyprland.lua"), "require(\"lituus\")\nrequire(\"monitors\")\n").unwrap();
+        std::fs::write(
+            dir.join("monitors.lua"),
+            "hl.monitor({ output = \"desc:Samsung Electric Company Odyssey G81SF\", mode = \"preferred\", scale = 2 })\n\
+             hl.monitor({ output = \"DP-9\", disabled = true })\n",
+        )
+        .unwrap();
+        // Hyprland has the later rule's scale.
+        let mut moved = fixture();
+        moved[1].scale = 2.0;
+        reread(&mut st, &moved);
+        let v = view(&st);
+        assert_eq!(
+            v.status,
+            "A later line in your config overrides this: monitors.lua, line 1 sets DP-5 again after Lituus's file"
+        );
+        assert!(!v.can_save);
+        // Loaded before Lituus's file, it doesn't win: Lituus's file is older after all.
+        std::fs::write(dir.join("hyprland.lua"), "require(\"monitors\")\nrequire(\"lituus\")\n").unwrap();
+        reread(&mut st, &moved);
+        let v = view(&st);
+        assert_eq!(v.status, "The config file has older settings than the monitors now");
+        assert!(v.can_save);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_file_with_older_settings_can_be_saved() {
         let (mut st, dir) = state_in("older");
@@ -2542,6 +2633,35 @@ mod tests {
         assert!(text.contains(r#"position = "6338x2393""#), "{text}");
         assert_eq!(lituus_hypr::section(&text, "Input").as_deref(), Some(input.as_str()));
         assert_eq!(lituus_hypr::section(&text, "Displays"), st.saved);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A profile switching on hotplug doesn't write the Displays part while lituus.conf still has
+    /// one that couldn't be carried over to lituus.lua (R2-4): that would resolve it without the
+    /// user, and lituus.conf would go to .bak at the next start. The profile still applies.
+    #[test]
+    fn switching_on_hotplug_leaves_a_part_left_in_lituus_conf() {
+        let (mut st, dir) = state_in("left-hotplug");
+        act(&weak(), &mut st, "profile-save", "Desk", 0.0);
+        let file = ConfigFile::new(&dir, true);
+        let input = lituus_hypr::InputSettings::default().file(true);
+        file.write(&input).unwrap();
+        let conf = "# Written by Lituus (Displays). Change it in Lituus: edits made here are overwritten.\n\n\
+                    monitor = DP-3, 2560x1440@144, 0x0, 1\nmonitor = DP-3, bitdepth, 10 # mine\n";
+        std::fs::write(dir.join("lituus.conf"), conf).unwrap();
+        let mut moved = fixture();
+        moved[2].x += 100;
+        reread(&mut st, &moved);
+        auto_switch(&weak(), &mut st);
+        assert_eq!(file.read_section(SECTION), None);
+        assert_eq!(file.read_section("Input").as_deref(), Some(input.as_str()));
+        assert_eq!(std::fs::read_to_string(dir.join("lituus.conf")).unwrap(), conf);
+        assert!(crate::setup::left_in_conf(&dir, SECTION));
+        // With nothing left in lituus.conf, it's written as before.
+        std::fs::remove_file(dir.join("lituus.conf")).unwrap();
+        reread(&mut st, &moved);
+        auto_switch(&weak(), &mut st);
+        assert!(file.read_section(SECTION).is_some());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -475,6 +475,28 @@ pub fn rewrite_stale_binds(state: &State, file: &lituus_hypr::ConfigFile, lituus
 /// The lid's and the power button's binds, for Lituus's file; `lituus` is how they start
 /// Lituus (setup::command).
 pub fn binds(state: &State, lua: bool, lituus: &str) -> String {
+    let lid = [&state.lid_battery, &state.lid_plugged, &state.lid_external]
+        .iter()
+        .any(|c| !c.is_empty() && c.as_str() != "nothing");
+    binds_for(lid, &state.power_key, lua, lituus)
+}
+
+/// The page's part of lituus.conf as Lua, for when Hyprland moves to hyprland.lua (R2-4): the
+/// choices whose hyprlang part it is, written again. Its lid bind may call another Lituus than
+/// this one (`lituus`), as `rewrite_stale_binds` finds: the part is told by that one, and calls
+/// this one in Lua (T-195). None for a part `binds` didn't write.
+pub fn conf_to_lua(text: &str, lituus: &str) -> Option<String> {
+    let called = crate::setup::called_in_conf(text, "--lid");
+    let was = called.as_deref().unwrap_or(lituus);
+    [false, true]
+        .into_iter()
+        .flat_map(|lid| ["", "suspend", "poweroff"].map(|key| (lid, key)))
+        .find(|(lid, key)| lituus_hypr::same_lines(text, &binds_for(*lid, key, false, was)))
+        .map(|(lid, key)| binds_for(lid, key, true, lituus))
+}
+
+/// The binds: the lid's (`lid`: some lid choice does something), and the power key's.
+fn binds_for(lid: bool, power_key: &str, lua: bool, lituus: &str) -> String {
     // The header names the part, so the next write replaces it (lituus_hypr::with_section).
     let comment = if lua { "--" } else { "#" };
     let mut lines =
@@ -490,13 +512,10 @@ pub fn binds(state: &State, lua: bool, lituus: &str) -> String {
             format!("bindl = , {keys}, exec, {}", lituus_hypr::hyprlang_text(command))
         });
     };
-    if [&state.lid_battery, &state.lid_plugged, &state.lid_external]
-        .iter()
-        .any(|c| !c.is_empty() && c.as_str() != "nothing")
-    {
+    if lid {
         bind("switch:on:Lid Switch", &format!("{lituus} --lid"));
     }
-    match state.power_key.as_str() {
+    match power_key {
         "suspend" => bind("XF86PowerOff", "systemctl suspend"),
         "poweroff" => bind("XF86PowerOff", "systemctl poweroff"),
         _ => {}

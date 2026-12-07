@@ -194,13 +194,17 @@ fn shown_zoom(state: &State) -> f64 {
 /// The page's keys (Super =, Super -, Super Alt S) go to Lituus's file as soon as Hyprland loads
 /// it, with the choices as they are. They came with the first change on the page, though the page
 /// shows them from the start (T-153). They're written again when they call another Lituus (the
-/// AppImage was moved, say; T-195). Whether they were written now.
-fn write_keys(file: &lituus_hypr::ConfigFile, choices: &Choices, lituus: &str) -> bool {
+/// AppImage was moved, say; T-195). Not while lituus.conf still has the page's part that couldn't
+/// be carried over to lituus.lua (R2-4): written here, it would count as set again, and the
+/// user's own lines in it would go to lituus.conf.bak after one notice. Whether they were written
+/// now.
+pub(crate) fn write_keys(file: &lituus_hypr::ConfigFile, choices: &Choices, lituus: &str) -> bool {
     let stale = |old: &str| {
         old.contains(" --zoom in") && !old.contains(&crate::setup::exec_text(file.lua, lituus, "--zoom in"))
     };
     file.loaded()
         && file.read_section(SECTION).is_none_or(|old| stale(&old))
+        && !(file.lua && crate::setup::left_in_conf(&file.dir, SECTION))
         && file.write_section(SECTION, &part(choices, file.lua, lituus)).is_ok()
 }
 
@@ -287,6 +291,32 @@ pub fn part(c: &Choices, lua: bool, lituus: &str) -> String {
         });
     }
     lines.join("\n") + "\n"
+}
+
+/// The page's part of lituus.conf as Lua, for when Hyprland moves to hyprland.lua (R2-4): the
+/// choices it holds, written again. Its keys may call another Lituus than this one (`lituus`):
+/// the part is told by that one, and calls this one in Lua (T-195). None for a part `part`
+/// didn't write.
+pub fn conf_to_lua(text: &str, lituus: &str) -> Option<String> {
+    let value = |name: &str| {
+        text.lines()
+            .find_map(|l| l.trim().strip_prefix(name)?.trim_start().strip_prefix('=').map(|v| v.trim().to_owned()))
+    };
+    let text_size = match value("env") {
+        Some(env) => {
+            let dpi: u32 = env.strip_prefix("QT_FONT_DPI,")?.parse().ok()?;
+            *TEXT_SIZES.iter().find(|t| qt_dpi(**t) == dpi)?
+        }
+        None => 100,
+    };
+    let choices = Choices {
+        text: text_size,
+        reduce_motion: value("animations:enabled").is_some(),
+        zoom: value("cursor:zoom_factor").map_or(Some(ZOOM_MIN), |z| z.parse().ok())?,
+        ..Choices::default()
+    };
+    let was = crate::setup::called_in_conf(text, "--zoom in")?;
+    lituus_hypr::same_lines(text, &part(&choices, false, &was)).then(|| part(&choices, true, lituus))
 }
 
 /// Hyprland's zoom now, live (not in the file).

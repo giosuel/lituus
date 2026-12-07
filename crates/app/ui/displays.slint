@@ -5,7 +5,7 @@ import { Theme, Type, Size } from "theme.slint";
 import { Icon } from "icons.slint";
 import { Button, IconButton, CardTitle, SectionLabel, FieldLabel, Scroll, Focusable, Focus } from "controls.slint";
 import { Segmented, ViewSwitcher, Tabs, Select, TextField, CheckBox, Modal , DialogTitle, DialogButtons} from "dialogs.slint";
-import { Hero, Card, ScrollCard, LoadBanner, EmptyState } from "shell.slint";
+import { Hero, Card, ScrollCard, LoadBanner, EmptyState, CarriedNotice, Setup } from "shell.slint";
 import { Slider } from "sound.slint";
 
 /// A monitor on the layout, in layout pixels.
@@ -308,9 +308,9 @@ export component DisplaysPage inherits VerticalLayout {
         // Hyprland not running: only the title and its line, as the other pages' heroes with an
         // empty state. While loading it keeps its height, so nothing jumps when the monitors come.
         // Larger text leaves the monitors less room, so the settings under them still fit.
-        property <length> smallest: root.view.state == "not-running" ? 136px : clamp(root.window-height - 400px - Type.grow * 8, 236px, 330px) - (root.view.not-loaded ? 76px : 0);
+        property <length> smallest: root.view.state == "not-running" ? 136px : clamp(root.window-height - 400px - Type.grow * 8, 236px, 330px) - (root.view.not-loaded ? 76px : 0) - (Setup.carried.displays.text != "" ? 76px : 0);
         property <bool> grows: root.view.state != "not-running";
-        property <length> tall: grows ? clamp(root.window-height - 396px - Type.grow * 8 - (root.view.not-loaded ? 76px : 0), smallest, root.page-tab == 0 ? 720px : 420px) : smallest;
+        property <length> tall: grows ? clamp(root.window-height - 396px - Type.grow * 8 - (root.view.not-loaded ? 76px : 0) - (Setup.carried.displays.text != "" ? 76px : 0), smallest, root.page-tab == 0 ? 720px : 420px) : smallest;
         min-height: smallest;
         preferred-height: tall;
         max-height: tall;
@@ -356,6 +356,7 @@ export component DisplaysPage inherits VerticalLayout {
         }
     }
     if root.view.not-loaded && root.view.state == "list": LoadBanner { }
+    if root.view.state == "list" && Setup.carried.displays.text != "": CarriedNotice { field: "displays"; note: Setup.carried.displays; }
 
     // The settings scroll in a short window; the bar with Apply stays below them.
     if root.view.state == "list": Scroll {

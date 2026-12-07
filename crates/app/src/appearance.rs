@@ -492,6 +492,21 @@ pub fn cursor_part(look: &Look, lua: bool) -> String {
     lines.join("\n") + "\n"
 }
 
+/// The page's part of lituus.conf as Lua, for when Hyprland moves to hyprland.lua (R2-4): the
+/// cursor it names, written again. None for a part `cursor_part` didn't write.
+pub fn conf_to_lua(text: &str) -> Option<String> {
+    let env = |name: &str| {
+        text.lines()
+            .find_map(|l| l.trim().strip_prefix("env = ")?.strip_prefix(name)?.strip_prefix(',').map(str::to_owned))
+    };
+    let look = Look {
+        cursor: env("XCURSOR_THEME")?.replace("##", "#"),
+        cursor_size: env("XCURSOR_SIZE")?.parse().ok()?,
+        ..Look::default()
+    };
+    lituus_hypr::same_lines(text, &cursor_part(&look, false)).then(|| cursor_part(&look, true))
+}
+
 /// The cursor sizes to choose from ("24") and the one in use, for Accessibility, which shares it.
 pub fn cursor_choices(state: &State) -> (Vec<String>, i32) {
     let Some(look) = &state.look else { return (Vec::new(), -1) };

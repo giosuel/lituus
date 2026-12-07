@@ -25,7 +25,8 @@ Changes wait for **Apply**, which sets them live and asks whether to keep them. 
 15 seconds the old settings come back, so a monitor that stays black fixes itself. **Keep** saves
 them; **Revert** drops changes you haven't applied yet. The bar at the bottom says what's applied
 and saved. When the monitors were changed some other way and differ from what Lituus saved,
-**Save to config file** saves what's in use.
+**Save to config file** saves what's in use. When a monitor rule in your config runs after
+Lituus's file, the bar names its line instead: that rule wins at every start.
 
 ## Lituus's own file
 
