@@ -115,7 +115,20 @@ impl SecretService {
     }
 
     pub(crate) async fn delete(&self, uuid: &str) -> Result<(), Error> {
-        for item in self.search(uuid, None).await? {
+        self.delete_items(self.search(uuid, None).await?).await
+    }
+
+    pub(crate) async fn forget(&self, entry: Entry<'_>) -> Result<(), Error> {
+        let attributes = HashMap::from([
+            ("connection-uuid", entry.uuid),
+            ("setting-name", entry.setting),
+            ("setting-key", entry.key),
+        ]);
+        self.delete_items(self.search_by(attributes).await?).await
+    }
+
+    async fn delete_items(&self, items: Vec<OwnedObjectPath>) -> Result<(), Error> {
+        for item in items {
             let prompt: OwnedObjectPath =
                 call(&self.conn, item.as_str(), "org.freedesktop.Secret.Item", "Delete", &()).await?;
             self.prompt(&prompt).await?;
@@ -129,6 +142,10 @@ impl SecretService {
         if let Some(setting) = setting {
             attributes.insert("setting-name", setting);
         }
+        self.search_by(attributes).await
+    }
+
+    async fn search_by(&self, attributes: HashMap<&str, &str>) -> Result<Vec<OwnedObjectPath>, Error> {
         let (mut unlocked, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) =
             call(&self.conn, SERVICE, SERVICE_IFACE, "SearchItems", &(attributes,)).await?;
         if !locked.is_empty() {

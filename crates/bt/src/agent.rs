@@ -84,7 +84,8 @@ pub enum AgentEvent {
 
 impl crate::Client {
     /// Registers the agent as the default one and hands every request to the returned receiver.
-    /// It registers again whenever BlueZ restarts, and stops when the receiver is dropped.
+    /// It registers whenever BlueZ starts, so also when it isn't running yet (R5-1), and stops
+    /// when the receiver is dropped. Only BlueZ refusing it is an error.
     pub async fn register_agent(&self) -> Result<mpsc::UnboundedReceiver<AgentEvent>, Error> {
         let conn = self.connection().clone();
         let (events, receiver) = mpsc::unbounded_channel();
@@ -97,12 +98,18 @@ impl crate::Client {
             .arg(0, BUS_NAME)?
             .build();
         let mut owners = MessageStream::for_match_rule(owner_rule, &conn, Some(16)).await?;
-        register(&conn).await?;
+        // BlueZ is there and said no (polkit, the bus policy): there's no agent. Any other error
+        // is BlueZ not running, and not started by asking (its service is off): it's registered
+        // below when BlueZ starts. The stream above was there before this call, so a start right
+        // after it isn't missed.
+        if let Err(error @ (Error::Refused { .. } | Error::Denied(_))) = register(&conn).await {
+            return Err(error);
+        }
 
         let (c, e) = (conn.clone(), events.clone());
         tokio::spawn(async move {
-            // BlueZ forgets its agents when it stops. The call goes on its own, so that this
-            // stream's queue is never left unread (see `serve`).
+            // BlueZ forgets its agents when it stops, and has none when it starts. The call goes
+            // on its own, so that this stream's queue is never left unread (see `serve`).
             while let Some(Ok(message)) = owners.next().await {
                 if e.is_closed() {
                     break;

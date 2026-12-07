@@ -4,6 +4,7 @@
 //! Lituus's own file. Lituus's own colours are on Settings.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 
 use lituus_xdg::Dirs;
 use slint::SharedString;
@@ -14,6 +15,8 @@ const SCHEMA: &str = "org.gnome.desktop.interface";
 /// The styles, as color-scheme says them, in the page's order.
 const SCHEMES: [&str; 3] = ["default", "prefer-dark", "prefer-light"];
 const CURSOR_SIZES: [u32; 6] = [16, 24, 32, 48, 64, 96];
+/// The themes GTK 3 has built in (in its resources, not in a themes folder).
+const GTK_BUILT_IN: [&str; 2] = ["Adwaita", "HighContrast"];
 const FONT_SIZES: [u32; 9] = [8, 9, 10, 11, 12, 13, 14, 16, 18];
 /// Lituus's section of its Hyprland file.
 const SECTION: &str = "Appearance";
@@ -70,6 +73,24 @@ pub struct State {
     /// The page was opened: read the look and what's installed again (a theme installed while
     /// Lituus runs in the background shows up).
     pub reread: bool,
+    /// The thread that writes the changes, one after the other (`coalesce`).
+    pub(crate) writer: Option<mpsc::Sender<Write>>,
+}
+
+/// A change to write: the look before it and after it (`writes` gives the keys that differ).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Write {
+    before: Look,
+    after: Look,
+    gsettings: bool,
+}
+
+/// `first` with the changes waiting behind it, as one: from the first one's `before` to the last
+/// one's `after`, so every key any of them changed is written, with its newest value. A thread per
+/// change wrote them in no order, and settings.ini (read, changed, written) could lose a key or end
+/// on an older value than the page shows (R9-5).
+fn coalesce(first: Write, waiting: impl IntoIterator<Item = Write>) -> Write {
+    waiting.into_iter().fold(first, |w, newer| Write { before: w.before, ..newer })
 }
 
 /// Reads the look and what's installed, off the window's thread (fc-list takes a moment).
@@ -236,9 +257,15 @@ pub fn read_installed(dirs: &Dirs, home: &Path) -> Installed {
     };
     let themes = roots("themes", ".themes");
     let icons = roots("icons", ".icons");
+    // A GTK 3 theme has a gtk.css; Default and Emacs have only key bindings (gtk-keys.css). GTK 3's
+    // own themes are built into it, with no folder: without them in the list there was no way
+    // back to Adwaita once another theme was chosen (R7-3).
+    let mut gtk = names(&themes, &|p| p.join("gtk-3.0/gtk.css").is_file());
+    gtk.extend(GTK_BUILT_IN.iter().map(|t| (*t).to_owned()));
+    gtk.sort_by_key(|n| n.to_lowercase());
+    gtk.dedup();
     Installed {
-        // A GTK 3 theme has a gtk.css; Default and Emacs have only key bindings (gtk-keys.css).
-        gtk: names(&themes, &|p| p.join("gtk-3.0/gtk.css").is_file()),
+        gtk,
         icons: names(&icons, &|p| {
             std::fs::read_to_string(p.join("index.theme")).is_ok_and(|t| {
                 t.lines().any(|l| l.trim().strip_prefix("Directories=").is_some_and(|d| !d.trim().is_empty()))
@@ -271,7 +298,8 @@ fn fonts(pattern: &[&str]) -> Vec<String> {
 /// A choice on the page: (verb, its place in the list). The look is written off the window's thread
 /// (gsettings is a program per key), and an error comes back to the page.
 pub fn act(weak: &slint::Weak<MainWindow>, state: &mut State, verb: &str, value: i32) {
-    let Some(mut look) = state.look.clone() else { return };
+    let Some(before) = state.look.clone() else { return };
+    let mut look = before.clone();
     let i = value.max(0) as usize;
     let pick = |list: &[String]| list.get(i).cloned();
     match verb {
@@ -292,83 +320,132 @@ pub fn act(weak: &slint::Weak<MainWindow>, state: &mut State, verb: &str, value:
         "font-size" => look.font_size = with_n(&FONT_SIZES, look.font_size).get(i).copied().unwrap_or(look.font_size),
         _ => return,
     }
-    if Some(&look) == state.look.as_ref() {
+    if look == before {
         return;
     }
-    let cursor_changed =
-        state.look.as_ref().is_some_and(|l| l.cursor != look.cursor || l.cursor_size != look.cursor_size);
     state.look = Some(look.clone());
-    let gsettings = state.gsettings;
-    let weak = weak.clone();
-    std::thread::spawn(move || {
-        if let Err(e) = apply(&look, gsettings, cursor_changed) {
-            let weak2 = weak.clone();
-            let _ = weak.upgrade_in_event_loop(move |_| update(&weak2, |app| app.appearance.error = Some(e)));
-        }
+    let write = Write { before, after: look, gsettings: state.gsettings };
+    let writer = state.writer.get_or_insert_with(|| {
+        let (tx, rx) = mpsc::channel::<Write>();
+        let weak = weak.clone();
+        std::thread::spawn(move || {
+            while let Ok(first) = rx.recv() {
+                let w = coalesce(first, rx.try_iter());
+                if let Err(e) = apply(&w, &home(), gsettings_set) {
+                    let weak2 = weak.clone();
+                    let _ = weak.upgrade_in_event_loop(move |_| update(&weak2, |app| app.appearance.error = Some(e)));
+                }
+            }
+        });
+        tx
     });
+    let _ = writer.send(write);
 }
 
-/// Writes the look: gsettings (when it's there), GTK 3's and 4's settings.ini, and for the cursor
-/// XCursor's default theme and Hyprland (live, and in Lituus's file).
-fn apply(look: &Look, gsettings: bool, cursor: bool) -> Result<(), String> {
-    if gsettings {
-        for (key, value) in [
-            ("color-scheme", look.scheme.clone()),
-            ("gtk-theme", look.gtk.clone()),
-            ("icon-theme", look.icons.clone()),
-            ("cursor-theme", look.cursor.clone()),
-            ("font-name", format!("{} {}", look.font, look.font_size)),
-            ("monospace-font-name", format!("{} {}", look.mono, look.mono_size)),
-        ] {
-            let quoted = format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"));
-            let ok = std::process::Command::new("gsettings")
-                .args(["set", SCHEMA, key, &quoted])
-                .status()
-                .is_ok_and(|s| s.success());
-            if !ok {
-                return Err(format!("Couldn't set {key} through gsettings."));
+/// Keys with their values, to write.
+type Keys = Vec<(&'static str, String)>;
+
+/// What a change writes: the gsettings keys and the settings.ini keys whose values it changes, with
+/// their new values. Only those: the rest of the look was read when the page (or Lituus, in the
+/// tray) opened, and another tool may have changed it since (darkman's style, nwg-look's theme); a
+/// look written whole put that back (R7-1).
+fn writes(before: &Look, after: &Look) -> (Keys, Keys) {
+    fn changed(pairs: Vec<(&'static str, String, String)>) -> Keys {
+        pairs.into_iter().filter(|(_, b, a)| b != a).map(|(k, _, a)| (k, a)).collect()
+    }
+    let font = |l: &Look| format!("{} {}", l.font, l.font_size);
+    let mono = |l: &Look| format!("{} {}", l.mono, l.mono_size);
+    let dark = |l: &Look| if l.scheme == "prefer-dark" { "1" } else { "0" }.to_owned();
+    let (b, a) = (before, after);
+    let keys = changed(vec![
+        ("color-scheme", b.scheme.clone(), a.scheme.clone()),
+        ("gtk-theme", b.gtk.clone(), a.gtk.clone()),
+        ("icon-theme", b.icons.clone(), a.icons.clone()),
+        ("cursor-theme", b.cursor.clone(), a.cursor.clone()),
+        ("cursor-size", b.cursor_size.to_string(), a.cursor_size.to_string()),
+        ("font-name", font(b), font(a)),
+        ("monospace-font-name", mono(b), mono(a)),
+    ]);
+    let ini = changed(vec![
+        ("gtk-theme-name", b.gtk.clone(), a.gtk.clone()),
+        ("gtk-icon-theme-name", b.icons.clone(), a.icons.clone()),
+        ("gtk-cursor-theme-name", b.cursor.clone(), a.cursor.clone()),
+        ("gtk-cursor-theme-size", b.cursor_size.to_string(), a.cursor_size.to_string()),
+        ("gtk-font-name", font(b), font(a)),
+        ("gtk-application-prefer-dark-theme", dark(b), dark(a)),
+    ]);
+    (keys, ini)
+}
+
+/// Sets a key through gsettings, given as GVariant text; whether it worked.
+fn gsettings_set(key: &str, text: &str) -> bool {
+    std::process::Command::new("gsettings").args(["set", SCHEMA, key, text]).status().is_ok_and(|s| s.success())
+}
+
+/// Writes what a change changed (`writes`): to gsettings (when it's there, through
+/// `set`), GTK 3's and 4's settings.ini under `home`, and for the cursor XCursor's default theme and
+/// Hyprland (live, and in Lituus's file). Each place is written even when another failed (an old
+/// schema without color-scheme kept settings.ini and the cursor from being written; R9-7), and the
+/// failures come back together.
+fn apply(w: &Write, home: &Path, set: impl Fn(&str, &str) -> bool) -> Result<(), String> {
+    let (before, look) = (&w.before, &w.after);
+    let (keys, values) = writes(before, look);
+    let mut errors: Vec<String> = Vec::new();
+    if w.gsettings {
+        let mut failed: Vec<&str> = Vec::new();
+        for (key, value) in &keys {
+            // cursor-size is a number; the others are strings, as GVariant text.
+            let text = if *key == "cursor-size" {
+                value.clone()
+            } else {
+                format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+            };
+            if !set(key, &text) {
+                failed.push(*key);
             }
         }
-        let _ = std::process::Command::new("gsettings")
-            .args(["set", SCHEMA, "cursor-size", &look.cursor_size.to_string()])
-            .status();
+        if !failed.is_empty() {
+            errors.push(format!("Couldn't set {} through gsettings.", failed.join(", ")));
+        }
     }
-    let values = [
-        ("gtk-theme-name", look.gtk.clone()),
-        ("gtk-icon-theme-name", look.icons.clone()),
-        ("gtk-cursor-theme-name", look.cursor.clone()),
-        ("gtk-cursor-theme-size", look.cursor_size.to_string()),
-        ("gtk-font-name", format!("{} {}", look.font, look.font_size)),
-        ("gtk-application-prefer-dark-theme", if look.scheme == "prefer-dark" { "1" } else { "0" }.to_owned()),
-    ];
     for version in ["gtk-3.0", "gtk-4.0"] {
-        let path = home().join(".config").join(version).join("settings.ini");
-        // A file that's there but can't be read (or isn't UTF-8) is left as it is, not written over
-        // as if it were empty (the Fable review's S2-6).
-        let text = lituus_fs::read_or_empty(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
         // GTK 4 reads only some of them; the theme it takes from the style.
         let keep: Vec<(&str, String)> =
             values.iter().filter(|(k, _)| version == "gtk-3.0" || *k != "gtk-theme-name").cloned().collect();
+        if keep.is_empty() {
+            continue;
+        }
+        let path = home.join(".config").join(version).join("settings.ini");
+        // A file that's there but can't be read (or isn't UTF-8) is left as it is, not written over
+        // as if it were empty (the Fable review's S2-6).
+        let text = match lituus_fs::read_or_empty(&path) {
+            Ok(text) => text,
+            Err(e) => {
+                errors.push(format!("Couldn't read {}: {e}.", path.display()));
+                continue;
+            }
+        };
         let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
-        lituus_fs::write_atomic(&path, ini_set(&text, &keep))
-            .map_err(|e| format!("Couldn't write {}: {e}", path.display()))?;
+        if let Err(e) = lituus_fs::write_atomic(&path, ini_set(&text, &keep)) {
+            errors.push(format!("Couldn't write {}: {e}.", path.display()));
+        }
     }
-    if cursor {
+    if before.cursor != look.cursor || before.cursor_size != look.cursor_size {
         // X apps (XWayland) take the default cursor theme's Inherits.
-        let path = home().join(".icons/default/index.theme");
+        let path = home.join(".icons/default/index.theme");
         if let Ok(text) = lituus_fs::read_or_empty(&path) {
             let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
             let _ = lituus_fs::write_atomic(&path, inherits(&text, &look.cursor));
         }
         let file = crate::setup::file();
         if let Err(e) = file.write_section(SECTION, &cursor_part(look, file.lua)) {
-            return Err(format!("Couldn't save the cursor for Hyprland: {e}."));
+            errors.push(format!("Couldn't save the cursor for Hyprland: {e}."));
         }
         if let Ok(hypr) = lituus_hypr::Hyprland::from_env() {
             let _ = hypr.request(&format!("setcursor {} {}", one_line(&look.cursor), look.cursor_size));
         }
     }
-    Ok(())
+    if errors.is_empty() { Ok(()) } else { Err(errors.join(" ")) }
 }
 
 /// The default cursor theme's index.theme, inheriting `theme`.
@@ -602,7 +679,9 @@ mod tests {
             desktops: vec![],
         };
         let found = read_installed(&dirs, &root);
-        assert_eq!(found.gtk, ["adw-gtk3-dark"]);
+        // GTK 3's own themes have no folder (they're built into it), and are offered all the same:
+        // without them there was no way back to Adwaita once another theme was chosen (R7-3).
+        assert_eq!(found.gtk, ["adw-gtk3-dark", "Adwaita", "HighContrast"]);
         assert_eq!(found.icons, ["Papirus-Dark"]);
         assert_eq!(found.cursors, ["Bibata-Modern-Ice"]);
         std::fs::remove_dir_all(&root).unwrap();
@@ -614,15 +693,82 @@ mod tests {
             look: Some(Look { scheme: "prefer-dark".into(), gtk: "Custom".into(), ..Look::default() }),
             installed: Installed { gtk: vec!["Adwaita".into(), "adw-gtk3-dark".into()], ..Installed::default() },
             gsettings: true,
-            not_loaded: false,
-            error: None,
-            reread: false,
+            ..State::default()
         };
         let v = view(&state);
         assert_eq!((v.hero.name.as_str(), v.scheme), ("Dark", 1));
         assert_eq!(v.gtk_themes.row_count(), 3);
         assert_eq!(v.gtk_themes.row_data(v.gtk as usize).unwrap(), "Custom");
         assert_eq!(status(&state), "Dark");
+    }
+
+    /// A change writes only what it changes. The rest of the look was read when the page (or
+    /// Lituus, in the tray) opened, and another tool may have changed it since: written whole, a
+    /// new cursor size put back the style darkman had switched and the theme nwg-look had set
+    /// (R7-1).
+    #[test]
+    fn a_change_writes_only_what_it_changes() {
+        let before = Look { font: "Inter".into(), font_size: 11, ..Look::default() };
+        let bigger_text = Look { font_size: 12, ..before.clone() };
+        let (keys, ini) = writes(&before, &bigger_text);
+        assert_eq!(keys, [("font-name", "Inter 12".to_owned())]);
+        assert_eq!(ini, [("gtk-font-name", "Inter 12".to_owned())]);
+        let dark = Look { scheme: "prefer-dark".into(), ..before.clone() };
+        let (keys, ini) = writes(&before, &dark);
+        assert_eq!(keys, [("color-scheme", "prefer-dark".to_owned())]);
+        assert_eq!(ini, [("gtk-application-prefer-dark-theme", "1".to_owned())]);
+        let bigger_cursor = Look { cursor_size: 32, ..before.clone() };
+        let (keys, ini) = writes(&before, &bigger_cursor);
+        assert_eq!(keys, [("cursor-size", "32".to_owned())]);
+        assert_eq!(ini, [("gtk-cursor-theme-size", "32".to_owned())]);
+        let (keys, ini) = writes(&before, &before);
+        assert!(keys.is_empty() && ini.is_empty());
+    }
+
+    /// Changes in a row are written by one thread, in turn; the ones waiting go as one, from the
+    /// first one's look before to the last one's after, so no key one of them changed is lost and
+    /// the newest value is the one written (R9-5).
+    #[test]
+    fn changes_waiting_are_written_as_one() {
+        let start = Look::default();
+        let dark = Look { scheme: "prefer-dark".into(), ..start.clone() };
+        let dark_12 = Look { font_size: 12, ..dark.clone() };
+        let dark_13 = Look { font_size: 13, ..dark_12.clone() };
+        let write =
+            |before: &Look, after: &Look| Write { before: before.clone(), after: after.clone(), gsettings: true };
+        let w = coalesce(write(&start, &dark), [write(&dark, &dark_12), write(&dark_12, &dark_13)]);
+        assert_eq!(w, write(&start, &dark_13));
+        let (keys, _) = writes(&w.before, &w.after);
+        assert_eq!(keys, [("color-scheme", "prefer-dark".to_owned()), ("font-name", format!("{} 13", start.font))]);
+        // A change taken back before it was written writes nothing.
+        let w = coalesce(write(&start, &dark), [write(&dark, &start)]);
+        assert_eq!(writes(&w.before, &w.after), (vec![], vec![]));
+        // Alone, a change is itself.
+        assert_eq!(coalesce(write(&start, &dark), []), write(&start, &dark));
+    }
+
+    /// A gsettings key that can't be set (an old schema without color-scheme) doesn't keep
+    /// settings.ini from being written; the failure is reported (R9-7).
+    #[test]
+    fn a_failing_gsettings_key_doesnt_stop_the_rest() {
+        let home = std::env::temp_dir().join(format!("lituus-appearance-apply-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let before = Look::default();
+        let after = Look { scheme: "prefer-dark".into(), gtk: "adw-gtk3-dark".into(), ..before.clone() };
+        let set = std::cell::RefCell::new(Vec::new());
+        let result = apply(&Write { before, after, gsettings: true }, &home, |key: &str, text: &str| {
+            set.borrow_mut().push(format!("{key} {text}"));
+            key != "color-scheme"
+        });
+        assert_eq!(*set.borrow(), ["color-scheme 'prefer-dark'", "gtk-theme 'adw-gtk3-dark'"]);
+        assert_eq!(result, Err("Couldn't set color-scheme through gsettings.".to_owned()));
+        let gtk3 = std::fs::read_to_string(home.join(".config/gtk-3.0/settings.ini")).unwrap();
+        assert_eq!(ini_get(&gtk3, "gtk-theme-name").as_deref(), Some("adw-gtk3-dark"));
+        assert_eq!(ini_get(&gtk3, "gtk-application-prefer-dark-theme").as_deref(), Some("1"));
+        let gtk4 = std::fs::read_to_string(home.join(".config/gtk-4.0/settings.ini")).unwrap();
+        assert_eq!(ini_get(&gtk4, "gtk-theme-name"), None);
+        assert_eq!(ini_get(&gtk4, "gtk-application-prefer-dark-theme").as_deref(), Some("1"));
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

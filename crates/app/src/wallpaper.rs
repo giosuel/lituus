@@ -11,10 +11,16 @@
 //! The slideshow: hyprpaper has its own (a folder in hyprpaper.conf, read when it starts, so
 //! Lituus restarts it); with awww, Lituus's own process changes the picture, while it runs (in the
 //! background, or the tray).
+//!
+//! What changes the desktop (a picture set, the program switched, hyprpaper.conf written) is done
+//! on one thread, the page's writer, in the order asked, so the last click is what stays; the
+//! command after a change has a thread of its own, which runs it for the newest picture only
+//! (`lanes`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use lituus_wallpaper::{Env, Fill, Folder, HyprpaperEntry, Program, Set, Status, TRANSITIONS};
@@ -89,6 +95,8 @@ pub struct State {
     /// next one is being set.
     last_change: Option<Instant>,
     changing: bool,
+    /// The writer's lane (`lanes`), started with the first change.
+    writer: Option<mpsc::Sender<Job>>,
     /// Where things are, if not the usual places (tests).
     env: Option<Env>,
     config_path: Option<PathBuf>,
@@ -536,7 +544,11 @@ fn set_picture(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, mut se
     let command = if after { state.settings.after.trim().to_owned() } else { String::new() };
     let file = sets.last().map(|s| s.path.clone());
     let env = state.env();
+    // None for no command: a change without one (a new fill) doesn't take the place of the
+    // waiting command of a picture clicked before it.
     let after_env = env.clone();
+    let after: Option<After> = (!command.is_empty() && file.is_some())
+        .then(|| Box::new(move || run_after(&after_env, &command, file.as_deref())) as After);
     let work = move || -> Result<(), String> {
         for set in &sets {
             lituus_wallpaper::set(&env, program, set, &monitors)
@@ -547,7 +559,7 @@ fn set_picture(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, mut se
         }
         Ok(())
     };
-    run(weak, state, work, Some(Box::new(move || run_after(&after_env, &command, file.as_deref()))));
+    run(weak, state, work, after);
 }
 
 /// The message for a path hyprpaper.conf can't hold (`hyprpaper_unwritable`).
@@ -569,9 +581,47 @@ fn run_after(env: &Env, after: &str, file: Option<&Path>) -> Result<(), String> 
 /// The command after a change, once the picture is set.
 type After = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
-/// Does `work` on a thread, then shows its failure, if any, and reads what's shown again; then
-/// runs `after`, if `work` went well, and shows its failure. The page doesn't wait for `after`,
-/// which may take long or never end. In tests (no window), all at once.
+/// A change to the desktop, on the writer's lane; it hands the after-command's lane what to run
+/// once it's done.
+type Job = Box<dyn FnOnce(&mpsc::Sender<Task>) + Send>;
+
+/// A command after a change, on its lane.
+type Task = Box<dyn FnOnce() + Send>;
+
+/// The page's two lanes, each a thread (R9-3). The writer does the changes one at a time, in the
+/// order they were asked: setting a picture and writing hyprpaper.conf (read, changed, written)
+/// from threads of their own ended in whatever order they finished, so the screen or the next
+/// login could keep an older click's picture. The command after a change waits up to 10 s
+/// (`lituus_wallpaper::run_after`), so it has its own lane, which the next picture doesn't wait
+/// for; of the commands waiting there only the newest runs, so it ends on the picture shown
+/// (matugen's colours are the last picture's, not those of one clicked before it).
+fn lanes() -> mpsc::Sender<Job> {
+    let (later, tasks) = mpsc::channel::<Task>();
+    std::thread::spawn(move || {
+        while let Ok(mut task) = tasks.recv() {
+            while let Ok(newer) = tasks.try_recv() {
+                task = newer;
+            }
+            task();
+        }
+    });
+    let (writer, jobs) = mpsc::channel::<Job>();
+    std::thread::spawn(move || {
+        while let Ok(job) = jobs.recv() {
+            job(&later);
+        }
+    });
+    writer
+}
+
+/// Hands `job` to the page's writer.
+fn queue(state: &mut State, job: impl FnOnce(&mpsc::Sender<Task>) + Send + 'static) {
+    let _ = state.writer.get_or_insert_with(lanes).send(Box::new(job));
+}
+
+/// Does `work` on the writer's lane, then shows its failure, if any, and reads what's shown
+/// again; then, if `work` went well, hands `after` to its lane, which shows its failure. The page
+/// doesn't wait for `after`, which may take long or never end. In tests (no window), all at once.
 fn run(
     weak: Option<&slint::Weak<MainWindow>>,
     state: &mut State,
@@ -581,18 +631,27 @@ fn run(
     match weak {
         Some(weak) => {
             let weak = weak.clone();
-            std::thread::spawn(move || {
+            queue(state, move |later| {
                 let done = work();
                 let set = done.is_ok();
                 show(&weak, done.err());
                 refresh(&weak);
-                if set && let Some(Err(e)) = after.map(|after| after()) {
-                    show(&weak, Some(e));
+                if set && let Some(after) = after {
+                    let _ = later.send(after_task(weak, after));
                 }
             });
         }
         None => state.message = work().and_then(|()| after.map_or(Ok(()), |after| after())).err(),
     }
+}
+
+/// `after` on its lane, its failure shown on the page.
+fn after_task(weak: slint::Weak<MainWindow>, after: After) -> Task {
+    Box::new(move || {
+        if let Err(e) = after() {
+            show(&weak, Some(e));
+        }
+    })
 }
 
 /// The page's message, from a thread: a failure, or none.
@@ -618,7 +677,8 @@ pub fn due(state: &State, now: Instant) -> bool {
         && state.last_change.is_none_or(|t| now.duration_since(t) >= every)
 }
 
-/// The slideshow's next picture, on a thread.
+/// The slideshow's next picture, on the writer's lane: after the clicks before it, and a click
+/// after it comes after it.
 pub fn next(weak: &slint::Weak<MainWindow>, state: &mut State) {
     state.changing = true;
     state.last_change = Some(Instant::now());
@@ -631,7 +691,7 @@ pub fn next(weak: &slint::Weak<MainWindow>, state: &mut State) {
         ..Default::default()
     };
     let weak = weak.clone();
-    std::thread::spawn(move || {
+    queue(state, move |later| {
         let done = next_picture(&mut job);
         let w = weak.clone();
         let failed = done.as_ref().err().cloned();
@@ -646,10 +706,12 @@ pub fn next(weak: &slint::Weak<MainWindow>, state: &mut State) {
             })
         });
         refresh(&weak);
+        let command = job.settings.after.trim().to_owned();
         if let Ok(Some(file)) = done
-            && let Err(e) = run_after(&job.env(), job.settings.after.trim(), Some(&file))
+            && !command.is_empty()
         {
-            show(&weak, Some(e));
+            let env = job.env();
+            let _ = later.send(after_task(weak, Box::new(move || run_after(&env, &command, Some(&file)))));
         }
     });
 }
@@ -1503,7 +1565,9 @@ fn switch(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, to: Program
     let fill = state.fill();
     let Some(weak) = weak.cloned() else { return };
     state.switching = true;
-    std::thread::spawn(move || {
+    // On the writer's lane: nothing else is set or written while the daemons are stopped and
+    // started.
+    queue(state, move |_| {
         if let Some(from) = from {
             let _ = lituus_wallpaper::stop(&env, from);
         }
@@ -2159,5 +2223,52 @@ mod tests {
         let v = view(&state);
         assert_eq!((v.state.as_str(), v.empty_title.as_str()), ("none-installed", "No wallpaper program"));
         clean(&d);
+    }
+
+    /// Clicks in a row are set in turn, the last one last, and the command after a change runs
+    /// for the newest picture once the one running ends; the ones in between are skipped (R9-3:
+    /// each click had a thread of its own, and lake's slow matugen could end after coast's).
+    #[test]
+    fn changes_in_a_row_are_made_in_turn_the_command_after_for_the_newest() {
+        let writer = lanes();
+        let (log, logged) = mpsc::channel::<String>();
+        let (hold, held) = mpsc::channel::<()>();
+        let (started, has_started) = mpsc::channel::<()>();
+        let (done, is_done) = mpsc::channel::<()>();
+        let (mut held, mut has_started) = (Some(held), Some(has_started));
+        for name in ["lake", "coast", "dune"] {
+            let log = log.clone();
+            let held = held.take();
+            let has_started = has_started.take();
+            let started = started.clone();
+            let done = done.clone();
+            let job: Job = Box::new(move |later: &mpsc::Sender<Task>| {
+                log.send(format!("set {name}")).unwrap();
+                let after_log = log.clone();
+                let _ = later.send(Box::new(move || {
+                    if let Some(held) = held {
+                        // lake's command runs, and takes its time.
+                        started.send(()).unwrap();
+                        held.recv().unwrap();
+                    }
+                    after_log.send(format!("after {name}")).unwrap();
+                }));
+                if let Some(has_started) = has_started {
+                    // The command's lane has taken lake's before coast's is handed to it.
+                    has_started.recv().unwrap();
+                }
+                done.send(()).unwrap();
+            });
+            writer.send(job).unwrap();
+        }
+        for _ in 0..3 {
+            is_done.recv_timeout(Duration::from_secs(5)).expect("the writer doesn't wait for the command");
+        }
+        hold.send(()).unwrap();
+        let mut seen = Vec::new();
+        while let Ok(line) = logged.recv_timeout(Duration::from_millis(500)) {
+            seen.push(line);
+        }
+        assert_eq!(seen, ["set lake", "set coast", "set dune", "after lake", "after dune"]);
     }
 }

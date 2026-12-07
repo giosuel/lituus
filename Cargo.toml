@@ -25,6 +25,9 @@ thiserror = "2.0.21"
 # IPP's message format only (CUPS's protocol); Lituus sends it over cupsd's socket itself.
 ipp = { version = "8.0.0", default-features = false }
 tokio = "1.53.2"
+# Time zones from the system's tzdata (/usr/share/zoneinfo), in process: Date & language's clock,
+# its zones' offsets and the next change of the clocks.
+jiff = { version = "0.2.45", default-features = false, features = ["std", "tz-system", "tz-fat", "tzdb-zoneinfo"] }
 lituus-bt = { path = "crates/bt" }
 lituus-fs = { path = "crates/fs" }
 lituus-hypr = { path = "crates/hypr" }

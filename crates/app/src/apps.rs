@@ -976,6 +976,23 @@ fn wm_class(address: &str) -> String {
 const PERCENT_NOTE: &str =
     "Launchers can't start a program whose path has a % in it. Rename the file or its folder first.";
 
+/// Remove…'s question for the selected app, one the user added (no package's file to go back
+/// to): (title, text, its id). Accepted, Problems' "remove" deletes its file. That's every file
+/// in ~/.local/share/applications with no package's file behind it, also one Steam, Wine or a
+/// browser's "install as app" put there: the question names the file, and the program it
+/// starts isn't touched.
+pub fn remove_question(state: &State) -> Option<(String, String, String)> {
+    let a = selected_app(state).filter(|a| a.own && a.package.is_none())?;
+    Some((
+        format!("Remove {}?", a.name),
+        format!(
+            "Its file, {}, is deleted, and it goes from your launcher. A program it starts stays where it is.",
+            lituus_xdg::shorten_home(&a.path)
+        ),
+        a.id.clone(),
+    ))
+}
+
 /// Writes the new app's desktop file to ~/.local/share/applications, and selects it.
 fn add_save(weak: &slint::Weak<MainWindow>, state: &mut State) {
     let (Some(f), Some(d)) = (state.add.clone(), &state.data) else { return };
@@ -1576,10 +1593,8 @@ pub fn view(state: &mut State) -> AppsView {
             )
         });
     } else if a.own {
-        v.footer = s(format!(
-            "Added by you: {}. Remove it under Problems or delete the file.",
-            lituus_xdg::shorten_home(&a.path)
-        ));
+        v.can_remove = true;
+        v.footer = s(format!("Added by you: {}.", lituus_xdg::shorten_home(&a.path)));
     } else {
         v.footer = s(
             "A change makes your own copy in ~/.local/share/applications, which apps read first. The system's file stays as it is.",
@@ -1936,6 +1951,44 @@ mod tests {
             "{text}"
         );
         assert_eq!(state.selected.as_deref(), Some("lituus-web-app-todoist-com.desktop"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// An app added on the page can be removed there, not only once it's broken (Problems'
+    /// "Remove from launcher"): Remove… asks, then deletes its file. A package's app has none.
+    #[test]
+    fn an_app_you_added_can_be_removed() {
+        let root = std::env::temp_dir().join(format!("lituus-apps-remove-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        write(
+            &root,
+            "usr/share/applications/chromium.desktop",
+            "[Desktop Entry]\nType=Application\nName=Chromium\nExec=/usr/bin/chromium %U\n",
+        );
+        let dirs = Dirs {
+            data_home: root.join("home/.local/share"),
+            data_dirs: vec![root.join("usr/share")],
+            ..Default::default()
+        };
+        let mut state = State { data: Some(read(dirs, 1.0, &HashMap::new())), ..Default::default() };
+        let weak = slint::Weak::default();
+        act(&weak, &mut state, "select", "chromium.desktop");
+        assert!(!view(&mut state).can_remove, "a package's app");
+        assert!(remove_question(&state).is_none());
+        act(&weak, &mut state, "add-open", "");
+        act(&weak, &mut state, "add-mode", "1");
+        act(&weak, &mut state, "add-address", "app.todoist.com");
+        act(&weak, &mut state, "add-save", "");
+        let id = "lituus-web-app-todoist-com.desktop";
+        let file = root.join("home/.local/share/applications").join(id);
+        assert!(file.is_file());
+        assert!(view(&mut state).can_remove);
+        let (title, text, asked) = remove_question(&state).unwrap();
+        assert_eq!((title.as_str(), asked.as_str()), ("Remove Todoist?", id));
+        assert!(text.contains(id), "{text}");
+        act(&weak, &mut state, "fix", &format!("{id}\u{1f}remove"));
+        assert!(!file.exists());
+        assert!(state.data.as_ref().unwrap().apps.iter().all(|a| a.id != id));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
