@@ -1,6 +1,6 @@
 ---
 title: Installing
-description: Packages for Arch (AUR), Debian and Ubuntu, Fedora and openSUSE, the AppImage, the Flatpak, Nix, and building from source.
+description: Packages for Arch (AUR), Debian and Ubuntu, Fedora and openSUSE, the AppImage, the Flatpak, and building from source.
 ---
 
 Every release has packages for x86-64 and ARM64 Linux on its
@@ -121,20 +121,6 @@ things work differently there:
   (`… --quick`) and in your bar.
 
 The full list is in [`packaging/flatpak/`](https://github.com/giosuel/lituus/tree/main/packaging/flatpak).
-
-## Nix
-
-The repository is a flake:
-
-```sh
-nix run github:giosuel/lituus            # try it
-nix profile install github:giosuel/lituus
-nix run github:giosuel/lituus/v0.5.0     # a particular release
-```
-
-On NixOS or with home-manager, add `github:giosuel/lituus` as an input and use its
-`packages.${system}.default` or `overlays.default`. For OpenVPN and Cisco AnyConnect, add
-`networking.networkmanager.plugins = [ pkgs.networkmanager-openvpn pkgs.networkmanager-openconnect ];`.
 
 ## Tarball
 

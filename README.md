@@ -85,7 +85,6 @@ where.
 - **Any distribution**: the AppImage from the same release, put on your `PATH` as `lituus`.
 - **Flatpak**: the bundle from the same release, for Network, Bluetooth (without sending files),
   Sound and Printers only: the sandbox can't reach Hyprland or your files.
-- **Nix**: `nix run github:giosuel/lituus`.
 
 Every package is for x86-64 and ARM64 (the Flatpak for x86-64). Lituus needs NetworkManager; what
 each page needs besides (BlueZ, PipeWire, Hyprland, CUPS, hypridle, …) and the exact commands are on

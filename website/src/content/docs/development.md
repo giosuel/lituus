@@ -22,7 +22,7 @@ BlueZ, PipeWire, Hyprland, …) is in libraries of their own, with no UI.
 | `crates/fs` | Writing the user's files whole or not at all, and reading them without mistaking an error for an empty file |
 | `crates/cli` | `lituus-cli`, which prints what Lituus reads from NetworkManager; not shipped |
 | `xtask` | Repository tooling (`cargo xtask dep-age`) |
-| `packaging/` | Desktop file, metainfo, icon, AppImage script, AUR, Flatpak and Nix packages |
+| `packaging/` | Desktop file, metainfo, icon, AppImage script, AUR and Flatpak packages |
 | `extras/` | Hyprland window rules and keybinds to copy |
 | `scripts/` | Tests, the mocks, versions and packaging helpers |
 | `website/` | This site |
