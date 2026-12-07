@@ -8,7 +8,7 @@ use zbus::message::Type as MessageType;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 use zbus::{Connection, MatchRule, MessageStream};
 
-use crate::model::{Battery, BatteryState, ChargeLimit, DeviceBattery, DeviceKind, Logind, Profiles, Snapshot};
+use crate::model::{Battery, BatteryState, Charge, ChargeLimit, DeviceBattery, DeviceKind, Logind, Profiles, Snapshot};
 
 pub const UPOWER: &str = "org.freedesktop.UPower";
 const UPOWER_PATH: &str = "/org/freedesktop/UPower";
@@ -83,15 +83,31 @@ impl Client {
                     continue;
                 }
                 if kind == 2 && get(&props, "PowerSupply").unwrap_or(false) {
-                    if snap.battery.is_none() {
-                        snap.battery = Some(battery(path.as_str(), &props));
-                    }
+                    snap.batteries.push(battery(path.as_str(), &props));
                 } else {
                     snap.devices.push(device(path.as_str(), &props));
                 }
             }
+            // Without a DisplayDevice (or one that isn't a battery yet), added up the same way.
+            if !snap.batteries.is_empty() {
+                snap.charge = self.display_device().await.or_else(|| Charge::of(&snap.batteries));
+            }
         }
         snap
+    }
+
+    /// UPower's DisplayDevice: the computer's batteries together, as a panel shows them.
+    async fn display_device(&self) -> Option<Charge> {
+        let reply = self.conn.call_method(Some(UPOWER), UPOWER_PATH, Some(UPOWER), "GetDisplayDevice", &()).await;
+        let path: OwnedObjectPath = reply.ok()?.body().deserialize().ok()?;
+        let props = self.all(UPOWER, path.as_str(), DEVICE).await.ok()?;
+        let battery = get::<u32>(&props, "Type") == Some(2) && get::<bool>(&props, "IsPresent").unwrap_or(false);
+        battery.then(|| Charge {
+            percent: get(&props, "Percentage").unwrap_or(0.0),
+            state: BatteryState::from_upower(get(&props, "State").unwrap_or(0)),
+            time_to_empty: get(&props, "TimeToEmpty").unwrap_or(0),
+            time_to_full: get(&props, "TimeToFull").unwrap_or(0),
+        })
     }
 
     async fn device_paths(&self) -> Vec<OwnedObjectPath> {
@@ -140,10 +156,22 @@ impl Client {
         Err(Error::NoProfiles)
     }
 
-    /// Turns the battery's charge limit on or off (UPower's charge threshold).
-    pub async fn set_charge_limit(&self, battery: &str, enabled: bool) -> Result<(), Error> {
-        self.conn.call_method(Some(UPOWER), battery, Some(DEVICE), "EnableChargeThreshold", &(enabled,)).await?;
-        Ok(())
+    /// Turns the charge limit on or off (UPower's charge threshold) on each of these batteries;
+    /// the first that fails says why, after the others have been tried.
+    pub async fn set_charge_limit(&self, batteries: &[String], enabled: bool) -> Result<(), Error> {
+        let mut result = Ok(());
+        for battery in batteries {
+            let done = self
+                .conn
+                .call_method(Some(UPOWER), battery.as_str(), Some(DEVICE), "EnableChargeThreshold", &(enabled,))
+                .await;
+            if let Err(e) = done
+                && result.is_ok()
+            {
+                result = Err(e.into());
+            }
+        }
+        result
     }
 
     /// One item each time UPower or power-profiles-daemon says something changed, or one of them
@@ -189,6 +217,8 @@ fn battery(path: &str, props: &Props) -> Battery {
         state: BatteryState::from_upower(get(props, "State").unwrap_or(0)),
         time_to_empty: get(props, "TimeToEmpty").unwrap_or(0),
         time_to_full: get(props, "TimeToFull").unwrap_or(0),
+        energy: get(props, "Energy").unwrap_or(0.0),
+        energy_rate: get(props, "EnergyRate").unwrap_or(0.0),
         energy_full: full,
         energy_full_design: design,
         health: if capacity > 0.0 {

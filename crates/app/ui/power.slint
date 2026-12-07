@@ -11,6 +11,9 @@ import { Hero, HeroSubject, HeroInfo, Card, ScrollCard, SettingRow, EmptyState, 
 /// A device's battery: icon, name, how it's connected (or Charging), and the charge (0 to 1).
 export struct PowerDevice { icon: string, name: string, sub: string, percent: float }
 
+/// A row of the Battery card: a battery's health or charge cycles (in a monospaced font).
+export struct PowerStat { label: string, value: string, mono: bool }
+
 /// state: "loading" or "list".
 export struct PowerView {
     state: string,
@@ -25,10 +28,9 @@ export struct PowerView {
     /// UPower doesn't answer: no battery is known.
     no-upower: bool,
     degraded: string,
-    /// A laptop's battery.
+    /// A laptop's batteries: each one's health and charge cycles.
     has-battery: bool,
-    health: string,
-    cycles: string,
+    battery-stats: [PowerStat],
     has-charge-limit: bool,
     charge-limit: bool,
     charge-limit-label: string,
@@ -41,14 +43,24 @@ export struct PowerView {
     lock-choices: [string], lock: int, lock-text: string,
     screens-off-choices: [string], screens-off: int, screens-off-text: string,
     suspend-choices: [string], suspend: int, suspend-text: string,
+    /// The suspend row's name: "Suspend", or "Hibernate" when hypridle.conf hibernates.
+    sleep-label: string,
     lock-before-sleep: bool,
     lockers: [string],
     locker: int,
+    /// What the Lock row locks with: "With hyprlock", "No lock screen installed".
+    lock-with: string,
+    /// Nothing would lock (no lock screen Lituus knows, nor one of the file's own): Lock is
+    /// greyed out, and the lid doesn't offer it.
+    no-locker: bool,
     /// Hyprland runs and doesn't load Lituus's file (the lid's and the power button's binds).
     not-loaded: bool,
     devices: [PowerDevice],
-    /// The lid (a laptop) and the power button: 0 suspend, 1 lock or power off, 2 nothing.
+    /// The lid (a laptop) and the power button, as indexes into their options: the lid's are
+    /// Suspend, Lock and Nothing (without Lock when nothing would lock); the key's Suspend,
+    /// Power off and Nothing.
     has-lid: bool,
+    lid-options: [string],
     lid-battery: int,
     lid-plugged: int,
     lid-external: int,
@@ -100,9 +112,9 @@ component IdleCard inherits Card {
         }
         SettingRow {
             label: "Lock";
-            description: root.page.lockers.length > 0 ? "With " + root.page.lockers[max(0, root.page.locker)] : "No lock screen installed";
+            description: root.page.lock-with;
             first: !root.page.backlight;
-            if root.page.idle-editable: Select { min-width: 140px; preferred-width: 170px; horizontal-stretch: 0; select-height: Size.field; enabled: root.page.hypridle; label: "Lock"; options: root.page.lock-choices; selected: root.page.lock; chosen(i) => { root.act("lock", i); } }
+            if root.page.idle-editable: Select { min-width: 140px; preferred-width: 170px; horizontal-stretch: 0; select-height: Size.field; enabled: root.page.hypridle && !root.page.no-locker; label: "Lock"; options: root.page.lock-choices; selected: root.page.lock; chosen(i) => { root.act("lock", i); } }
             if !root.page.idle-editable: ReadValue { text: root.page.lock-text; }
         }
         SettingRow {
@@ -111,8 +123,8 @@ component IdleCard inherits Card {
             if !root.page.idle-editable: ReadValue { text: root.page.screens-off-text; }
         }
         SettingRow {
-            label: "Suspend";
-            if root.page.idle-editable: Select { min-width: 140px; preferred-width: 170px; horizontal-stretch: 0; select-height: Size.field; enabled: root.page.hypridle; label: "Suspend"; options: root.page.suspend-choices; selected: root.page.suspend; chosen(i) => { root.act("suspend", i); } }
+            label: root.page.sleep-label;
+            if root.page.idle-editable: Select { min-width: 140px; preferred-width: 170px; horizontal-stretch: 0; select-height: Size.field; enabled: root.page.hypridle; label: root.page.sleep-label; options: root.page.suspend-choices; selected: root.page.suspend; chosen(i) => { root.act("suspend", i); } }
             if !root.page.idle-editable: ReadValue { text: root.page.suspend-text; }
         }
     }
@@ -128,10 +140,16 @@ component LockCard inherits Card {
         padding-bottom: 8px;
         spacing: 0;
         CardTitle { text: "Lock"; }
+        // As for hypridle: what's missing, greyed out, and no install command (D-84, D-86).
+        if root.page.no-locker: Notice {
+            tone: "warn";
+            dismissible: false;
+            text: "No lock screen is installed (hyprlock, swaylock or gtklock), so the screen can't lock.";
+        }
         SettingRow {
             label: "Lock before suspending";
             first: true;
-            Switch { on: root.page.lock-before-sleep; enabled: root.page.idle-editable && root.page.hypridle; label: "Lock before suspending"; toggled => { root.act("lock-before-sleep", 0); } }
+            Switch { on: root.page.lock-before-sleep; enabled: root.page.idle-editable && root.page.hypridle && !root.page.no-locker; label: "Lock before suspending"; toggled => { root.act("lock-before-sleep", 0); } }
         }
         // Turned off with nothing else to choose, or while hypridle.conf isn't Lituus's.
         if root.page.lockers.length > 0: SettingRow {
@@ -199,14 +217,11 @@ component BatteryCard inherits Card {
             first: true;
             Switch { on: root.page.charge-limit; label: root.page.charge-limit-label; toggled => { root.act("charge-limit", 0); } }
         }
-        SettingRow {
-            label: "Health";
-            first: !root.page.has-charge-limit;
-            Text { text: root.page.health; color: Theme.text; font-size: Type.body; vertical-alignment: center; }
-        }
-        SettingRow {
-            label: "Charge cycles";
-            Text { text: root.page.cycles; color: Theme.text; font-size: Type.body; font-family: "JetBrains Mono"; vertical-alignment: center; }
+        for stat[i] in root.page.battery-stats: SettingRow {
+            label: stat.label;
+            first: i == 0 && !root.page.has-charge-limit;
+            if stat.mono: Text { text: stat.value; color: Theme.text; font-size: Type.body; font-family: "JetBrains Mono"; vertical-alignment: center; }
+            if !stat.mono: Text { text: stat.value; color: Theme.text; font-size: Type.body; vertical-alignment: center; }
         }
     }
 }
@@ -224,15 +239,15 @@ component LidCard inherits Card {
         SettingRow {
             label: "On battery";
             first: true;
-            Segmented { width: self.preferred-width; label: "On battery"; options: ["Suspend", "Lock", "Nothing"]; selected: root.page.lid-battery; changed(i) => { root.act("lid-battery", i); } }
+            Segmented { width: self.preferred-width; label: "On battery"; options: root.page.lid-options; selected: root.page.lid-battery; changed(i) => { root.act("lid-battery", i); } }
         }
         SettingRow {
             label: "Plugged in";
-            Segmented { width: self.preferred-width; label: "Plugged in"; options: ["Suspend", "Lock", "Nothing"]; selected: root.page.lid-plugged; changed(i) => { root.act("lid-plugged", i); } }
+            Segmented { width: self.preferred-width; label: "Plugged in"; options: root.page.lid-options; selected: root.page.lid-plugged; changed(i) => { root.act("lid-plugged", i); } }
         }
         SettingRow {
             label: "With an external screen";
-            Segmented { width: self.preferred-width; label: "With an external screen"; options: ["Suspend", "Lock", "Nothing"]; selected: root.page.lid-external; changed(i) => { root.act("lid-external", i); } }
+            Segmented { width: self.preferred-width; label: "With an external screen"; options: root.page.lid-options; selected: root.page.lid-external; changed(i) => { root.act("lid-external", i); } }
         }
         CardFooter { text: root.page.lid-note; }
     }
