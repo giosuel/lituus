@@ -15,7 +15,7 @@ pub struct Monitor {
     pub make: String,
     pub model: String,
     pub serial: String,
-    /// The mode in pixels; 0 when disabled.
+    /// The mode in pixels; 0 for a monitor that has been off since Hyprland started (see `set_up`).
     pub width: u32,
     pub height: u32,
     /// In millimetres.
@@ -71,6 +71,12 @@ impl Monitor {
     /// Hyprland reports 239.757 Hz for the mode it lists, and sets, as 239.76.
     pub fn mode(&self) -> Mode {
         Mode { width: self.width, height: self.height, refresh: (self.refresh_rate * 100.0).round() as u32 * 10 }
+    }
+
+    /// Hyprland has set the monitor up since it started. One that has been off since then has no
+    /// mode yet: Hyprland reports it at 0 × 0, at 0, 0, which is no place on the layout.
+    pub fn set_up(&self) -> bool {
+        self.width > 0 && self.height > 0
     }
 
     /// The scale, exactly: Hyprland reports it to two decimals (4/3 as 1.33), so it's the

@@ -50,6 +50,8 @@ all again** leaves them hidden.
 - **A website**, in a window of its own with its own place in the launcher. That needs a
   Chromium-based browser (Chromium, Brave, Vivaldi, Chrome, Edge); Firefox has no app windows.
 
+**Remove…**, beside **Open** in the details of an app you added, deletes its file after asking.
+
 ## Problems
 
 When the page opens, Lituus looks for problems, each with a fix:

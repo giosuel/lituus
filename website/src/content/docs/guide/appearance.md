@@ -28,7 +28,8 @@ cursor and fonts in use.
 
 - **Apps (GTK)**: the theme of GTK 3 apps (gsettings' `gtk-theme`, and `gtk-theme-name` in GTK 3's
   `settings.ini`). The list has the themes with a GTK 3 style (a `gtk-3.0/gtk.css`) in
-  `~/.local/share/themes`, `~/.themes` and `/usr/share/themes`.
+  `~/.local/share/themes`, `~/.themes` and `/usr/share/themes`, and the two GTK 3 has built
+  in, Adwaita and HighContrast.
 - **Icons**: the icon theme (`icon-theme`, `gtk-icon-theme-name`), from `~/.local/share/icons`,
   `~/.icons` and `/usr/share/icons`.
 - **Cursor**: for Hyprland (hyprcursor) and for apps (XCursor). Both kinds of theme are listed:
@@ -76,7 +77,8 @@ Below them, a line in each font shows how they look.
 
 ## What Lituus writes
 
-Each change writes the whole look again, not only what changed, to:
+Each change writes only what it changes, so a setting another tool changed since the page
+opened stays as that tool set it. The keys are:
 
 - gsettings, `org.gnome.desktop.interface`: `color-scheme`, `gtk-theme`, `icon-theme`,
   `cursor-theme`, `cursor-size`, `font-name` and `monospace-font-name`.
@@ -89,8 +91,10 @@ A change of cursor also writes `~/.icons/default/index.theme` and the Appearance
 `~/.config/hypr/lituus.lua` (or `lituus.conf`).
 
 In `settings.ini`, Lituus changes only those keys and keeps the rest of the file; with no file, it
-makes one. Nothing goes to `config.toml`: the page reads what's in use each time it opens. When a
-write fails, the page says which, for example "Couldn't set gtk-theme through gsettings."
+makes one. Nothing goes to `config.toml`: the page reads what's in use each time it opens.
+Changes made in quick succession are written one after the other, in the order you made them.
+When a write fails, the others are still made, and the page says which failed, for example
+"Couldn't set color-scheme through gsettings."
 
 Hyprland's cursor changes at once. Apps that are already open may keep the old look until you
 start them again.

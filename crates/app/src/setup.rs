@@ -3,6 +3,8 @@
 //! of the user's Hyprland config (Hyprland then reads its config again), and hypridle.conf taken
 //! over for the Power page. The pages that need a step not done show Set up….
 
+use std::path::{Path, PathBuf};
+
 use lituus_hypr::{ConfigFile, Hyprland, config_dir, reads_lua};
 use slint::{ComponentHandle, Model};
 
@@ -21,6 +23,60 @@ pub fn connect(window: &MainWindow) {
 pub(crate) fn file() -> ConfigFile {
     let version = Hyprland::from_env().and_then(|h| h.version()).ok();
     ConfigFile::new(config_dir(), reads_lua(version.as_ref(), &config_dir()))
+}
+
+/// How the binds Lituus writes start it (the lid's `lituus --lid`, Accessibility's keys):
+/// `lituus` when that's this Lituus on PATH; otherwise its own path, which is the AppImage file
+/// or the binary wherever it was unpacked; `flatpak run` in the Flatpak. Found once per run.
+pub(crate) fn command() -> &'static str {
+    static COMMAND: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    COMMAND.get_or_init(|| {
+        let on_path = std::env::var_os("PATH")
+            .and_then(|p| std::env::split_paths(&p).map(|d| d.join("lituus")).find(|p| p.is_file()));
+        command_for(
+            std::env::var_os("FLATPAK_ID").is_some(),
+            std::env::var_os("APPIMAGE").map(PathBuf::from),
+            std::env::current_exe().ok(),
+            on_path,
+        )
+    })
+}
+
+fn command_for(flatpak: bool, appimage: Option<PathBuf>, exe: Option<PathBuf>, on_path: Option<PathBuf>) -> String {
+    if flatpak {
+        return "flatpak run ch.giosuel.Lituus".into();
+    }
+    // Linux calls a binary replaced while it runs (by a package upgrade) "… (deleted)".
+    let exe = exe.map(|e| match e.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+        Some(s) => PathBuf::from(s),
+        None => e,
+    });
+    let Some(own) = appimage.or(exe) else { return "lituus".into() };
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    if on_path.is_some_and(|p| real(&p) == real(&own)) {
+        return "lituus".into();
+    }
+    shell_word(&own.to_string_lossy())
+}
+
+/// How a bind calling `lituus` with `args` reads in Lituus's file, to tell whether a part
+/// written before still calls this Lituus.
+pub(crate) fn exec_text(lua: bool, lituus: &str, args: &str) -> String {
+    let command = format!("{lituus} {args}");
+    if lua {
+        format!("exec_cmd({})", lituus_hypr::lua_string(&command))
+    } else {
+        format!("exec, {}", lituus_hypr::hyprlang_text(&command))
+    }
+}
+
+/// A path as one word for the shell that runs Hyprland's `exec`: as it is when it's plain.
+fn shell_word(text: &str) -> String {
+    if !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+,:@%".contains(c)) {
+        text.to_owned()
+    } else {
+        lituus_system::terminal::quote(text)
+    }
 }
 
 /// Hyprland runs and its config doesn't load Lituus's file: what pages write there is lost when
@@ -202,6 +258,36 @@ mod tests {
         assert!(ready(&[step(true, false), step(false, true)]));
         assert!(!ready(&[step(true, true), step(false, false)]));
         assert!(!ready(&[]));
+    }
+
+    /// The binds call `lituus` when that's this Lituus, and its own path otherwise (T-195).
+    #[test]
+    fn the_binds_call_this_lituus() {
+        let p = |s: &str| Some(PathBuf::from(s));
+        // Installed by a package, or put on PATH by hand.
+        assert_eq!(command_for(false, None, p("/usr/bin/lituus"), p("/usr/bin/lituus")), "lituus");
+        // Upgraded while it runs.
+        assert_eq!(command_for(false, None, p("/usr/bin/lituus (deleted)"), p("/usr/bin/lituus")), "lituus");
+        // Unpacked somewhere else, with no lituus on PATH, or another one there.
+        assert_eq!(command_for(false, None, p("/opt/lituus/lituus"), None), "/opt/lituus/lituus");
+        assert_eq!(command_for(false, None, p("/opt/lituus/lituus"), p("/usr/bin/lituus")), "/opt/lituus/lituus");
+        // An AppImage: the file, not the binary inside its mount, and quoted for the shell.
+        assert_eq!(
+            command_for(false, p("/home/me/Apps/Lituus 0.5.AppImage"), p("/tmp/.mount_Lit/usr/bin/lituus"), None),
+            "'/home/me/Apps/Lituus 0.5.AppImage'"
+        );
+        assert_eq!(
+            command_for(
+                false,
+                p("/home/me/.local/bin/lituus"),
+                p("/tmp/.mount_Lit/usr/bin/lituus"),
+                p("/home/me/.local/bin/lituus")
+            ),
+            "lituus"
+        );
+        assert_eq!(command_for(false, None, p("/home/me/it's/lituus"), None), r"'/home/me/it'\''s/lituus'");
+        assert_eq!(command_for(true, None, p("/app/bin/lituus"), None), "flatpak run ch.giosuel.Lituus");
+        assert_eq!(command_for(false, None, None, None), "lituus");
     }
 
     #[test]

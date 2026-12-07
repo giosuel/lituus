@@ -1678,12 +1678,12 @@ pub enum Command {
         /// WPA3 Enterprise 192-bit.
         suite_b: bool,
     },
-    /// Save the editor's settings: update (or add, without a path), keyring secret first, then
-    /// reapply to the active connection.
+    /// Save the editor's settings: update (or add, without a path), with the keyring's secrets
+    /// stored first and stale ones deleted after, then reapply to the active connection.
     SaveConnection {
         path: Option<String>,
         settings: crate::editing::Shared,
-        secret: Option<crate::editing::KeyringSecret>,
+        keyring: crate::secrets::KeyringChanges,
         reapply: Option<(String, Option<String>)>,
         /// A bridge's or bond's ports to add or let go.
         ports: Option<crate::virt::PortPlan>,

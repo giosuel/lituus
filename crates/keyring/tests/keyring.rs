@@ -17,7 +17,7 @@ async fn connect(address: &str) -> Connection {
     zbus::connection::Builder::address(address).unwrap().build().await.unwrap()
 }
 
-/// Stores, finds, replaces and deletes, the way the secret agent uses a keyring.
+/// Stores, finds, replaces, forgets and deletes, the way the secret agent uses a keyring.
 async fn round_trip(keyring: &Keyring) {
     // A fresh UUID each run, so a keyring that outlives the test doesn't matter.
     let uuid = format!("test-{}", std::process::id());
@@ -37,6 +37,13 @@ async fn round_trip(keyring: &Keyring) {
     assert_eq!(found["wep-key0"], "wep");
     assert_eq!(keyring.find(&uuid, "802-1x").await.unwrap()["password"], "eap");
     assert!(keyring.find("another-uuid", psk.setting).await.unwrap().is_empty());
+
+    // One secret goes, the others stay; one that isn't there is no error.
+    keyring.forget(wep).await.unwrap();
+    keyring.forget(wep).await.unwrap();
+    let found = keyring.find(&uuid, psk.setting).await.unwrap();
+    assert_eq!(found.keys().collect::<Vec<_>>(), ["psk"], "{found:?}");
+    assert_eq!(keyring.find(&uuid, "802-1x").await.unwrap()["password"], "eap");
 
     keyring.delete(&uuid).await.unwrap();
     assert!(keyring.find(&uuid, psk.setting).await.unwrap().is_empty());

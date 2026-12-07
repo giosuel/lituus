@@ -19,8 +19,12 @@ The selected network's details have **Disconnect**, **Edit**, **Share** (its nam
 a QR code, to scan with a phone) and **Forget**, the switch for connecting automatically, and
 **Metered connection**: **Automatic**, **Yes** or **No**.
 
-WPA Enterprise networks (802.1X, such as eduroam) take PEAP, TTLS, TLS or PWD, with the CA
-certificate and the server's domain checked, so a fake access point can't take your password.
+WPA Enterprise networks (802.1X, such as eduroam) take PEAP, TTLS, TLS or PWD. Choosing one in the
+list opens its editor, set up like any new connection: yours alone, the password in your keyring,
+and the server's certificate checked against the system's certificates (or the CA certificate your
+network gives you). Fill in the **Server domain** your network's instructions name: without it, any
+server with a certificate from a public authority is believed, and a fake access point could take
+your password.
 
 ## Wired
 
