@@ -111,10 +111,10 @@ hl.bind("SUPER + N", hl.dsp.exec_cmd("lituus"))
 require("lituus")   -- at the very end: what Lituus's pages set for Hyprland
 ```
 
-**Set up…** on the pages that need that last line adds it for you, after asking. The window
-rules that float the window and place the quick popup, and the same for `hyprland.conf`, are in
-[`extras/`](extras/) and on the website's [Hyprland](https://lituus.giosuel.io/guide/hyprland/)
-page.
+**Set up…** on the pages that need that last line adds it for you, after asking. Lituus places
+the quick popup under the tray icon itself. The window rule that floats the window, and the same
+for `hyprland.conf` (with the popup's rules), are in [`extras/`](extras/) and on the website's
+[Hyprland](https://lituus.giosuel.io/guide/hyprland/) page.
 
 ## Development
 

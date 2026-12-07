@@ -865,6 +865,9 @@ fn toggle_quick(window: &MainWindow) {
         if popup.window().is_visible() {
             let _ = popup.hide();
         } else {
+            // The window rule that puts it under the tray icon has to be there before it opens.
+            place_quick();
+            popup.set_pointer_was_in(false);
             let _ = popup.show();
             // A fresh list to pick from.
             update(&window.as_weak(), |app| {
@@ -874,6 +877,46 @@ fn toggle_quick(window: &MainWindow) {
             });
         }
     });
+}
+
+/// The quick popup's window title (quick.slint), which its window rule matches.
+const QUICK_TITLE: &str = "Lituus quick";
+
+/// The popup's window rule as Hyprland has it now: set again only when it changes, and after
+/// Hyprland reloads its config, which drops the rules set live.
+static QUICK_RULE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Sets the window rule that opens the quick popup under the tray icon, next to the bar, or in
+/// the corner by it (Hyprland 0.55 and later, with a Lua config; with hyprland.conf the rules in
+/// the guide place it). The rule works out the place itself as the window opens; it gets the
+/// space bars keep free on the focused monitor, where the popup opens, and Hyprland's gap.
+fn place_quick() {
+    let Ok(h) = lituus_hypr::Hyprland::from_env() else { return };
+    if !lituus_hypr::reads_lua(h.version().ok().as_ref(), &lituus_hypr::config_dir()) {
+        return;
+    }
+    let Some(monitor) = h.monitors().ok().and_then(|m| m.into_iter().find(|m| m.focused)) else { return };
+    let gap = match h.option("general:gaps_out") {
+        Ok(Some(lituus_hypr::Value::Text(t))) => lituus_hypr::gap_from_gaps_out(&t),
+        Ok(Some(lituus_hypr::Value::Number(n))) => lituus_hypr::gap_from_gaps_out(&n.to_string()),
+        _ => None,
+    };
+    let place = lituus_hypr::QuickPlace { reserved: monitor.reserved, gap: gap.unwrap_or(10) };
+    let rule = place.lua_rule(&format!("^({})$", APP_ID.replace('.', "\\.")), &format!("^({QUICK_TITLE})$"));
+    let mut set = QUICK_RULE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if set.as_deref() != Some(rule.as_str()) && h.eval(&rule).is_ok() {
+        *set = Some(rule);
+    }
+}
+
+/// Another window took the focus: the quick popup closes, as a menu does when you click past
+/// it. Only once the pointer has been over it, though: Hyprland's focus follows the mouse, and
+/// on the way from the bar, or from wherever the pointer was when a key opened it, the pointer
+/// may cross a window.
+fn quick_focus_moved() {
+    if QUICK.with(|q| q.borrow().as_ref().is_some_and(|p| p.window().is_visible() && p.get_pointer_was_in())) {
+        hide_quick();
+    }
 }
 
 /// The tray and the popup show what changed.
@@ -1827,10 +1870,19 @@ fn spawn_hyprland_watcher(weak: slint::Weak<MainWindow>) {
     std::thread::spawn(move || {
         loop {
             if let Ok(h) = lituus_hypr::Hyprland::from_env() {
-                let _ = h.events(|name, _| {
+                // `activewindow>>class,title` for the quick popup.
+                let popup = format!("{APP_ID},{QUICK_TITLE}");
+                let _ = h.events(|name, data| {
                     match name {
                         "monitoraddedv2" | "monitorremovedv2" => displays::hotplugged(&weak),
+                        // Another window took the focus.
+                        "activewindow" if data != popup => {
+                            let _ = slint::invoke_from_event_loop(quick_focus_moved);
+                        }
                         "configreloaded" => {
+                            // The quick popup's rule went with the rest: it's set again when the
+                            // popup next opens.
+                            *QUICK_RULE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                             displays::refresh(&weak);
                             input::refresh(&weak);
                             shortcuts::refresh(&weak);

@@ -7,6 +7,7 @@ mod config;
 mod input;
 mod ipc;
 mod model;
+mod popup;
 mod rules;
 
 pub use binds::{
@@ -20,4 +21,5 @@ pub use input::{
 };
 pub use ipc::{Error, Hyprland};
 pub use model::{HardwareDetails, Mode, Monitor, Version, Workspace, WorkspaceRef, scale_is_valid, valid_scales};
+pub use popup::{QuickPlace, gap_from_gaps_out};
 pub use rules::{MonitorRule, Unreported, WorkspaceRule, conf_to_lua, file, hyprlang_text, unreported};

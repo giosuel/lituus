@@ -83,9 +83,13 @@ mode is on.
 
 ![The quick popup: the Wi-Fi networks, the volume with the apps playing, Night light and airplane mode](../../../assets/screenshots/quick.png)
 
+On Hyprland, the popup opens under the icon you clicked, and from a key in the corner by the bar.
+It closes on <kbd>Esc</kbd>, on another click on the icon, and when another window takes the
+focus once the pointer has been over it. With a Lua config Lituus places it itself; with
+hyprland.conf the rules on the [Hyprland](/guide/hyprland/) page do.
+
 With a tray, closing the window keeps Lituus running there. Both can be turned off in
-[Settings](/guide/settings/). The window rules that place the popup are on the
-[Hyprland](/guide/hyprland/) page.
+[Settings](/guide/settings/).
 
 Waybar's own `network` module can open the popup too:
 
