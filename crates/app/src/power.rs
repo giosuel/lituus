@@ -9,6 +9,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use futures_util::{FutureExt, StreamExt};
+use lituus_fs::Owner;
 use lituus_power::hypridle::{self, Idle};
 use lituus_power::{BatteryState, Client, DeviceKind, Snapshot};
 use slint::SharedString;
@@ -28,9 +29,9 @@ pub struct State {
     /// The system bus couldn't be reached.
     pub unreachable: bool,
     pub error: Option<String>,
-    /// hypridle.conf as last read, and whether there's one.
+    /// hypridle.conf as last read, and whose it is: Lituus writes it when it's Lituus's or there's none.
     pub idle: Idle,
-    pub idle_file: bool,
+    pub idle_owner: Owner,
     pub hypridle: bool,
     pub backlight: bool,
     /// The lock screens installed, of those Lituus knows.
@@ -61,10 +62,7 @@ pub fn idle_path() -> PathBuf {
 /// Reads what isn't on the bus: hypridle.conf, what's installed, the backlight, and the choices
 /// in config.toml.
 pub fn read_files(state: &mut State, config: &crate::config::Config) {
-    let text = std::fs::read_to_string(idle_path());
-    state.idle_file = text.is_ok();
-    state.idle =
-        text.map(|t| hypridle::parse(&t)).unwrap_or_else(|_| Idle { locker: "hyprlock".into(), ..Idle::default() });
+    (state.idle_owner, state.idle) = idle_from(std::fs::read(idle_path()));
     state.hypridle = installed("hypridle");
     state.lockers = hypridle::LOCKERS.iter().filter(|l| installed(l)).map(|l| (*l).to_owned()).collect();
     state.backlight = std::fs::read_dir("/sys/class/backlight").is_ok_and(|mut d| d.next().is_some());
@@ -73,6 +71,18 @@ pub fn read_files(state: &mut State, config: &crate::config::Config) {
     state.lid_external = config.power.lid_external.clone();
     state.power_key = config.power.power_key.clone();
     state.not_loaded = crate::setup::not_loaded();
+}
+
+/// What a read of hypridle.conf says: whose it is (`lituus_fs::owner`), and its settings. One
+/// that can't be opened, or isn't UTF-8 text, is someone else's, read as far as it can be: taken
+/// for none, it would be written over with no copy kept.
+fn idle_from(read: std::io::Result<Vec<u8>>) -> (Owner, Idle) {
+    let owner = lituus_fs::owner_of(&read, hypridle::MARK);
+    let idle = match read {
+        Ok(bytes) if owner != Owner::Missing => hypridle::parse(&String::from_utf8_lossy(&bytes)),
+        _ => Idle { locker: "hyprlock".into(), ..Idle::default() },
+    };
+    (owner, idle)
 }
 
 pub(crate) fn installed(program: &str) -> bool {
@@ -260,8 +270,11 @@ fn apply(hypr: &lituus_hypr::Hyprland) -> Result<(), String> {
 
 /// Set up…'s step for hypridle.conf: someone else's file, to be taken over.
 pub fn idle_needs_takeover() -> Option<bool> {
-    let text = std::fs::read_to_string(idle_path()).ok()?;
-    Some(!hypridle::parse(&text).ours)
+    match lituus_fs::owner(&idle_path(), hypridle::MARK) {
+        Owner::Missing => None,
+        Owner::Ours => Some(false),
+        Owner::Theirs => Some(true),
+    }
 }
 
 /// Where the user's hypridle.conf is kept when Lituus takes it over: hypridle.conf.bak, or .bak.1
@@ -274,15 +287,13 @@ pub fn idle_backup() -> PathBuf {
 /// Lituus's with the same times, and hypridle started again.
 pub fn take_over_idle(state: &mut State) -> Result<(), String> {
     let path = idle_path();
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("Couldn't read hypridle.conf: {e}."))?;
-    let backup = idle_backup();
-    std::fs::copy(&path, &backup).map_err(|e| {
-        format!("Couldn't keep hypridle.conf as {}: {e}.", backup.file_name().unwrap_or_default().display())
-    })?;
-    state.idle = hypridle::parse(&text);
-    state.idle_file = true;
+    // Any bytes: the copy keeps them as they are, and the times are read as far as they can be.
+    let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read hypridle.conf: {e}."))?;
+    lituus_fs::back_up(&path).map_err(|e| format!("Couldn't keep a copy of hypridle.conf: {e}."))?;
+    state.idle = hypridle::parse(&String::from_utf8_lossy(&bytes));
+    state.idle_owner = Owner::Theirs;
     let before = state.error.take();
-    write_idle(state, Idle { ours: true, ..state.idle.clone() });
+    save_idle(state, state.idle.clone());
     match std::mem::replace(&mut state.error, before) {
         Some(e) => Err(e),
         None => Ok(()),
@@ -290,11 +301,22 @@ pub fn take_over_idle(state: &mut State) -> Result<(), String> {
 }
 
 /// Writes Lituus's hypridle.conf (only when the file is Lituus's, or there's none) and has
-/// hypridle read it again.
+/// hypridle read it again. Whose file it is, is read now, not taken from when the page was
+/// opened: one that came since (dotfiles installed while Lituus sits in the tray) is someone
+/// else's, shown as it is and left for Set up… to take over, with its copy.
 fn write_idle(state: &mut State, idle: Idle) {
-    if state.idle_file && !state.idle.ours && !idle.ours {
+    let (owner, now) = idle_from(std::fs::read(idle_path()));
+    if owner == Owner::Theirs {
+        state.idle_owner = owner;
+        state.idle = now;
         return;
     }
+    save_idle(state, idle);
+}
+
+/// Writes hypridle.conf over what's there: `write_idle` and Set up…'s takeover (after its copy)
+/// decide that it may.
+fn save_idle(state: &mut State, idle: Idle) {
     let path = idle_path();
     let text = hypridle::write(&idle, state.backlight);
     if let Some(dir) = path.parent() {
@@ -305,7 +327,7 @@ fn write_idle(state: &mut State, idle: Idle) {
     match lituus_fs::write_atomic(&path, &text) {
         Ok(()) => {
             state.idle = hypridle::parse(&text);
-            state.idle_file = true;
+            state.idle_owner = Owner::Ours;
             restart_hypridle();
         }
         Err(e) => state.error = Some(format!("Couldn't save hypridle.conf: {e}")),
@@ -635,7 +657,7 @@ pub fn view(state: &State) -> PowerView {
     }
     // When idle.
     let idle = &state.idle;
-    v.idle_editable = !state.idle_file || idle.ours;
+    v.idle_editable = state.idle_owner != Owner::Theirs;
     v.hypridle = state.hypridle;
     v.backlight = state.backlight;
     for (verb, now, names, at) in [
@@ -870,10 +892,32 @@ mod tests {
         assert_eq!(time_text(Some(150)), "After 150 s");
         assert_eq!(time_text(None), "Never");
         let idle = Idle { lock: Some(600), screens_off: Some(660), ..Idle::default() };
-        let state = State { idle, idle_file: true, ..State::default() };
+        let state = State { idle, idle_owner: Owner::Theirs, ..State::default() };
         let v = view(&state);
         assert!(!v.idle_editable, "someone else's file is read only");
         assert_eq!(v.screens_off_text, "After 11 min");
+    }
+
+    /// A hypridle.conf that's there but can't be read as text (a Latin-1 comment, no permission)
+    /// is someone else's file, not no file: the page took it for none, let the times be changed,
+    /// and wrote Lituus's file over it without the .bak that Set up… keeps. Only a file that
+    /// isn't there is none.
+    #[test]
+    fn a_hypridle_conf_that_cant_be_read_isnt_taken_for_none() {
+        let latin1 = b"# caf\xe9\nlistener {\n    timeout = 600\n    on-timeout = loginctl lock-session\n}\n".to_vec();
+        let (owner, idle) = idle_from(Ok(latin1));
+        assert_eq!(owner, Owner::Theirs, "a file that isn't UTF-8 is still the user's file");
+        assert_eq!(idle.lock, Some(600), "read as far as it can be");
+        let state = State { idle, idle_owner: owner, ..State::default() };
+        assert!(!view(&state).idle_editable, "someone else's file is read only");
+        let (owner, _) = idle_from(Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
+        assert_eq!(owner, Owner::Theirs, "a file that can't be opened is still the user's file");
+        let (owner, idle) = idle_from(Err(std::io::Error::from(std::io::ErrorKind::NotFound)));
+        assert_eq!(owner, Owner::Missing);
+        assert_eq!(idle.locker, "hyprlock");
+        // Lituus's own, also one an earlier version wrote (its first line said where the copy was).
+        let old = "# Written by Lituus (Power). Lituus rewrites this file; your own copy is hypridle.conf.bak.\n";
+        assert_eq!(idle_from(Ok(old.into())).0, Owner::Ours);
     }
 
     /// A time that isn't whole minutes is chosen in its row, not Never; and without a backlight,
@@ -881,7 +925,7 @@ mod tests {
     #[test]
     fn seconds_are_a_choice_and_the_hero_says_the_screens_time() {
         let idle = Idle { dim: Some(150), lock: Some(300), screens_off: Some(330), ..Idle::default() };
-        let state = State { idle, idle_file: true, ..State::default() };
+        let state = State { idle, idle_owner: Owner::Theirs, ..State::default() };
         let v = view(&state);
         let chosen = v.screens_off_choices.row_data(v.screens_off as usize).unwrap();
         assert_eq!((chosen.as_str(), v.screens_off_text.as_str()), ("After 330 s", "After 330 s"));

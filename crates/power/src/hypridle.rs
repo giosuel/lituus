@@ -2,8 +2,13 @@
 //! Anyone's file is read, by what its listeners run; only a file Lituus wrote is written again.
 //! Taking over someone else's (the dotfiles') is the page's to ask, and keeps a .bak.
 
-/// The first line of a file Lituus wrote.
-pub const HEADER: &str = "# Written by Lituus (Power). Lituus rewrites this file; your own copy is hypridle.conf.bak.";
+/// How the first line of a file Lituus wrote starts: what tells it from someone else's
+/// (`lituus_fs::owner`). The rest of the line may change; earlier versions said where the copy was.
+pub const MARK: &str = "# Written by Lituus (Power).";
+
+/// The first line of a file Lituus writes. The copy of the user's own has the first free name
+/// (`lituus_fs::backup_name`), and there may be none: the line says so.
+pub const HEADER: &str = "# Written by Lituus (Power). Lituus rewrites this file; a hypridle.conf of yours that was here before is kept next to it as hypridle.conf.bak (or .bak.1, .bak.2, …).";
 
 /// What hypridle does when idle. Times in seconds; `None` is never.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -16,8 +21,6 @@ pub struct Idle {
     pub lock_before_sleep: bool,
     /// The lock screen's program: "hyprlock", "swaylock", "gtklock".
     pub locker: String,
-    /// The file is Lituus's own: it can be written.
-    pub ours: bool,
 }
 
 /// The lock screens Lituus knows how to start, best first.
@@ -111,7 +114,7 @@ fn action(command: &str) -> Option<Action> {
 
 /// The settings in a hypridle.conf. Listeners it doesn't recognise are left out.
 pub fn parse(text: &str) -> Idle {
-    let mut idle = Idle { ours: text.lines().next() == Some(HEADER), ..Idle::default() };
+    let mut idle = Idle::default();
     let blocks = blocks(text);
     if let Some(general) = blocks.iter().find(|b| b.name == "general") {
         let lock_cmd = general.get("lock_cmd").unwrap_or("");
@@ -197,7 +200,7 @@ listener {
 ";
 
     #[test]
-    fn the_dotfiles_file_is_read_and_isnt_ours() {
+    fn the_dotfiles_file_is_read() {
         let idle = parse(ML4W);
         assert_eq!(idle.dim, None);
         assert_eq!(idle.lock, Some(600));
@@ -205,7 +208,6 @@ listener {
         assert_eq!(idle.suspend, Some(1800));
         assert!(idle.lock_before_sleep);
         assert_eq!(idle.locker, "hyprlock");
-        assert!(!idle.ours);
     }
 
     #[test]
@@ -217,10 +219,9 @@ listener {
             suspend: None,
             lock_before_sleep: true,
             locker: "hyprlock".into(),
-            ours: true,
         };
         let text = write(&idle, true);
-        assert!(text.starts_with(HEADER));
+        assert!(text.starts_with(HEADER) && HEADER.starts_with(MARK));
         assert_eq!(parse(&text), idle);
         // Without a backlight there's nothing to dim.
         assert_eq!(parse(&write(&idle, false)).dim, None);
