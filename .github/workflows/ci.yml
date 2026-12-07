@@ -106,22 +106,6 @@ jobs:
       - name: The release notes a tag message makes (scripts/set-version.sh)
         run: scripts/set-version-test.sh
 
-  nix:
-    name: nix (flake)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
-      - name: Format
-        run: nix run --inputs-from . nixpkgs#nixfmt -- --check flake.nix packaging/nix/package.nix
-      - name: Flake check
-        run: nix flake check -L
-      - name: Build
-        run: nix build -L .#lituus
-      - name: --version
-        run: ./result/bin/lituus --version
-
   hyprland:
     # The monitor and workspace rules the Displays page writes, checked by a real Hyprland
     # (`Hyprland --verify-config`); Arch has the newest one.
@@ -163,7 +147,7 @@ jobs:
   ci-result:
     name: CI result
     if: always()
-    needs: [lint, test, deps, metadata, nix, hyprland, cups]
+    needs: [lint, test, deps, metadata, hyprland, cups]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

@@ -57,7 +57,7 @@ scripts/mock-nm.sh target/debug/lituus-cli list # what Lituus reads from Network
 (`scripts/cups-test.sh up DIR` leaves it running for the app).
 
 CI runs these on every PR, plus the dependency check below, the desktop-file and AppStream
-validators, the Nix flake, and `lituus-hypr`'s tests against a real Hyprland. A ruleset only needs
+validators, and `lituus-hypr`'s tests against a real Hyprland. A ruleset only needs
 to require its aggregate **CI result** job.
 
 ## Screenshots
