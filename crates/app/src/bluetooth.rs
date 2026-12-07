@@ -83,11 +83,6 @@ pub enum Command {
     Unblock,
     /// Reads everything again now ("Check again").
     Refresh,
-    /// Switches a sound card's profile (PipeWire), then reads the cards again.
-    SetAudio {
-        card: String,
-        profile: String,
-    },
 }
 
 impl Command {
@@ -109,9 +104,6 @@ pub enum Event {
     Agent(AgentEvent),
     /// rfkill couldn't be written to.
     UnblockFailed(String),
-    /// The Bluetooth sound cards; `None` when there's no PipeWire (or PulseAudio) to ask.
-    Audio(Option<Vec<audio::Card>>),
-    AudioFailed(String),
 }
 
 /// A message above the list.
@@ -166,12 +158,12 @@ pub struct State {
     pub open: bool,
     pub commands: Option<tokio::sync::mpsc::UnboundedSender<Command>>,
     pub row_ids: Vec<String>,
-    /// The Bluetooth sound cards PipeWire has.
-    pub audio: Vec<audio::Card>,
     /// What NetworkManager offers for phones' internet, by Bluetooth address (upper case).
     pub tether: std::collections::HashMap<String, Tether>,
     /// Who files are always accepted from: the same list as the files thread's.
     pub accept_from: crate::files::AcceptFrom,
+    /// The files thread found no obexd: sending and receiving files are greyed out (R5-3).
+    pub obexd_missing: bool,
 }
 
 /// A phone's internet over Bluetooth, as NetworkManager has it.
@@ -537,13 +529,17 @@ fn item(label: &str, value: impl Into<SharedString>, mono: bool) -> DetailItem {
     DetailItem { label: s(label), value: value.into(), mono }
 }
 
-/// The audio choice for a connected headset or speaker: the options, and the one in use.
-fn audio_choice(device: &Device, state: &State) -> Option<(Vec<audio::Choice>, Option<usize>)> {
+/// A connected headset's or speaker's sound card, from the Sound thread's cards (R5-7).
+fn audio_card<'a>(device: &Device, cards: &'a [lituus_sound::Card]) -> Option<&'a lituus_sound::Card> {
     if !device.connected || !device.audio() {
         return None;
     }
-    let card = state.audio.iter().find(|c| c.address.eq_ignore_ascii_case(&device.address))?;
-    let (choices, selected) = audio::choices(card);
+    cards.iter().find(|c| c.address.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&device.address)))
+}
+
+/// The audio choice for a connected headset or speaker: the options, and the one in use.
+fn audio_choice(device: &Device, cards: &[lituus_sound::Card]) -> Option<(Vec<audio::Choice>, Option<usize>)> {
+    let (choices, selected) = audio::choices(audio_card(device, cards)?);
     (!choices.is_empty()).then_some((choices, selected))
 }
 
@@ -578,8 +574,9 @@ fn details(device: &Device, adapter: &Adapter, state: &State) -> Details {
             action("connect", "Connect", "primary", !busy && !device.blocked)
         };
         let mut actions = vec![connect];
+        // Without obexd, greyed out under the page's alert (D-84, R5-3).
         if device.uuids.iter().any(|u| u == lituus_bt::uuid::OBEX_PUSH) && !device.blocked {
-            actions.push(action("send-files", "Send files…", "secondary", true));
+            actions.push(action("send-files", "Send files…", "secondary", !state.obexd_missing));
         }
         actions.push(action("forget", "Forget", "danger", true));
         d.actions = model(actions);
@@ -618,7 +615,7 @@ fn details(device: &Device, adapter: &Adapter, state: &State) -> Details {
                     "Each file it sends is asked about"
                 }),
                 on,
-                enabled: !device.blocked,
+                enabled: !device.blocked && !state.obexd_missing,
             });
         }
         toggles.push(Toggle {
@@ -666,8 +663,9 @@ fn details(device: &Device, adapter: &Adapter, state: &State) -> Details {
     d
 }
 
-/// The page, worked out from the state; also the rows' ids in order, and the selection.
-pub fn page(state: &State, now: Instant) -> (BtPage, Vec<String>, Option<String>) {
+/// The page, worked out from the state and the sound cards (the Sound thread's); also the rows'
+/// ids in order, and the selection.
+pub fn page(state: &State, cards: &[lituus_sound::Card], now: Instant) -> (BtPage, Vec<String>, Option<String>) {
     let mut page = BtPage { message_tone: s("info"), ..BtPage::default() };
     if let Some((kind, icon, title, text, command, action)) = empty(state) {
         page.state = s(kind);
@@ -772,7 +770,9 @@ pub fn page(state: &State, now: Instant) -> (BtPage, Vec<String>, Option<String>
     if let Some(device) = selected.as_deref().and_then(|id| snap.device(id)) {
         page.has_details = true;
         page.details = details(device, adapter, state);
-        if let Some((choices, chosen)) = audio_choice(device, state) {
+        page.files_missing =
+            state.obexd_missing && device.paired && device.uuids.iter().any(|u| u == lituus_bt::uuid::OBEX_PUSH);
+        if let Some((choices, chosen)) = audio_choice(device, cards) {
             page.audio_labels = model(choices.iter().map(|c| s(c.label)).collect());
             page.audio_details = model(choices.iter().map(|c| s(c.sub.as_str())).collect());
             page.audio_selected = chosen.map_or(-1, |i| i as i32);
@@ -860,8 +860,9 @@ pub fn pair_dialog(prompt: &Prompt, device: Option<&Device>) -> BtPair {
 }
 
 pub fn render(window: &MainWindow, app: &mut App) {
+    let cards = app.sound.snapshot.as_ref().map(|s| s.cards.as_slice()).unwrap_or_default();
     let state = &mut app.bt;
-    let (page, ids, selected) = page(state, Instant::now());
+    let (page, ids, selected) = page(state, cards, Instant::now());
     window.set_bt(page);
     state.row_ids = ids;
     state.selected = selected;
@@ -1106,15 +1107,6 @@ pub fn handle(app: &mut App, event: Event) {
                 next_prompt(state);
             }
         }
-        Event::Audio(cards) => state.audio = cards.unwrap_or_default(),
-        Event::AudioFailed(error) => {
-            state.message = Some(Message {
-                title: "Couldn't switch the audio".into(),
-                text: format!("{error}."),
-                tone: "danger",
-                retry: None,
-            })
-        }
         Event::UnblockFailed(error) => {
             state.message = None;
             // Shown on the empty state, which has no message: put it in the error line instead.
@@ -1285,16 +1277,14 @@ pub fn act(window: &MainWindow, verb: &str, argument: &str) {
             "dismiss" => state.message = None,
             "audio" => {
                 let Some(device) = selected else { return };
-                let Some((choices, _)) = audio_choice(&device, state) else { return };
+                let cards = app.sound.snapshot.as_ref().map(|s| s.cards.as_slice()).unwrap_or_default();
+                let Some(card) = audio_card(&device, cards) else { return };
+                let (choices, _) = audio::choices(card);
                 let Some(choice) = argument.parse::<usize>().ok().and_then(|i| choices.get(i)) else { return };
-                let Some(card) = state.audio.iter_mut().find(|c| c.address.eq_ignore_ascii_case(&device.address))
-                else {
-                    return;
-                };
-                // Shown at once; the cards are read again once it's switched.
-                card.active = Some(choice.profile.clone());
-                let (card, profile) = (card.name.clone(), choice.profile.clone());
-                state.send(Command::SetAudio { card, profile });
+                // Through the Sound thread, which follows PipeWire: the Sound page's Cards and
+                // this choice show the same, whoever changed it (R5-7).
+                let card = card.name.clone();
+                crate::sound::switch_profile(&mut app.sound, &card, &choice.profile);
             }
             "pair-accept" => answer_prompt(state, true, &code, always),
             "pair-cancel" => answer_prompt(state, false, &code, always),
@@ -1403,30 +1393,10 @@ pub fn spawn(weak: slint::Weak<MainWindow>, mut commands: tokio::sync::mpsc::Unb
                     loop {
                         tokio::select! {
                             snapshot = snapshots.next() => match snapshot {
-                                Some(snapshot) => {
-                                    // A headset that connected (or went) changes the sound cards.
-                                    let audio = snapshot.as_ref().is_ok_and(|s| s.devices.iter().any(|d| d.connected && d.audio()));
-                                    deliver(&weak, Event::Snapshot(snapshot));
-                                    if audio {
-                                        read_audio(&weak);
-                                    } else {
-                                        deliver(&weak, Event::Audio(Some(Vec::new())));
-                                    }
-                                }
+                                Some(snapshot) => deliver(&weak, Event::Snapshot(snapshot)),
                                 None => break,
                             },
                             Some(command) = commands.recv() => {
-                                if let Command::SetAudio { card, profile } = &command {
-                                    let (card, profile, weak) = (card.clone(), profile.clone(), weak.clone());
-                                    tokio::spawn(async move {
-                                        let set = tokio::task::spawn_blocking(move || audio::set_profile(&card, &profile)).await;
-                                        if let Ok(Err(error)) = set {
-                                            deliver(&weak, Event::AudioFailed(error.to_string()));
-                                        }
-                                        read_audio(&weak);
-                                    });
-                                    continue;
-                                }
                                 if command == Command::Refresh {
                                     deliver(&weak, Event::Snapshot(client.snapshot().await));
                                     continue;
@@ -1458,16 +1428,6 @@ pub fn spawn(weak: slint::Weak<MainWindow>, mut commands: tokio::sync::mpsc::Unb
                 }
             }
         });
-    });
-}
-
-/// Reads the sound cards in the background and hands them to the page.
-fn read_audio(weak: &slint::Weak<MainWindow>) {
-    let weak = weak.clone();
-    tokio::spawn(async move {
-        let cards = tokio::task::spawn_blocking(audio::cards).await;
-        // No sound server (or a broken one): the audio choice isn't shown.
-        deliver(&weak, Event::Audio(cards.ok().and_then(Result::ok)));
     });
 }
 
@@ -1507,8 +1467,8 @@ async fn run(client: &lituus_bt::Client, command: &Command) -> Result<(), Failur
         Command::Rename { device, alias } => client.set_alias(device, alias).await?,
         Command::Forget { adapter, device } => client.remove(adapter, device).await?,
         Command::Unblock => unblock().map_err(|e| Failure::Rfkill(e.to_string()))?,
-        // Both handled before they get here.
-        Command::Refresh | Command::SetAudio { .. } => {}
+        // Handled before it gets here.
+        Command::Refresh => {}
     }
     Ok(())
 }
@@ -1600,7 +1560,7 @@ mod tests {
     fn the_hero_shows_what_is_connected() {
         let mut state = state();
         let hero = |state: &State| {
-            let h = page(state, Instant::now()).0.hero;
+            let h = page(state, &[], Instant::now()).0.hero;
             (h.icon.to_string(), h.name.to_string(), h.meta.to_string())
         };
         let pixel =
@@ -1647,10 +1607,10 @@ mod tests {
         let (path, address) = (phone.path.clone(), phone.address.clone());
         state.selected = Some(path);
         let toggles = |state: &State| {
-            let (page, ..) = page(state, Instant::now());
+            let (page, ..) = page(state, &[], Instant::now());
             page.details.toggles.iter().map(|t| (t.id.to_string(), t.sub.to_string(), t.on)).collect::<Vec<_>>()
         };
-        let (page, ..) = page(&state, Instant::now());
+        let (page, ..) = page(&state, &[], Instant::now());
         let actions: Vec<String> = page.details.actions.iter().map(|a| a.label.to_string()).collect();
         assert_eq!(actions, ["Connect", "Send files…", "Forget"]);
         // NetworkManager has no device for it yet: the phone must share and be connected.
@@ -1681,7 +1641,7 @@ mod tests {
         phone.uuids = vec![uuid::OBEX_PUSH.into()];
         let (path, address) = (phone.path.clone(), phone.address.clone());
         let toggles = |state: &State| {
-            let (page, ..) = page(state, Instant::now());
+            let (page, ..) = page(state, &[], Instant::now());
             page.details
                 .toggles
                 .iter()
@@ -1705,6 +1665,29 @@ mod tests {
         assert!(toggles(&state).iter().filter(|t| t.0 != "accept-files").all(|t| t.3));
     }
 
+    /// Without obexd, a phone's Send files and Always accept files are greyed out (with their
+    /// values) under an alert, and no install command (D-84, R5-3).
+    #[test]
+    fn without_obexd_files_are_greyed_out() {
+        let mut state = state();
+        let phone = state.snapshot.as_mut().unwrap().devices.iter_mut().find(|d| d.alias == "Pixel 8").unwrap();
+        phone.uuids = vec![uuid::OBEX_PUSH.into()];
+        state.accept_from = crate::files::AcceptFrom::new(vec![phone.address.clone()], None);
+        state.selected = Some(phone.path.clone());
+        let files = |state: &State| {
+            let (page, ..) = page(state, &[], Instant::now());
+            let send = page.details.actions.iter().find(|a| a.id == "send-files").map(|a| a.enabled);
+            let accept = page.details.toggles.iter().find(|t| t.id == "accept-files").map(|t| (t.on, t.enabled));
+            (send, accept, page.files_missing)
+        };
+        assert_eq!(files(&state), (Some(true), Some((true, true)), false));
+        state.obexd_missing = true;
+        assert_eq!(files(&state), (Some(false), Some((true, false)), true));
+        // Headphones send no files: no alert for them.
+        state.selected = Some("/org/bluez/hci0/dev_1".into());
+        assert!(!files(&state).2);
+    }
+
     fn rows(page: &BtPage) -> Vec<(String, Vec<String>)> {
         page.sections
             .iter()
@@ -1714,7 +1697,7 @@ mod tests {
 
     #[test]
     fn paired_devices_come_first_then_named_ones_nearby_by_signal() {
-        let (page, ids, selected) = page(&state(), Instant::now());
+        let (page, ids, selected) = page(&state(), &[], Instant::now());
         assert_eq!(page.state, "list");
         assert_eq!(
             rows(&page),
@@ -1740,7 +1723,7 @@ mod tests {
 
     #[test]
     fn details_of_a_connected_and_a_nearby_device() {
-        let (page, ..) = page(&state(), Instant::now());
+        let (page, ..) = page(&state(), &[], Instant::now());
         let d = page.details;
         assert_eq!(
             (d.title.as_str(), d.status.as_str(), d.status_extra.as_str()),
@@ -1755,7 +1738,7 @@ mod tests {
 
         let mut state = state();
         state.selected = Some("/org/bluez/hci0/dev_3".into());
-        let d = super::page(&state, Instant::now()).0.details;
+        let d = super::page(&state, &[], Instant::now()).0.details;
         assert_eq!((d.status.as_str(), d.status_extra.as_str()), ("Not paired", "· in range"));
         assert_eq!(
             d.intro,
@@ -1783,7 +1766,7 @@ mod tests {
         handle(&mut app, Event::Failed(Command::Pair { device: keyboard.clone() }, refused));
         let state = &mut app.bt;
         state.selected = Some(keyboard.clone());
-        let (page, ..) = page(state, Instant::now());
+        let (page, ..) = page(state, &[], Instant::now());
         assert_eq!(page.message_title, "Couldn't pair with MX Keys S");
         assert_eq!(page.message, "The device didn't accept the pairing.");
         assert_eq!(page.message_action, "Try again");
@@ -1805,7 +1788,7 @@ mod tests {
         let shown =
             |state: &State| -> Vec<String> { keys(state).iter().map(|h| format!("{} {}", h.key, h.label)).collect() };
         let mut state = state();
-        let (_, ids, _) = page(&state, Instant::now());
+        let (_, ids, _) = page(&state, &[], Instant::now());
         state.row_ids = ids;
         assert_eq!(shown(&state), ["↑↓ Select"]);
         for (name, enter) in [("Sony WH-1000XM5", "Disconnect"), ("Pixel 8", "Connect"), ("MX Keys S", "Pair")] {
@@ -1817,7 +1800,7 @@ mod tests {
 
     #[test]
     fn the_states_without_a_list() {
-        let state_of = |state: &State| page(state, Instant::now()).0;
+        let state_of = |state: &State| page(state, &[], Instant::now()).0;
         let mut state = state();
         state.snapshot.as_mut().unwrap().adapters[0].powered = false;
         let page = state_of(&state);
@@ -1849,12 +1832,12 @@ mod tests {
     fn visible_counts_down_from_when_lituus_switched_it_on() {
         let mut state = state();
         let now = Instant::now();
-        let hero_sub = |state: &State, now| page(state, now).0.hero_sub.to_string();
+        let hero_sub = |state: &State, now| page(state, &[], now).0.hero_sub.to_string();
         assert_eq!(hero_sub(&state, now), "On · 1 connected · hidden from other devices");
         let a = &mut state.snapshot.as_mut().unwrap().adapters[0];
         a.discoverable = true;
         state.visible_until = Some(now + Duration::from_secs(161));
-        let (p, ..) = page(&state, now);
+        let (p, ..) = page(&state, &[], now);
         assert!(p.visible);
         assert_eq!(p.visible_left, "2:41");
         assert_eq!(p.hero_sub, "On · 1 connected · visible as thinkpad-x1 for 2:41");
@@ -1867,7 +1850,7 @@ mod tests {
         assert_eq!(hero_sub(&state, now), "On · 1 connected · visible as thinkpad-x1");
         state.visible_until = Some(now + Duration::from_secs(161));
         state.snapshot.as_mut().unwrap().adapters[0].discoverable_timeout = 0;
-        assert_eq!(page(&state, now).0.visible_left, "");
+        assert_eq!(page(&state, &[], now).0.visible_left, "");
     }
 
     #[test]
@@ -1892,14 +1875,14 @@ mod tests {
         handle(&mut app, snapshot(false, 180));
         assert!(app.bt.visible_until.is_some());
         handle(&mut app, snapshot(true, 180));
-        assert_eq!(page(&app.bt, now + Duration::from_secs(19)).0.visible_left, "2:41");
+        assert_eq!(page(&app.bt, &[], now + Duration::from_secs(19)).0.visible_left, "2:41");
         // "Always" while visible: no more countdown.
         choose_visible_time(&mut app.bt, 1, now);
         assert_eq!(rx.try_recv(), Ok(Command::DiscoverableTimeout { adapter: adapter.clone(), timeout: 0 }));
         assert_eq!(app.bt.visible_until, None);
         handle(&mut app, snapshot(true, 0));
         assert_eq!(visible_choice(app.bt.adapter().unwrap()), 1);
-        assert_eq!(page(&app.bt, now).0.hero_sub, "On · 1 connected · visible as thinkpad-x1");
+        assert_eq!(page(&app.bt, &[], now).0.hero_sub, "On · 1 connected · visible as thinkpad-x1");
 
         // Off, and on again for always.
         switch_visible(&mut app.bt, now);
@@ -1922,7 +1905,7 @@ mod tests {
         handle(&mut app, snapshot(true, 180));
         handle(&mut app, snapshot(false, 180));
         assert_eq!(app.bt.visible_until, None);
-        let (p, ..) = page(&app.bt, now);
+        let (p, ..) = page(&app.bt, &[], now);
         assert!(!p.visible);
         assert_eq!(p.hero_sub, "On · 1 connected · hidden from other devices");
     }
@@ -1952,30 +1935,63 @@ mod tests {
         assert_eq!(answer.try_recv().unwrap(), Answer::Passkey(42));
     }
 
+    /// A Bluetooth card of the Sound thread's, as PipeWire has it.
+    fn card(address: &str) -> lituus_sound::Card {
+        let profile = |name: &str, description: &str, priority| lituus_sound::Profile {
+            name: name.into(),
+            description: description.into(),
+            available: true,
+            priority,
+        };
+        lituus_sound::Card {
+            name: "bluez_card.x".into(),
+            address: Some(address.to_ascii_uppercase()),
+            profiles: vec![
+                profile("a2dp-sink", "(A2DP Sink, codec LDAC)", 2),
+                profile("headset-head-unit", "", 1),
+                profile("off", "", 0),
+            ],
+            active: Some("headset-head-unit".into()),
+            ..lituus_sound::Card::default()
+        }
+    }
+
+    /// The choice comes from the Sound thread's cards, which follow PipeWire (R5-7).
     #[test]
     fn a_connected_headset_gets_the_audio_choice() {
         let mut state = state();
-        let card = |address: &str| audio::Card {
-            name: "bluez_card.x".into(),
-            address: address.into(),
-            profiles: vec![
-                audio::Profile { name: "a2dp-sink".into(), description: "(A2DP Sink, codec LDAC)".into(), priority: 2 },
-                audio::Profile { name: "headset-head-unit".into(), description: String::new(), priority: 1 },
-                audio::Profile { name: "off".into(), description: String::new(), priority: 0 },
-            ],
-            active: Some("headset-head-unit".into()),
-        };
         // No card for it (no PipeWire): no choice.
-        assert_eq!(page(&state, Instant::now()).0.audio_labels.row_count(), 0);
-        state.audio = vec![card("aa:bb:cc:00:00:01")];
-        let page = page(&state, Instant::now()).0;
+        assert_eq!(page(&state, &[], Instant::now()).0.audio_labels.row_count(), 0);
+        let cards = [card("aa:bb:cc:00:00:01")];
+        let page = page(&state, &cards, Instant::now()).0;
         let options: Vec<String> =
             page.audio_labels.iter().zip(page.audio_details.iter()).map(|(l, d)| format!("{l} {d}")).collect();
         assert_eq!(options, ["High quality A2DP · LDAC", "Headset HFP · microphone on", "Off Controls only"]);
         assert_eq!(page.audio_selected, 1);
         // Not for the phone, which isn't connected.
         state.selected = Some("/org/bluez/hci0/dev_2".into());
-        assert_eq!(super::page(&state, Instant::now()).0.audio_labels.row_count(), 0);
+        assert_eq!(super::page(&state, &cards, Instant::now()).0.audio_labels.row_count(), 0);
+    }
+
+    /// A choice goes to the Sound thread, and shows at once on this page and the Sound page's
+    /// Cards, which share the card (R5-7).
+    #[test]
+    fn the_audio_choice_switches_through_the_sound_thread() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = MainWindow::new().unwrap();
+        APP.with(|app| {
+            let mut app = app.borrow_mut();
+            app.bt = state();
+            app.bt.selected = Some("/org/bluez/hci0/dev_1".into());
+            app.sound.snapshot =
+                Some(lituus_sound::Snapshot { cards: vec![card("aa:bb:cc:00:00:01")], ..Default::default() });
+        });
+        act(&window, "audio", "0");
+        APP.with(|app| {
+            let app = app.borrow();
+            assert_eq!(app.sound.snapshot.as_ref().unwrap().cards[0].active.as_deref(), Some("a2dp-sink"));
+        });
+        assert_eq!(window.get_bt().audio_selected, 0);
     }
 
     #[test]

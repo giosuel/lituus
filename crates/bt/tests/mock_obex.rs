@@ -120,7 +120,7 @@ async fn sends_and_receives_files() {
     obex.register_agent().await.unwrap();
     push(&conn, "../PXL_1.jpg", 3000);
     let file = pushed(&mut events).await;
-    assert_eq!((file.name.as_str(), file.size, file.address.as_str()), ("../PXL_1.jpg", 3000, PHONE));
+    assert_eq!((file.name.as_str(), file.size, file.address.as_str()), ("../PXL_1.jpg", Some(3000), PHONE));
     let transfer = file.transfer.clone();
     let path = file.accept("../PXL_1.jpg").unwrap();
     assert_eq!(ended(&mut events, &transfer).await, "complete");
@@ -128,6 +128,33 @@ async fn sends_and_receives_files() {
     assert_eq!(path, dir.join("obexd/PXL_1.jpg"));
     assert_eq!(std::fs::metadata(&path).unwrap().len(), 3000);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Without obexd (a package of its own on Debian and Ubuntu), Lituus can tell, and sending says
+/// that rather than "Bluetooth isn't running"; once it's there, it's installed (R5-3).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_obexd_is_told() {
+    let Some((_daemon, address)) = private_bus().await else { return };
+    let dir = folder("missing");
+    let obex = Obex::new(connect(&address).await).with_cache(dir.join("obexd"));
+    assert!(!obex.installed().await.unwrap());
+    let sent = obex.send_files(PHONE, &[dir.join("a.jpg")]).await;
+    assert!(matches!(sent, Err(lituus_bt::Error::NoObexd)), "{sent:?}");
+    assert_eq!(sent.unwrap_err().describe(), "obexd isn't installed");
+    let python = std::env::var("LITUUS_PYTHON").unwrap_or_else(|_| "python3".into());
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/mock-obex.py");
+    let _mock =
+        Command::new(python).arg(script).env("DBUS_SESSION_BUS_ADDRESS", &address).kill_on_drop(true).spawn().unwrap();
+    let mut there = false;
+    for _ in 0..100 {
+        there = obex.installed().await.unwrap();
+        if there {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(there, "obexd came, but isn't seen");
 }
 
 /// The phone declines a file (or goes out of range): obexd sets the transfer's Status to "error"

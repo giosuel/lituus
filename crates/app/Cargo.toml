@@ -14,7 +14,6 @@ build = "build.rs"
 base64.workspace = true
 clap.workspace = true
 qrcodegen.workspace = true
-pulseaudio.workspace = true
 x25519-dalek.workspace = true
 futures-util.workspace = true
 serde = { workspace = true, features = ["derive"] }
@@ -45,6 +44,8 @@ xkbcommon.workspace = true
 slint-build.workspace = true
 
 [dev-dependencies]
+# The Sound page's tests play the sound server's side of the protocol.
+pulseaudio.workspace = true
 # Slint's own test backend (a mock window and clock), the same version as slint, with its
 # software renderer for the tests that look at what was drawn.
 i-slint-backend-testing = { version = "=1.18.1", features = ["renderer-software"] }
