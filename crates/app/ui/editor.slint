@@ -329,8 +329,8 @@ component Storage inherits VerticalLayout {
     HorizontalLayout { alignment: start; Segmented { options: ["For me only", "All users", "Ask each time"]; selected: root.storage; label: "Remember the password"; changed(i) => { root.storage = i; } } }
     Hint {
         text: root.storage == 0
-            ? (root.keyring != "" ? "Kept in " + root.keyring + ". No admin password needed." : "No keyring is running, so NetworkManager keeps it; only you can use the connection.")
-            : root.storage == 1 ? "NetworkManager keeps it for everyone on this computer. Needs an admin password." : "Not saved: you're asked each time you connect.";
+            ? (root.keyring != "" ? "Kept in " + root.keyring + ". No admin password needed." : "No keyring is running, so NetworkManager keeps it, readable by administrators.")
+            : root.storage == 1 ? "NetworkManager keeps it, readable by administrators." : "Not saved: you're asked each time you connect.";
     }
 }
 
@@ -394,7 +394,13 @@ component EapPage inherits VerticalLayout {
     FormRow {
         label: "Server domain";
         HorizontalLayout { alignment: start; TextField { text <=> root.eap.domain; mono: true; width: 360px; label: "Server domain"; placeholder: "radius.example.org"; } }
-        Hint { text: "Checked against the server's certificate, so a fake access point can't take your password."; }
+        // The system's certificates alone believe any server with a certificate from a public
+        // authority: a fake access point can have one for its own domain.
+        if root.eap.domain == "" && root.eap.system-ca && root.eap.ca-cert == "": Hint {
+            text: "Without it, any server with a certificate from a public authority is believed, a fake access point's too. Your network's instructions name it.";
+            color: Theme.warn-text;
+        }
+        if root.eap.domain != "" && (root.eap.system-ca || root.eap.ca-cert != ""): Hint { text: "Checked against the server's certificate, so a fake access point can't take your password."; }
     }
 }
 
@@ -849,7 +855,7 @@ export component Editor inherits Rectangle {
                     if root.form.security >= 2 && root.form.security <= 4: FormRow {
                         label: "Remember the password";
                         label-top: 12px;
-                        HorizontalLayout { alignment: start; Segmented { options: ["For me only", "All users", "Ask each time"]; selected: root.form.storage; label: "Remember the password"; width: 400px; changed(i) => { root.form.storage = i; } } }
+                        Storage { storage <=> root.form.storage; keyring: root.options.keyring; }
                     }
                     if root.form.security >= 5: EapPage {
                         eap <=> root.form.eap;

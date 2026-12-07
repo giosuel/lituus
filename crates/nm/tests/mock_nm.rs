@@ -45,19 +45,24 @@ impl Bus {
         let address = line.trim().to_owned();
         let mut bus = Self { address, daemon, mock: None };
         if with_nm {
-            let python = std::env::var("LITUUS_PYTHON").unwrap_or_else(|_| "python3".into());
-            bus.mock = Some(
-                Command::new(python)
-                    .args(["-m", "dbusmock", "--session", "--template", "networkmanager"])
-                    .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
-                    .stdout(Stdio::null())
-                    .kill_on_drop(true)
-                    .spawn()
-                    .expect("python-dbusmock runs"),
-            );
-            bus.wait_for_nm().await;
+            bus.start_nm().await;
         }
         Some(bus)
+    }
+
+    /// Starts the mock NetworkManager on the bus.
+    async fn start_nm(&mut self) {
+        let python = std::env::var("LITUUS_PYTHON").unwrap_or_else(|_| "python3".into());
+        self.mock = Some(
+            Command::new(python)
+                .args(["-m", "dbusmock", "--session", "--template", "networkmanager"])
+                .env("DBUS_SESSION_BUS_ADDRESS", &self.address)
+                .stdout(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .expect("python-dbusmock runs"),
+        );
+        self.wait_for_nm().await;
     }
 
     async fn connect(&self) -> Connection {
@@ -552,6 +557,38 @@ async fn settings_round_trip() {
         .await;
     client.save_hostname("thinkpad-x1").await.unwrap();
     assert_eq!(client.snapshot().await.unwrap().hostname, "thinkpad-x1");
+}
+
+/// NetworkManager isn't up yet when Lituus starts (a fast login): the agent registers once it
+/// appears, rather than never for the whole session.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_registers_when_network_manager_comes_up() {
+    let Some(mut bus) = Bus::start(false).await else { return };
+    let client = Client::new(bus.connect().await);
+    let _events = client.register_agent("ch.giosuel.Lituus").await.expect("waits for NetworkManager");
+    bus.start_nm().await;
+    // The mock takes NetworkManager's name before it has an AgentManager, as NetworkManager may
+    // while starting: the agent tries again for a few seconds.
+    let _: () = bus
+        .mock(
+            "AddObject",
+            &(
+                "/org/freedesktop/NetworkManager/AgentManager",
+                "org.freedesktop.NetworkManager.AgentManager",
+                std::collections::HashMap::<String, zbus::zvariant::Value>::new(),
+                vec![("RegisterWithCapabilities", "su", "", "")],
+            ),
+        )
+        .await;
+    for _ in 0..100 {
+        let calls: Vec<(u64, String, Vec<zbus::zvariant::OwnedValue>)> =
+            bus.mock_at("/org/freedesktop/NetworkManager/AgentManager", "GetCalls", &()).await;
+        if calls.iter().any(|(_, m, _)| m == "RegisterWithCapabilities") {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the agent didn't register");
 }
 
 /// A request with a burst of other messages right behind it, as during a snapshot: the agent's

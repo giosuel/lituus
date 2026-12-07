@@ -101,6 +101,15 @@ impl Keyring {
         }
     }
 
+    /// Deletes one secret, if it's there: when the connection stops having it kept by an agent
+    /// ("Ask each time", or NetworkManager keeps it), the copy here mustn't stay behind.
+    pub async fn forget(&self, entry: Entry<'_>) -> Result<(), Error> {
+        match &self.backend {
+            Backend::SecretService(s) => s.forget(entry).await,
+            Backend::KWallet(w) => w.forget(entry).await,
+        }
+    }
+
     /// Deletes every secret of a connection (when it's forgotten).
     pub async fn delete(&self, uuid: &str) -> Result<(), Error> {
         match &self.backend {

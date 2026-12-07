@@ -76,12 +76,15 @@ chmod +x Lituus-<version>-x86_64.AppImage   # aarch64.AppImage on ARM
 ./Lituus-<version>-x86_64.AppImage
 ```
 
-To keep it, put it on your `PATH` as `lituus`. The binds Lituus writes to Hyprland (the lid, the
-zoom and screen-reader keys) run `lituus`, as do the keybinds and the bar examples on these pages:
+To keep it, put it on your `PATH` as `lituus`, as the keybinds and the bar examples on these
+pages run `lituus`:
 
 ```sh
 install -Dm755 Lituus-<version>-x86_64.AppImage ~/.local/bin/lituus
 ```
+
+The binds Lituus writes to Hyprland itself (the lid, the zoom and screen-reader keys) call the
+AppImage wherever it is, and follow it when you move it: Lituus writes them again when it starts.
 
 ## Flatpak
 
@@ -137,7 +140,7 @@ On NixOS or with home-manager, add `github:giosuel/lituus` as an input and use i
 
 `Lituus-<version>-linux-x64.tar.gz` (or `-arm64`) holds the `lituus` binary, plus the desktop
 file, AppStream metainfo and icon under `packaging/linux/`, for packagers. Used as it is, put
-`lituus` on your `PATH`, as for the AppImage.
+`lituus` on your `PATH` for your own keybinds, as for the AppImage.
 
 ## From source
 
@@ -148,7 +151,7 @@ Debian and Ubuntu, `fontconfig-devel` on Fedora).
 git clone https://github.com/giosuel/lituus
 cd lituus
 cargo build --release
-install -Dm755 target/release/lituus ~/.local/bin/lituus   # on your PATH, as the binds need
+install -Dm755 target/release/lituus ~/.local/bin/lituus   # on your PATH, for your keybinds
 ```
 
 To check your downloads against the `SHA256SUMS` attached to the release:

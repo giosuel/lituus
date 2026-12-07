@@ -36,7 +36,8 @@ picture out.
   GIFs; with hyprpaper they're dimmed in the grid.
 - **Backend**: awww or hyprpaper, and **Run after a change**: a command run after each new
   picture, with `{file}` for the picture, such as `matugen image {file}` to make new colours from
-  it.
+  it. Pictures clicked while it still runs don't wait for it, and it then runs once more, for the
+  last of them.
 - **Hyprland's splash text** (hyprpaper): the text drawn over the picture.
 
 awww shows the last pictures again by itself after a restart. hyprpaper forgets what it's told

@@ -62,6 +62,8 @@ export struct AppsView {
     gpu: bool,
     changes: [AppChange],
     can-restore: bool,
+    /// An app added by the user (no package's file): Remove… deletes its file, after asking.
+    can-remove: bool,
     problem: AppProblem,
     other-problems: [AppProblem],
     footer: string,
@@ -406,7 +408,14 @@ export component AppsPage inherits VerticalLayout {
                         Text { text: root.view.line; color: Theme.muted; font-size: Type.body; overflow: elide; }
                         Text { text: root.view.path; color: Theme.faint; font-size: Type.note; font-family: "JetBrains Mono"; overflow: elide; }
                     }
-                    VerticalLayout { alignment: start; Button { label: "Open"; horizontal-stretch: 0; clicked => { root.act("launch", ""); } } }
+                    VerticalLayout {
+                        alignment: start;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button { label: "Open"; horizontal-stretch: 0; clicked => { root.act("launch", ""); } }
+                            if root.view.can-remove: Button { label: "Remove…"; horizontal-stretch: 0; clicked => { root.act("remove", ""); } }
+                        }
+                    }
                 }
                 if root.view.has-app && root.view.problem.title != "": Notice {
                     tone: "warn";

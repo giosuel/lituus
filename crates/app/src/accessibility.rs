@@ -152,7 +152,7 @@ pub fn spawn(weak: slint::Weak<MainWindow>) {
             choices.contrast = gsettings_get(A11Y, "high-contrast").as_deref() == Some("true");
             choices.reduce_motion = gsettings_get(INTERFACE, "enable-animations").as_deref() == Some("false");
         }
-        if write_keys(&crate::setup::file(), &choices)
+        if write_keys(&crate::setup::file(), &choices, crate::setup::command())
             && let Ok(hypr) = lituus_hypr::Hyprland::from_env()
         {
             let _ = hypr.request("reload");
@@ -193,11 +193,15 @@ fn shown_zoom(state: &State) -> f64 {
 
 /// The page's keys (Super =, Super -, Super Alt S) go to Lituus's file as soon as Hyprland loads
 /// it, with the choices as they are. They came with the first change on the page, though the page
-/// shows them from the start (T-153). Whether they were written now.
-fn write_keys(file: &lituus_hypr::ConfigFile, choices: &Choices) -> bool {
+/// shows them from the start (T-153). They're written again when they call another Lituus (the
+/// AppImage was moved, say; T-195). Whether they were written now.
+fn write_keys(file: &lituus_hypr::ConfigFile, choices: &Choices, lituus: &str) -> bool {
+    let stale = |old: &str| {
+        old.contains(" --zoom in") && !old.contains(&crate::setup::exec_text(file.lua, lituus, "--zoom in"))
+    };
     file.loaded()
-        && file.read_section(SECTION).is_none()
-        && file.write_section(SECTION, &part(choices, file.lua)).is_ok()
+        && file.read_section(SECTION).is_none_or(|old| stale(&old))
+        && file.write_section(SECTION, &part(choices, file.lua, lituus)).is_ok()
 }
 
 fn gsettings_get(schema: &str, key: &str) -> Option<String> {
@@ -237,7 +241,8 @@ fn qt_dpi(text: u32) -> u32 {
 }
 
 /// Lituus's part of the Hyprland config: Qt's text size, animations off, the zoom, and the binds.
-pub fn part(c: &Choices, lua: bool) -> String {
+/// `lituus` is how the keys start Lituus (setup::command).
+pub fn part(c: &Choices, lua: bool, lituus: &str) -> String {
     let comment = if lua { "--" } else { "#" };
     let mut lines = vec![format!(
         "{comment} Written by Lituus ({SECTION}). Change it in Lituus: text size, motion, zoom and the screen reader."
@@ -265,15 +270,20 @@ pub fn part(c: &Choices, lua: bool) -> String {
             format!("cursor:zoom_factor = {z}")
         });
     }
-    for (keys, mods, key, command) in [
-        ("SUPER + equal", "SUPER", "equal", "lituus --zoom in"),
-        ("SUPER + minus", "SUPER", "minus", "lituus --zoom out"),
-        ("SUPER + ALT + S", "SUPER ALT", "S", "lituus --screen-reader"),
+    for (keys, mods, key, args) in [
+        ("SUPER + equal", "SUPER", "equal", "--zoom in"),
+        ("SUPER + minus", "SUPER", "minus", "--zoom out"),
+        ("SUPER + ALT + S", "SUPER ALT", "S", "--screen-reader"),
     ] {
+        let command = format!("{lituus} {args}");
         lines.push(if lua {
-            format!("hl.bind({}, hl.dsp.exec_cmd({}))", lituus_hypr::lua_string(keys), lituus_hypr::lua_string(command))
+            format!(
+                "hl.bind({}, hl.dsp.exec_cmd({}))",
+                lituus_hypr::lua_string(keys),
+                lituus_hypr::lua_string(&command)
+            )
         } else {
-            format!("bind = {mods}, {key}, exec, {command}")
+            format!("bind = {mods}, {key}, exec, {}", lituus_hypr::hyprlang_text(&command))
         });
     }
     lines.join("\n") + "\n"
@@ -360,7 +370,7 @@ fn apply(weak: &slint::Weak<MainWindow>, before: Choices, after: Choices, gsetti
             let _ = set_live_zoom(after.zoom);
         }
         let file = crate::setup::file();
-        let written = file.write_section(SECTION, &part(&after, file.lua)).is_ok();
+        let written = file.write_section(SECTION, &part(&after, file.lua, crate::setup::command())).is_ok();
         if !written {
             errors.push("Couldn't save the change in Lituus's Hyprland file.");
         }
@@ -548,21 +558,21 @@ mod tests {
     #[test]
     fn lituus_file_part_in_both_languages() {
         let c = Choices { text: 125, contrast: true, reduce_motion: true, zoom: 1.5 };
-        let lua = part(&c, true);
+        let lua = part(&c, true, "lituus");
         assert!(lua.starts_with("-- Written by Lituus (Accessibility)."), "{lua}");
         assert!(lua.contains("hl.env(\"QT_FONT_DPI\", \"120\")"), "{lua}");
         assert!(lua.contains("hl.config({ animations = { enabled = false } })"), "{lua}");
         assert!(lua.contains("hl.config({ cursor = { zoom_factor = 1.5 } })"), "{lua}");
         assert!(lua.contains(r#"hl.bind("SUPER + equal", hl.dsp.exec_cmd("lituus --zoom in"))"#), "{lua}");
         assert!(lua.contains(r#"hl.bind("SUPER + ALT + S", hl.dsp.exec_cmd("lituus --screen-reader"))"#), "{lua}");
-        let conf = part(&c, false);
+        let conf = part(&c, false, "lituus");
         assert!(conf.contains("env = QT_FONT_DPI,120") && conf.contains("animations:enabled = false"), "{conf}");
         assert!(
             conf.contains("cursor:zoom_factor = 1.5") && conf.contains("bind = SUPER, minus, exec, lituus --zoom out"),
             "{conf}"
         );
         // Nothing turned on: only the binds.
-        let plain = part(&Choices::default(), true);
+        let plain = part(&Choices::default(), true, "lituus");
         assert!(
             !plain.contains("QT_FONT_DPI") && !plain.contains("animations") && !plain.contains("zoom_factor"),
             "{plain}"
@@ -578,15 +588,20 @@ mod tests {
         let choices = Choices::default();
         // Not loaded: nothing is written, as before Set up….
         std::fs::write(dir.join("hyprland.lua"), "hl.config({})\n").unwrap();
-        assert!(!write_keys(&file, &choices));
+        assert!(!write_keys(&file, &choices, "lituus"));
         assert!(file.read().is_none());
         // Loaded: the keys, without a change on the page, and only once.
         std::fs::write(dir.join("hyprland.lua"), "hl.config({})\nrequire(\"lituus\")\n").unwrap();
-        assert!(write_keys(&file, &choices));
+        assert!(write_keys(&file, &choices, "lituus"));
         let part = file.read_section(SECTION).unwrap();
         assert!(part.contains("lituus --zoom in") && part.contains("lituus --screen-reader"), "{part}");
-        assert!(!write_keys(&file, &Choices { zoom: 2.0, ..Choices::default() }), "already there");
+        assert!(!write_keys(&file, &Choices { zoom: 2.0, ..Choices::default() }, "lituus"), "already there");
         assert!(!file.read().unwrap().contains("zoom_factor"));
+        // Lituus moved: the keys call it where it is now (T-195).
+        assert!(write_keys(&file, &choices, "'/home/me/Lituus x.AppImage'"));
+        let part = file.read_section(SECTION).unwrap();
+        assert!(part.contains("Lituus x.AppImage' --zoom in") && !part.contains("\"lituus --zoom in"), "{part}");
+        assert!(!write_keys(&file, &choices, "'/home/me/Lituus x.AppImage'"), "written once");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -608,7 +623,7 @@ mod tests {
         loaded(&mut state, read(1.0, Some(2.0)));
         // What the page writes with its next change is the zoom saved.
         assert_eq!(state.choices.zoom, 1.0);
-        assert!(!part(&state.choices, true).contains("zoom_factor"));
+        assert!(!part(&state.choices, true, "lituus").contains("zoom_factor"));
         // What it shows is Hyprland's.
         let v = view(&state, &crate::appearance::State::default());
         assert_eq!(v.zoom_text, "2×");

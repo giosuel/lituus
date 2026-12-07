@@ -604,9 +604,13 @@ fn reload_for_workspaces(weak: &slint::Weak<MainWindow>, state: &mut State, safe
     });
 }
 
-/// The changed rules, in the order to apply them: monitors turned off last, so one stays on.
+/// The rules of `to` that differ from `from`'s for the same monitor, or that `from` has none for
+/// (a monitor that went away since: Hyprland keeps its rule for when it's back), in the order to
+/// apply them: monitors turned off last, so one stays on. By monitor, not by place: a hotplug or
+/// a move changes the order and the length of the list.
 fn changes(from: &[MonitorRule], to: &[MonitorRule]) -> Vec<MonitorRule> {
-    let mut changed: Vec<MonitorRule> = to.iter().zip(from).filter(|(t, f)| t != f).map(|(t, _)| t.clone()).collect();
+    let mut changed: Vec<MonitorRule> =
+        to.iter().filter(|t| from.iter().find(|f| f.output == t.output) != Some(*t)).cloned().collect();
     changed.sort_by_key(|r| r.disabled);
     changed
 }
@@ -705,9 +709,23 @@ pub fn act(weak: &slint::Weak<MainWindow>, state: &mut State, verb: &str, arg: &
             state.set_draft("scale".into(), None);
         }
         _ => {
+            let others = others(state, i);
             let rule = state.edit.get_mut(i)?;
             let monitor = state.monitors.get(i)?;
             let taken = edit(rule, monitor, &state.monitors, verb, arg, index, value);
+            // Off since Hyprland started, a monitor has no place yet (Hyprland says 0, 0): switched
+            // on, it goes next to the others, as a drop puts it. One that has a place, or was
+            // given one in this edit, stays where it is, a gap included.
+            if verb == "enabled"
+                && !rule.disabled
+                && rule.mirror.is_none()
+                && !monitor.set_up()
+                && (rule.x, rule.y) == (monitor.x, monitor.y)
+            {
+                let (w, h) = rule.logical_size();
+                let at = place(Rect { x: rule.x, y: rule.y, w, h }, &others);
+                (rule.x, rule.y) = (at.x, at.y);
+            }
             // A typed value that wasn't taken stays in its field, marked.
             let field = match verb {
                 "x" | "y" => Some((verb.to_owned(), arg)),
@@ -866,7 +884,9 @@ fn revert(weak: &slint::Weak<MainWindow>, state: &mut State) {
         let (rules, ws, unbind, after) = reverting(state, &previous);
         // The file still has what was there before Apply.
         let safe = state.loaded && state.saved.as_deref() == Some(state.text(&previous).as_str());
-        state.edit = previous;
+        // The monitors there are now, in the page's order, each back at its rule from before.
+        state.edit =
+            state.live.iter().map(|l| previous.iter().find(|p| p.output == l.output).unwrap_or(l).clone()).collect();
         state.applied = None;
         state.ws_applied = after.clone();
         state.ws_edit = state.ws_before.take().unwrap_or_else(|| state.store.workspaces.clone());
@@ -1157,6 +1177,11 @@ fn along(pos: i32, len: i32, o: i32, olen: i32, more: impl Iterator<Item = i32>)
 /// What keeps Apply off: an invalid scale, a mirror of a monitor that's off or mirrors one
 /// itself (Hyprland refuses those), or monitors on top of each other.
 fn problem(state: &State) -> Option<String> {
+    // Nothing would be left to see the countdown and Keep on (Hyprland takes it, and only the
+    // 15 s revert brings the screens back).
+    if !state.edit.is_empty() && state.edit.iter().all(|r| r.disabled) {
+        return Some("Every monitor would be off".to_owned());
+    }
     for (r, m) in state.edit.iter().zip(&state.monitors) {
         if !r.disabled && !scale_is_valid(r.mode.width, r.mode.height, r.scale) {
             return Some(format!("{}: Hyprland can't use scale {}", m.name, short(r.scale)));
@@ -2278,6 +2303,79 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A monitor that drops out during the countdown (some do on a mode they can't show) still
+    /// gets its rule from before Apply back when the countdown ends: Hyprland keeps it for when
+    /// the monitor comes back. The rules are compared by monitor, not by place in the list.
+    #[test]
+    fn a_revert_after_the_changed_monitor_dropped_out_still_takes_it_back() {
+        let (mut st, dir) = state_in("revert-hotplug");
+        let w = weak();
+        let previous = st.live.clone();
+        let dp4 = st.monitors.iter().position(|m| m.name == "DP-4").unwrap();
+        act(&w, &mut st, "select", &dp4.to_string(), 0.0);
+        act(&w, &mut st, "rate", "1", 0.0);
+        act(&w, &mut st, "apply", "", 0.0);
+        assert!(st.keep_pending());
+        // DP-4 drops out: Hyprland's monitors are read again without it.
+        let without: Vec<Monitor> = fixture().into_iter().filter(|m| m.name != "DP-4").collect();
+        reread(&mut st, &without);
+        assert!(st.keep_pending());
+        let (rules, ..) = reverting(&st, &previous);
+        assert!(rules.contains(&previous[dp4]), "DP-4's rule from before Apply: {rules:?}");
+        // Nothing else changed, so nothing else is sent.
+        assert_eq!(rules.len(), 1, "{rules:?}");
+        // The page lists the monitors there are, each with its own rule.
+        act(&w, &mut st, "revert-now", "", 0.0);
+        assert_eq!(st.edit.len(), st.monitors.len());
+        assert!(st.edit.iter().zip(&st.monitors).all(|(r, m)| r.output == m.selector(&st.monitors)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A monitor that has been off since Hyprland started has no mode yet: Hyprland reports it
+    /// at 0 × 0. Switched on, it comes on in its preferred mode and next to the others, not as
+    /// `mode = "0x0"` at 0, 0 on the layout (a tile of no size, which no overlap check sees).
+    #[test]
+    fn a_monitor_off_since_login_comes_on_in_its_preferred_mode() {
+        let (mut st, dir) = state_in("off-since-login");
+        let mut monitors = fixture();
+        let m = monitors.iter_mut().find(|m| m.name == "DP-4").unwrap();
+        m.disabled = true;
+        (m.width, m.height, m.refresh_rate, m.x, m.y) = (0, 0, 0.0, 0, 0);
+        reread(&mut st, &monitors);
+        let i = st.monitors.iter().position(|m| m.name == "DP-4").unwrap();
+        let w = weak();
+        act(&w, &mut st, "select", &i.to_string(), 0.0);
+        act(&w, &mut st, "enabled", "", 0.0);
+        let rule = st.edit[i].clone();
+        assert!(!rule.disabled);
+        assert_eq!(rule.mode, st.monitors[i].modes()[0], "{rule:?}");
+        assert!(scale_is_valid(rule.mode.width, rule.mode.height, rule.scale));
+        let me = Rect { x: rule.x, y: rule.y, w: rule.logical_size().0, h: rule.logical_size().1 };
+        let others = others(&st, i);
+        assert!(others.iter().any(|o| me.touches(o)) && !others.iter().any(|o| me.overlaps(o)), "{me:?}");
+        assert!(problem(&st).is_none(), "{:?}", problem(&st));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A monitor that has a place keeps it when it's switched off and on again, a gap to the
+    /// others included (typed x and y allow one): only a monitor with no place yet is placed.
+    #[test]
+    fn a_monitor_switched_off_and_on_stays_where_it_was() {
+        let (mut st, dir) = state_in("off-and-on");
+        let w = weak();
+        let i = st.monitors.iter().position(|m| m.name == "DP-4").unwrap();
+        act(&w, &mut st, "select", &i.to_string(), 0.0);
+        act(&w, &mut st, "x", "7000", 0.0);
+        let at = (st.edit[i].x, st.edit[i].y);
+        act(&w, &mut st, "enabled", "", 0.0);
+        assert!(st.edit[i].disabled);
+        act(&w, &mut st, "enabled", "", 0.0);
+        assert!(!st.edit[i].disabled);
+        assert_eq!((st.edit[i].x, st.edit[i].y), at);
+        assert_eq!(st.edit[i].mode, st.live[i].mode);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn apply_then_keep_ends_saved() {
         let (mut st, dir) = state_in("keep");
@@ -2657,6 +2755,24 @@ mod tests {
         st.edit[2].mirror = None;
         st.edit[2].disabled = true;
         assert_eq!(view(&st).status, "DP-3 mirrors DP-5, which is off, so Apply is off");
+    }
+
+    /// Every monitor off leaves nothing to see Keep on: Apply stays off, as for an overlap (R8-6).
+    #[test]
+    fn turning_every_monitor_off_keeps_apply_off() {
+        let mut st = state();
+        let w = weak();
+        for i in 0..st.edit.len() {
+            act(&w, &mut st, "select", &i.to_string(), 0.0);
+            act(&w, &mut st, "enabled", "", 0.0);
+        }
+        assert!(st.edit.iter().all(|r| r.disabled));
+        let v = view(&st);
+        assert!(!v.can_apply);
+        assert_eq!(v.status, "Every monitor would be off, so Apply is off");
+        // One back on: Apply again.
+        act(&w, &mut st, "enabled", "", 0.0);
+        assert!(view(&st).can_apply);
     }
 
     /// Saving the layout under a profile's name asks first, as its Update does.
