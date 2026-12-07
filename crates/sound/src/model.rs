@@ -126,6 +126,8 @@ pub struct Card {
     pub index: u32,
     pub name: String,
     pub description: String,
+    /// A Bluetooth device's card: the device's address, upper case with colons.
+    pub address: Option<String>,
     pub profiles: Vec<Profile>,
     pub active: Option<String>,
 }
@@ -135,6 +137,8 @@ pub struct Profile {
     pub name: String,
     pub description: String,
     pub available: bool,
+    /// The server's preference among the card's profiles: higher is better.
+    pub priority: u32,
 }
 
 /// A volume per channel, in PulseAudio's units (`NORM` is 100 %); with the channels' positions

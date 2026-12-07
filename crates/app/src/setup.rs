@@ -31,6 +31,69 @@ pub(crate) fn file() -> ConfigFile {
     ConfigFile::new(config_dir(), reads_lua(version.as_ref(), &config_dir()))
 }
 
+/// How the binds Lituus writes start it (the lid's `lituus --lid`, Accessibility's keys):
+/// `lituus` when that's this Lituus on PATH; otherwise its own path, which is the AppImage file
+/// or the binary wherever it was unpacked; `flatpak run` in the Flatpak. Found once per run.
+pub(crate) fn command() -> &'static str {
+    static COMMAND: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    COMMAND.get_or_init(|| {
+        let on_path = std::env::var_os("PATH")
+            .and_then(|p| std::env::split_paths(&p).map(|d| d.join("lituus")).find(|p| p.is_file()));
+        command_for(
+            std::env::var_os("FLATPAK_ID").is_some(),
+            std::env::var_os("APPIMAGE").map(PathBuf::from),
+            std::env::current_exe().ok(),
+            on_path,
+        )
+    })
+}
+
+fn command_for(flatpak: bool, appimage: Option<PathBuf>, exe: Option<PathBuf>, on_path: Option<PathBuf>) -> String {
+    if flatpak {
+        return "flatpak run ch.giosuel.Lituus".into();
+    }
+    // Linux calls a binary replaced while it runs (by a package upgrade) "… (deleted)".
+    let exe = exe.map(|e| match e.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+        Some(s) => PathBuf::from(s),
+        None => e,
+    });
+    let Some(own) = appimage.or(exe) else { return "lituus".into() };
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    if on_path.is_some_and(|p| real(&p) == real(&own)) {
+        return "lituus".into();
+    }
+    shell_word(&own.to_string_lossy())
+}
+
+/// How a bind calling `lituus` with `args` reads in Lituus's file, to tell whether a part
+/// written before still calls this Lituus.
+pub(crate) fn exec_text(lua: bool, lituus: &str, args: &str) -> String {
+    let command = format!("{lituus} {args}");
+    if lua {
+        format!("exec_cmd({})", lituus_hypr::lua_string(&command))
+    } else {
+        format!("exec, {}", lituus_hypr::hyprlang_text(&command))
+    }
+}
+
+/// The Lituus a bind in a part of lituus.conf calls with `args`, as `exec_text` wrote it then:
+/// `lituus`, or a path (an AppImage since moved). None when no bind there calls one.
+pub(crate) fn called_in_conf(text: &str, args: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let (_, command) = line.split_once(", exec, ")?;
+        Some(command.trim_end().strip_suffix(args)?.strip_suffix(' ')?.replace("##", "#"))
+    })
+}
+
+/// A path as one word for the shell that runs Hyprland's `exec`: as it is when it's plain.
+fn shell_word(text: &str) -> String {
+    if !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+,:@%".contains(c)) {
+        text.to_owned()
+    } else {
+        lituus_system::terminal::quote(text)
+    }
+}
+
 /// Hyprland runs and its config doesn't load Lituus's file: what pages write there is lost when
 /// it restarts.
 pub(crate) fn not_loaded() -> bool {
@@ -223,13 +286,14 @@ pub(crate) fn carry_over(window: &MainWindow) {
     if !reads_lua(Some(&version), &dir) {
         return;
     }
-    if let Some(carried) = carry_over_in(&dir) {
+    if let Some(carried) = carry_over_in(&dir, command()) {
         window.global::<Setup>().set_carried(notes(&carried));
     }
 }
 
-/// `carry_over` in the config folder `dir`; None: there's no lituus.conf.
-fn carry_over_in(dir: &Path) -> Option<Carried> {
+/// `carry_over` in the config folder `dir`, with the binds that start Lituus calling `lituus`
+/// (`command`); None: there's no lituus.conf.
+fn carry_over_in(dir: &Path, lituus: &str) -> Option<Carried> {
     let conf = ConfigFile::new(dir, false).path();
     let text = match std::fs::read_to_string(&conf) {
         Ok(text) => text,
@@ -257,7 +321,7 @@ fn carry_over_in(dir: &Path) -> Option<Carried> {
         if section(&had, &page).is_some() {
             continue;
         }
-        match part_to_lua(&page, &part, &conf) {
+        match part_to_lua(&page, &part, &conf, lituus) {
             Some(lua_part) => {
                 if let Err(e) = lua.write_section(&page, &lua_part) {
                     carried.error = Some(format!("Couldn't write lituus.lua: {e}."));
@@ -284,9 +348,9 @@ pub(crate) fn left_in_conf(dir: &Path, page: &str) -> bool {
     ConfigFile::new(dir, false).read_section(page).is_some() && ConfigFile::new(dir, true).read_section(page).is_none()
 }
 
-/// One page's part of lituus.conf as Lua, by that page's writers; None when Lituus can't tell
-/// all it does.
-fn part_to_lua(page: &str, text: &str, conf: &Path) -> Option<String> {
+/// One page's part of lituus.conf as Lua, by that page's writers, its binds calling `lituus`;
+/// None when Lituus can't tell all it does.
+fn part_to_lua(page: &str, text: &str, conf: &Path, lituus: &str) -> Option<String> {
     match page {
         "Displays" => lituus_hypr::conf_to_lua(text),
         "Input" => {
@@ -294,9 +358,9 @@ fn part_to_lua(page: &str, text: &str, conf: &Path) -> Option<String> {
             same_lines(text, &settings.file(false)).then(|| settings.file(true))
         }
         "Shortcuts" => crate::shortcut_edit::conf_to_lua(text, conf),
-        "Power" => crate::power::conf_to_lua(text),
+        "Power" => crate::power::conf_to_lua(text, lituus),
         "Appearance" => crate::appearance::conf_to_lua(text),
-        "Accessibility" => crate::accessibility::conf_to_lua(text),
+        "Accessibility" => crate::accessibility::conf_to_lua(text, lituus),
         _ => None,
     }
 }
@@ -504,7 +568,7 @@ bind = SUPER ALT, S, exec, lituus --screen-reader
         std::fs::write(d.join("lituus.conf"), CONF).unwrap();
         std::fs::write(d.join("hyprland.conf"), "source = ./lituus.conf\n").unwrap();
         let before = made(&d, false);
-        let carried = carry_over_in(&d).unwrap();
+        let carried = carry_over_in(&d, "lituus").unwrap();
         assert_eq!(carried.error, None);
         assert_eq!(carried.done, ["Displays", "Input", "Shortcuts", "Power", "Appearance", "Accessibility"]);
         assert!(carried.kept.is_empty());
@@ -543,7 +607,7 @@ bind = SUPER ALT, S, exec, lituus --screen-reader
         assert_eq!(mine.len(), 5, "{mine:?}");
         assert!(lua.contains("hl.bind(\"escape\", hl.dsp.submap(\"reset\"), { submap = \"resize\" })"), "{lua}");
         // Once: there's no lituus.conf now.
-        assert_eq!(carry_over_in(&d), None);
+        assert_eq!(carry_over_in(&d, "lituus"), None);
         let n = notes(&carried);
         assert_eq!(n.displays.tone, "info");
         assert!(n.access.text.ends_with("lituus.conf is kept as lituus.conf.bak."), "{}", n.access.text);
@@ -560,7 +624,7 @@ bind = SUPER ALT, S, exec, lituus --screen-reader
         std::fs::write(d.join("lituus.conf"), &edited).unwrap();
         let newer = "-- Written by Lituus (Displays). Change it in Lituus: edits made here are overwritten.\n\nhl.monitor({ output = \"DP-1\", disabled = true })\n";
         ConfigFile::new(&d, true).write_section("Displays", newer).unwrap();
-        let carried = carry_over_in(&d).unwrap();
+        let carried = carry_over_in(&d, "lituus").unwrap();
         assert_eq!(carried.done, ["Shortcuts", "Power", "Appearance", "Accessibility"]);
         assert_eq!(carried.kept, ["Input"]);
         assert_eq!((carried.backup.as_ref(), carried.error.as_ref()), (None, None));
@@ -575,12 +639,12 @@ bind = SUPER ALT, S, exec, lituus --screen-reader
         assert_eq!(n.shortcuts.tone, "info");
         assert!(!n.shortcuts.text.contains(".bak"), "{}", n.shortcuts.text);
         // The next start: nothing more comes over, and Input still says so.
-        let again = carry_over_in(&d).unwrap();
+        let again = carry_over_in(&d, "lituus").unwrap();
         assert!(again.done.is_empty());
         assert_eq!(again.kept, ["Input"]);
         // Once the page has written its part for Lua, lituus.conf has nothing left to carry over.
         file.write_section("Input", &lituus_hypr::InputSettings::default().file(true)).unwrap();
-        let last = carry_over_in(&d).unwrap();
+        let last = carry_over_in(&d, "lituus").unwrap();
         assert!(last.done.is_empty() && last.kept.is_empty());
         assert_eq!(last.backup, Some(d.join("lituus.conf.bak")));
         std::fs::remove_dir_all(&d).unwrap();
@@ -599,19 +663,19 @@ bind = SUPER ALT, S, exec, lituus --screen-reader
         std::fs::write(d.join("hyprland.lua"), "require(\"lituus\")\n").unwrap();
         let file = ConfigFile::new(&d, true);
         for _ in 0..3 {
-            let carried = carry_over_in(&d).unwrap();
+            let carried = carry_over_in(&d, "lituus").unwrap();
             assert_eq!(carried.kept, ["Accessibility"]);
             assert_eq!(carried.backup, None);
             assert_eq!(notes(&carried).access.tone, "warn");
             // The page's start.
-            assert!(!crate::accessibility::write_keys(&file, &crate::accessibility::Choices::default()));
+            assert!(!crate::accessibility::write_keys(&file, &crate::accessibility::Choices::default(), "lituus"));
             assert_eq!(file.read_section("Accessibility"), None);
             assert_eq!(std::fs::read_to_string(d.join("lituus.conf")).unwrap(), edited);
         }
         // The user sets the page again: its part is written, and lituus.conf goes.
-        let part = crate::accessibility::part(&crate::accessibility::Choices::default(), true);
+        let part = crate::accessibility::part(&crate::accessibility::Choices::default(), true, "lituus");
         file.write_section("Accessibility", &part).unwrap();
-        let carried = carry_over_in(&d).unwrap();
+        let carried = carry_over_in(&d, "lituus").unwrap();
         assert!(carried.kept.is_empty());
         assert_eq!(carried.backup, Some(d.join("lituus.conf.bak")));
         assert_eq!(std::fs::read_to_string(d.join("lituus.conf.bak")).unwrap(), edited);
@@ -625,10 +689,35 @@ bind = SUPER ALT, S, exec, lituus --screen-reader
         let d = dir("carry-own");
         let conf = format!("$mod = SUPER\n{CONF}");
         std::fs::write(d.join("lituus.conf"), &conf).unwrap();
-        let carried = carry_over_in(&d).unwrap();
+        let carried = carry_over_in(&d, "lituus").unwrap();
         assert_eq!(carried.done.len(), 6);
         assert_eq!(carried.backup, None);
         assert_eq!(std::fs::read_to_string(d.join("lituus.conf")).unwrap(), conf);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Binds in lituus.conf that call another Lituus (an AppImage since moved, quoted, with a `#`
+    /// in its path) are still Lituus's: the Power and Accessibility parts come over, and in
+    /// lituus.lua they call this one (T-195).
+    #[test]
+    fn binds_calling_another_lituus_come_over_calling_this_one() {
+        let d = dir("carry-moved");
+        let old = lituus_hypr::hyprlang_text("'/home/me/Apps #1/Lituus.AppImage'");
+        let conf = CONF.replace("exec, lituus --", &format!("exec, {old} --"));
+        assert_eq!(called_in_conf(&conf, "--lid").as_deref(), Some("'/home/me/Apps #1/Lituus.AppImage'"));
+        std::fs::write(d.join("lituus.conf"), &conf).unwrap();
+        let carried = carry_over_in(&d, "/opt/lituus/lituus").unwrap();
+        assert_eq!(carried.done.len(), 6, "{carried:?}");
+        assert!(carried.kept.is_empty());
+        let lua = std::fs::read_to_string(d.join("lituus.lua")).unwrap();
+        for line in [
+            "hl.bind(\"switch:on:Lid Switch\", hl.dsp.exec_cmd(\"/opt/lituus/lituus --lid\"), { locked = true })",
+            "hl.bind(\"SUPER + equal\", hl.dsp.exec_cmd(\"/opt/lituus/lituus --zoom in\"))",
+            "hl.bind(\"SUPER + ALT + S\", hl.dsp.exec_cmd(\"/opt/lituus/lituus --screen-reader\"))",
+        ] {
+            assert!(lua.lines().any(|l| l == line), "no {line} in\n{lua}");
+        }
+        assert!(!lua.contains("AppImage"), "{lua}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -638,6 +727,36 @@ bind = SUPER ALT, S, exec, lituus --screen-reader
         assert!(ready(&[step(true, false), step(false, true)]));
         assert!(!ready(&[step(true, true), step(false, false)]));
         assert!(!ready(&[]));
+    }
+
+    /// The binds call `lituus` when that's this Lituus, and its own path otherwise (T-195).
+    #[test]
+    fn the_binds_call_this_lituus() {
+        let p = |s: &str| Some(PathBuf::from(s));
+        // Installed by a package, or put on PATH by hand.
+        assert_eq!(command_for(false, None, p("/usr/bin/lituus"), p("/usr/bin/lituus")), "lituus");
+        // Upgraded while it runs.
+        assert_eq!(command_for(false, None, p("/usr/bin/lituus (deleted)"), p("/usr/bin/lituus")), "lituus");
+        // Unpacked somewhere else, with no lituus on PATH, or another one there.
+        assert_eq!(command_for(false, None, p("/opt/lituus/lituus"), None), "/opt/lituus/lituus");
+        assert_eq!(command_for(false, None, p("/opt/lituus/lituus"), p("/usr/bin/lituus")), "/opt/lituus/lituus");
+        // An AppImage: the file, not the binary inside its mount, and quoted for the shell.
+        assert_eq!(
+            command_for(false, p("/home/me/Apps/Lituus 0.5.AppImage"), p("/tmp/.mount_Lit/usr/bin/lituus"), None),
+            "'/home/me/Apps/Lituus 0.5.AppImage'"
+        );
+        assert_eq!(
+            command_for(
+                false,
+                p("/home/me/.local/bin/lituus"),
+                p("/tmp/.mount_Lit/usr/bin/lituus"),
+                p("/home/me/.local/bin/lituus")
+            ),
+            "lituus"
+        );
+        assert_eq!(command_for(false, None, p("/home/me/it's/lituus"), None), r"'/home/me/it'\''s/lituus'");
+        assert_eq!(command_for(true, None, p("/app/bin/lituus"), None), "flatpak run ch.giosuel.Lituus");
+        assert_eq!(command_for(false, None, None, None), "lituus");
     }
 
     #[test]

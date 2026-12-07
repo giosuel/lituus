@@ -384,6 +384,15 @@ fn send(state: &State, command: Command) {
     }
 }
 
+/// Switches a sound card's profile (the Bluetooth page's audio choice). It shows at once; the
+/// snapshot that follows the switch says how it went.
+pub fn switch_profile(state: &mut State, card: &str, profile: &str) {
+    if let Some(c) = state.snapshot.as_mut().and_then(|s| s.cards.iter_mut().find(|c| c.name == card)) {
+        c.active = Some(profile.to_owned());
+    }
+    send(state, Command::Profile(card.to_owned(), profile.to_owned()));
+}
+
 /// The command a page needs to start PipeWire's PulseAudio service.
 pub const NOT_RUNNING_COMMAND: &str = "systemctl --user enable --now pipewire-pulse";
 
@@ -1020,6 +1029,22 @@ mod tests {
         assert_eq!(sent("in-volume", "", 0.5), Some(Command::SourceVolume(50, stereo(50))));
         assert_eq!(sent("in-mute", "", 0.0), Some(Command::SourceMute(50, true)));
         assert_eq!(sent("app-volume", "99", 0.5), None, "no such app");
+    }
+
+    /// The Bluetooth page's audio choice: one command to the sound thread, and the card shows it
+    /// at once (R5-7).
+    #[test]
+    fn a_profile_switch_shows_at_once() {
+        let (tx, rx) = channel();
+        let card =
+            lituus_sound::Card { name: "bluez_card.AC_80".into(), active: Some("off".into()), ..Default::default() };
+        let snapshot = Snapshot { cards: vec![card], ..Snapshot::default() };
+        let mut state = State { snapshot: Some(snapshot), commands: Some(tx), ..State::default() };
+        switch_profile(&mut state, "bluez_card.AC_80", "a2dp-sink");
+        assert!(
+            matches!(rx.try_recv(), Ok(Message::Run(Command::Profile(c, p))) if c == "bluez_card.AC_80" && p == "a2dp-sink")
+        );
+        assert_eq!(state.snapshot.unwrap().cards[0].active.as_deref(), Some("a2dp-sink"));
     }
 
     /// The apps recording have their own rows, choosing from the inputs and then the outputs'

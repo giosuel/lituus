@@ -52,7 +52,9 @@ impl Transfer {
 pub struct IncomingFile {
     pub transfer: String,
     pub name: String,
-    pub size: u64,
+    /// As the sender said; `None` when it didn't (OBEX's length is optional, and obexd then
+    /// has no Size). Nothing makes the sender keep to it: see the app's `Receiving::overrun`.
+    pub size: Option<u64>,
     /// A MIME type, when the sender gave one.
     pub kind: String,
     /// The sender's Bluetooth address.
@@ -130,34 +132,66 @@ impl Obex {
         B: serde::Serialize + zbus::zvariant::DynamicType,
         R: for<'d> serde::Deserialize<'d> + zbus::zvariant::Type,
     {
-        let reply =
-            self.conn.call_method(Some(OBEX_NAME), path, Some(iface), method, body).await.map_err(Error::from_dbus)?;
+        let reply = self.conn.call_method(Some(OBEX_NAME), path, Some(iface), method, body).await.map_err(|e| {
+            match Error::from_dbus(e) {
+                // No owner, and nothing to start: obexd isn't installed.
+                Error::NotRunning => Error::NoObexd,
+                e => e,
+            }
+        })?;
         Ok(reply.body().deserialize()?)
+    }
+
+    /// Whether obexd is there: running, or started when it's asked something (D-Bus activation).
+    /// Without it, files can't be sent or received, and the page says so (R5-3).
+    pub async fn installed(&self) -> Result<bool, Error> {
+        let dbus = DBusProxy::new(&self.conn).await?;
+        let name = OBEX_NAME.try_into().expect("a valid name");
+        if dbus.name_has_owner(name).await.map_err(zbus::Error::from)? {
+            return Ok(true);
+        }
+        let names = dbus.list_activatable_names().await.map_err(zbus::Error::from)?;
+        Ok(names.iter().any(|n| n.as_str() == OBEX_NAME))
     }
 
     /// Starts sending files to a device; they go one after another. Returns the session (to
     /// close with [`Self::close`]) and the transfers, in order.
     pub async fn send_files(&self, address: &str, files: &[PathBuf]) -> Result<(String, Vec<String>), Error> {
+        let session = self.connect(address).await?;
+        let transfers = self.push(&session, files).await?;
+        Ok((session, transfers))
+    }
+
+    /// Connects to a device to send it files: an obexd session, to close with [`Self::close`].
+    /// This is what takes long (seconds for a phone out of range), so it's a step of its own:
+    /// a send cancelled meanwhile closes the session before any file goes (R5-4).
+    pub async fn connect(&self, address: &str) -> Result<String, Error> {
         let mut args: HashMap<&str, Value> = HashMap::new();
         args.insert("Target", Value::from("opp"));
         let session: OwnedObjectPath =
             self.call(ROOT, "org.bluez.obex.Client1", "CreateSession", &(address, args)).await?;
+        Ok(session.to_string())
+    }
+
+    /// Queues files on a session; they go one after another. Returns the transfers, in order. If
+    /// one can't be queued, the session is closed.
+    pub async fn push(&self, session: &str, files: &[PathBuf]) -> Result<Vec<String>, Error> {
         let mut transfers = Vec::new();
         for file in files {
             let file = file.to_string_lossy().into_owned();
             let sent: Result<(OwnedObjectPath, HashMap<String, OwnedValue>), Error> =
-                self.call(session.as_str(), "org.bluez.obex.ObjectPush1", "SendFile", &(file,)).await;
+                self.call(session, "org.bluez.obex.ObjectPush1", "SendFile", &(file,)).await;
             match sent {
                 Ok((transfer, _)) => transfers.push(transfer.to_string()),
                 Err(e) => {
                     // The files queued so far would go on being sent, with nobody to show it to,
                     // and the connection to the device would stay open.
-                    let _ = self.close(session.as_str()).await;
+                    let _ = self.close(session).await;
                     return Err(e);
                 }
             }
         }
-        Ok((session.to_string(), transfers))
+        Ok(transfers)
     }
 
     pub async fn close(&self, session: &str) -> Result<(), Error> {
@@ -347,7 +381,7 @@ async fn authorize(obex: Obex, message: Message, events: mpsc::UnboundedSender<O
     let file = IncomingFile {
         transfer: transfer.to_string(),
         name: text("Name"),
-        size: props.get("Size").and_then(|v| u64::try_from(v.clone()).ok()).unwrap_or(0),
+        size: props.get("Size").and_then(|v| u64::try_from(v.clone()).ok()),
         kind: text("Type"),
         address: obex.sender_address(&session).await,
         cache: obex.cache.clone(),

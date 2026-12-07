@@ -104,18 +104,7 @@ fn read_root(root: &Path) -> Info {
         .filter(|m| !m.disabled)
         .map(|m| if m.model.is_empty() { m.name } else { m.model })
         .collect();
-    let from_hostnamed =
-        tokio::runtime::Builder::new_current_thread().enable_all().build().ok().and_then(|rt| {
-            rt.block_on(async { crate::hostnamed::names(&zbus::Connection::system().await.ok()?).await })
-        });
-    let (pretty, network) = from_hostnamed.unwrap_or_else(|| {
-        let pretty = std::fs::read_to_string(root.join("etc/machine-info"))
-            .unwrap_or_default()
-            .lines()
-            .find_map(|l| l.strip_prefix("PRETTY_HOSTNAME=").map(|v| v.trim().trim_matches('"').to_owned()))
-            .unwrap_or_default();
-        (pretty, String::new())
-    });
+    let (pretty, network) = names(root);
     Info {
         os: lituus_system::os(root),
         kernel: lituus_system::kernel(root),
@@ -138,6 +127,23 @@ fn read_root(root: &Path) -> Info {
         desktop: std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),
         monitors,
     }
+}
+
+/// The computer's two names now, (name, network name), from hostnamed; without it, the name in
+/// /etc/machine-info and no network name (NetworkManager's stands in). Blocks: call it on a thread.
+pub fn names(root: &Path) -> (String, String) {
+    let from_hostnamed =
+        tokio::runtime::Builder::new_current_thread().enable_all().build().ok().and_then(|rt| {
+            rt.block_on(async { crate::hostnamed::names(&zbus::Connection::system().await.ok()?).await })
+        });
+    from_hostnamed.unwrap_or_else(|| {
+        let pretty = std::fs::read_to_string(root.join("etc/machine-info"))
+            .unwrap_or_default()
+            .lines()
+            .find_map(|l| l.strip_prefix("PRETTY_HOSTNAME=").map(|v| v.trim().trim_matches('"').to_owned()))
+            .unwrap_or_default();
+        (pretty, String::new())
+    })
 }
 
 /// Reads the computer, on a thread, and counts the updates again unless they were counted a

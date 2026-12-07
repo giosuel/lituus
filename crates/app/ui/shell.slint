@@ -226,6 +226,10 @@ export component Sidebar inherits Rectangle {
                     }
                 }
             }
+            // A line where the pages go under, once they're scrolled: without it, a heading cut
+            // off at the top looked tucked under the search field. Always there, as the one below.
+            Rectangle { height: 6px; }
+            Rectangle { height: 1px; background: page-list.at-top ? transparent : Theme.border; }
             // The pages scroll when they don't fit between the search and Settings (Network's
             // sub-items in a short window), with the scrollbar in the padding on the right.
             page-list := Scroll {

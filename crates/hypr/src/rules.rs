@@ -1,7 +1,7 @@
 //! Monitor and workspace rules, written as Lua (`hl.monitor`, Hyprland 0.55 and later) or as
 //! hyprlang (`monitor =`, older), for Lituus's own file and for applying live.
 
-use crate::model::{Mode, Monitor};
+use crate::model::{Mode, Monitor, valid_scales};
 
 /// How a monitor should be set up.
 #[derive(Clone, Debug, PartialEq)]
@@ -29,16 +29,30 @@ pub struct MonitorRule {
 }
 
 impl MonitorRule {
-    /// The rule that keeps a monitor as it is now.
+    /// The rule that keeps a monitor as it is now. One that has been off since Hyprland started
+    /// has no mode yet (0 × 0): its rule has the monitor's preferred mode, the first Hyprland
+    /// lists, at the scale nearest Hyprland's that fits it, so no rule carries 0 × 0 into the
+    /// layout, its scales or a profile. Its position is still Hyprland's 0, 0.
     pub fn from_monitor(m: &Monitor, all: &[Monitor]) -> Self {
         let mirror = all.iter().find(|o| o.id.to_string() == m.mirror_of).map(|o| o.selector(all));
+        let (mode, scale) = match m.modes().first() {
+            Some(&preferred) if !m.set_up() => {
+                let want = if m.scale > 0.0 { m.scale } else { 1.0 };
+                let scale = valid_scales(preferred.width, preferred.height)
+                    .into_iter()
+                    .min_by(|a, b| (a - want).abs().total_cmp(&(b - want).abs()))
+                    .unwrap_or(1.0);
+                (preferred, scale)
+            }
+            _ => (m.mode(), m.exact_scale()),
+        };
         Self {
             output: m.selector(all),
             disabled: m.disabled,
-            mode: m.mode(),
+            mode,
             x: m.x,
             y: m.y,
-            scale: m.exact_scale(),
+            scale,
             transform: m.transform,
             mirror,
             ten_bit: m.ten_bit(),
@@ -494,6 +508,24 @@ mod tests {
             g8.lua(),
             r#"hl.monitor({ output = "desc:Samsung Electric Company Odyssey G81SF HNAY500052", disabled = true })"#
         );
+    }
+
+    /// A monitor that has been off since Hyprland started has no mode: Hyprland reports it at
+    /// 0 × 0. Its rule has the preferred mode instead, at a scale that fits it.
+    #[test]
+    fn a_monitor_off_since_start_gets_its_preferred_mode() {
+        let mut all = monitors();
+        let m = &mut all[1];
+        (m.disabled, m.width, m.height, m.refresh_rate, m.x, m.y) = (true, 0, 0, 0.0, 0, 0);
+        assert!(!all[1].set_up());
+        let rule = MonitorRule::from_monitor(&all[1], &all);
+        assert_eq!(rule.mode, all[1].modes()[0]);
+        assert_eq!(rule.mode.rule(), "3840x2160@240");
+        assert_eq!(rule.scale, 1.5, "Hyprland's scale, which fits");
+        assert_eq!((rule.x, rule.y), (0, 0));
+        // One that was on keeps its own.
+        let on = MonitorRule::from_monitor(&all[0], &all);
+        assert_eq!(on.mode, all[0].mode());
     }
 
     /// Text from outside starts neither a line nor a comment of its own in hyprlang, and the

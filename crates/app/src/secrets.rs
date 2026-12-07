@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use lituus_keyring::{Entry, Keyring};
-use lituus_nm::agent::secret;
 use lituus_nm::{AgentConnection, AgentEvent, KeyMgmt, Refusal, SecretRequest};
 use tokio::sync::{Mutex, oneshot};
 
@@ -219,8 +218,12 @@ async fn get_secrets(request: SecretRequest, keyrings: &Keyrings, ui: &impl Ui) 
         && let Some(keyring) = &keyring
     {
         match keyring.find(&request.connection.uuid, &request.setting).await {
-            Ok(found) if !found.is_empty() => return request.reply(Ok(found)),
-            Ok(_) => {}
+            Ok(mut found) => {
+                found.retain(|key, _| request.connection.kept_by_agent(&request.setting, key));
+                if !found.is_empty() {
+                    return request.reply(Ok(found));
+                }
+            }
             // The dialog asks, as if nothing were saved.
             Err(error) => eprintln!("lituus: couldn't read the password of {}: {error}", request.connection.id),
         }
@@ -249,16 +252,61 @@ async fn get_secrets(request: SecretRequest, keyrings: &Keyrings, ui: &impl Ui) 
         request.reply(Err(Refusal::UserCanceled));
         return;
     };
-    // Agent-owned passwords are ours to keep; NetworkManager keeps the others itself.
-    if request.connection.secret_flags(&request.setting, key) & secret::AGENT_OWNED != 0
-        && let Some(keyring) = &keyring
-    {
-        let entry = Entry { uuid: &request.connection.uuid, setting: &request.setting, key };
-        if let Err(error) = keyring.store(entry, &request.connection.id, &password).await {
+    // NetworkManager first: a slow keyring mustn't hold up the connection.
+    let kept = request.connection.kept_by_agent(&request.setting, key);
+    let (connection, setting) = (request.connection.clone(), request.setting.clone());
+    request.reply(Ok(HashMap::from([(key.to_owned(), password.clone())])));
+    // Passwords an agent keeps are ours to keep; NetworkManager keeps the others itself, and
+    // one asked for each time isn't kept anywhere.
+    if kept && let Some(keyring) = &keyring {
+        let entry = Entry { uuid: &connection.uuid, setting: &setting, key };
+        if let Err(error) = keyring.store(entry, &connection.id, &password).await {
             eprintln!("lituus: couldn't save the password for {name}: {error}");
         }
     }
-    request.reply(Ok(HashMap::from([(key.to_owned(), password)])));
+}
+
+/// What saving a connection in the editor changes in the keyring. The editor's save is the one
+/// path for this, for every kind of secret: NetworkManager's `SaveSecrets` only says what an
+/// agent keeps now, never what it stopped keeping.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeyringChanges {
+    /// Secrets the saved settings carry for an agent to keep, as (setting, key, value): they go
+    /// to the keyring before the save, so NetworkManager finds them when it connects right after.
+    pub store: Vec<(String, String, String)>,
+    /// Secrets an agent keeps from this save on, and didn't before, as (setting, key).
+    pub handed_over: Vec<(String, String)>,
+    /// Secrets an agent kept before and doesn't now ("Ask each time", or NetworkManager keeps
+    /// them): their keyring items go once the save is done.
+    pub stale: Vec<(String, String)>,
+}
+
+impl KeyringChanges {
+    /// The changes from a saved connection's settings (`None` for a new one) to the ones saved.
+    pub fn new(before: Option<&lituus_nm::Settings>, after: &lituus_nm::Settings) -> Self {
+        let kept_before = before.map(lituus_nm::agent::kept_keys).unwrap_or_default();
+        let kept_after = lituus_nm::agent::kept_keys(after);
+        Self {
+            store: lituus_nm::agent::kept_secrets(after),
+            handed_over: kept_after.iter().filter(|k| !kept_before.contains(k)).cloned().collect(),
+            stale: kept_before.into_iter().filter(|k| !kept_after.contains(k)).collect(),
+        }
+    }
+
+    /// No keyring to keep them in: NetworkManager keeps the secrets this save hands to an agent
+    /// instead (as joining a network does), and the connection stays the user's. Secrets an agent
+    /// kept before and the save doesn't touch stay as they were, for the keyring to come back.
+    /// Whether anything moved.
+    pub fn without_keyring(&mut self, settings: &mut lituus_nm::Settings) -> bool {
+        let mut moved: Vec<(String, String)> = self.store.drain(..).map(|(s, k, _)| (s, k)).collect();
+        moved.append(&mut self.handed_over);
+        moved.sort();
+        moved.dedup();
+        for (setting, key) in &moved {
+            lituus_nm::agent::set_secret_flags(settings, setting, key, 0);
+        }
+        !moved.is_empty()
+    }
 }
 
 /// The secret key a new connection's password goes in.
@@ -455,6 +503,51 @@ mod tests {
         assert!(begun.elapsed().as_secs() < 2, "{:?}", begun.elapsed());
         assert_eq!(ui.take(), ["signing in u-uzh true", "cancel /test", "signing in u-uzh false"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn flagged(groups: &[(&str, &str, zbus::zvariant::Value<'static>)]) -> lituus_nm::Settings {
+        let mut s: lituus_nm::Settings = HashMap::new();
+        for (group, key, value) in groups {
+            s.entry((*group).into())
+                .or_default()
+                .insert((*key).into(), zbus::zvariant::OwnedValue::try_from(value.clone()).unwrap());
+        }
+        s
+    }
+
+    /// Saving in the editor keeps what an agent keeps in the keyring first, and says which
+    /// items to delete: a password switched to "Ask each time" or to NetworkManager.
+    #[test]
+    fn what_a_save_changes_in_the_keyring() {
+        const SEC: &str = WIFI_SECURITY;
+        let pair = |s: &str, k: &str| (s.to_owned(), k.to_owned());
+        let saved = flagged(&[(SEC, "psk-flags", 1u32.into()), ("802-1x", "password-flags", 1u32.into())]);
+        // The Wi-Fi password is asked each time now, the 802.1X one typed again.
+        let after = flagged(&[
+            (SEC, "psk-flags", 2u32.into()),
+            ("802-1x", "password-flags", 1u32.into()),
+            ("802-1x", "password", "new".into()),
+        ]);
+        let changes = KeyringChanges::new(Some(&saved), &after);
+        assert_eq!(changes.store, [("802-1x".to_owned(), "password".to_owned(), "new".to_owned())]);
+        assert!(changes.handed_over.is_empty());
+        assert_eq!(changes.stale, [pair(SEC, "psk")]);
+
+        // A new connection: nothing to delete, everything handed over.
+        let new = flagged(&[(SEC, "psk-flags", 1u32.into()), (SEC, "psk", "pass1234".into())]);
+        let mut changes = KeyringChanges::new(None, &new);
+        assert_eq!(changes.handed_over, [pair(SEC, "psk")]);
+        assert!(changes.stale.is_empty());
+
+        // Without a keyring, NetworkManager keeps what the save hands over, and nothing else.
+        let mut settings = new.clone();
+        assert!(changes.without_keyring(&mut settings));
+        assert_eq!(lituus_nm::agent::secret_flags(&settings, SEC, "psk"), 0);
+        assert_eq!(changes, KeyringChanges::default());
+        let mut untouched = KeyringChanges::new(Some(&saved), &saved);
+        let mut settings = saved.clone();
+        assert!(!untouched.without_keyring(&mut settings));
+        assert_eq!(settings, saved, "kept for the keyring to come back");
     }
 
     #[test]

@@ -383,3 +383,34 @@ async fn a_request_in_a_burst_of_messages_is_still_answered() {
     .await;
     assert!(answers.is_ok(), "calls on the agent's connection no longer return");
 }
+
+/// BlueZ isn't running when Lituus starts (on Arch the service is off after installing, and the
+/// page says how to start it): the agent registers once BlueZ starts, rather than never. Without
+/// it BlueZ pairs with no code to compare or type, and devices that need a PIN can't pair (R5-1).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_registers_once_bluez_starts() {
+    let Some(bus) = Bus::start(false).await else { return };
+    let app = bus.connect().await;
+    let _events = Client::new(app).register_agent().await.expect("an agent that waits for BlueZ");
+    let manager = AgentManager::default();
+    let _bluez = zbus::connection::Builder::address(bus.address.as_str())
+        .unwrap()
+        .name(lituus_bt::BUS_NAME)
+        .unwrap()
+        .serve_at("/org/bluez", manager.clone())
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    let registered = tokio::time::timeout(Duration::from_secs(5), async {
+        while manager.registered.lock().unwrap().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(registered.is_ok(), "BlueZ started, and the agent never registered");
+    assert_eq!(
+        *manager.registered.lock().unwrap(),
+        [format!("{AGENT_PATH} KeyboardDisplay"), format!("{AGENT_PATH} default")]
+    );
+}

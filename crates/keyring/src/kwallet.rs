@@ -69,6 +69,15 @@ impl KWallet {
         Ok(())
     }
 
+    pub(crate) async fn forget(&self, entry: Entry<'_>) -> Result<(), Error> {
+        let handle = self.open().await?;
+        let name = format!("{};{};{}", entry.uuid, entry.setting, entry.key);
+        if self.entries(handle, &name).await?.contains(&name) {
+            let _: i32 = self.call("removeEntry", &(handle, FOLDER, &name, APP)).await?;
+        }
+        Ok(())
+    }
+
     async fn entries(&self, handle: i32, prefix: &str) -> Result<Vec<String>, Error> {
         let has: bool = self.call("hasFolder", &(handle, FOLDER, APP)).await?;
         if !has {

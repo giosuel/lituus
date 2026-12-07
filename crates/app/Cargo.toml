@@ -14,14 +14,14 @@ build = "build.rs"
 base64.workspace = true
 clap.workspace = true
 qrcodegen.workspace = true
-pulseaudio.workspace = true
 x25519-dalek.workspace = true
 futures-util.workspace = true
+jiff.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
 slint.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
 zbus.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
@@ -45,6 +45,8 @@ xkbcommon.workspace = true
 slint-build.workspace = true
 
 [dev-dependencies]
+# The Sound page's tests play the sound server's side of the protocol.
+pulseaudio.workspace = true
 # Slint's own test backend (a mock window and clock), the same version as slint, with its
 # software renderer for the tests that look at what was drawn.
 i-slint-backend-testing = { version = "=1.18.1", features = ["renderer-software"] }
@@ -62,15 +64,21 @@ extended-description = """\
 The settings app for Linux desktops that don't come with one, such as Hyprland: network through \
 NetworkManager (Wi-Fi, wired, VPNs, a hotspot, every connection setting), Bluetooth through BlueZ \
 (pairing, audio, files, a phone's internet), sound through PipeWire, displays, input and \
-shortcuts through Hyprland, wallpapers through awww or hyprpaper, the apps your launcher shows, \
-default apps, and the system's hardware, updates and name."""
+shortcuts through Hyprland, power (the profile, batteries, idle times with hypridle, the lid), \
+printers through CUPS, your apps' look, wallpapers through awww or hyprpaper, night light with \
+hyprsunset, the apps your launcher shows, default apps, the system's hardware, updates and name, \
+the date and language, and accessibility."""
 # $auto adds the libraries the binary links against (xkbcommon among them); EGL is loaded at runtime.
 depends = "$auto, network-manager, libxkbcommon0, libegl1"
-# Optional: file dialogs (certificates, VPN files), a keyring for "for me only", Bluetooth and
-# sound; OpenVPN and Cisco AnyConnect, Hyprland for Displays, Keyboard, Mouse & touchpad and
-# Shortcuts, hyprpaper for Wallpaper, and the default terminal. (awww and matugen aren't in Debian.)
-recommends = "xdg-desktop-portal, gnome-keyring | kwalletmanager, bluez, bluez-obexd, pipewire-pulse | pulseaudio"
-suggests = "network-manager-openvpn, network-manager-openconnect-gnome, hyprland, hyprpaper, xdg-terminal-exec"
+# Recommended: file dialogs (certificates, VPN files), a keyring for "for me only", Bluetooth and
+# sound, Power's batteries and profile, and gsettings with dconf for Appearance and Accessibility.
+# Suggested: OpenVPN and Cisco AnyConnect, Hyprland for Displays, Keyboard, Mouse & touchpad and
+# Shortcuts, hypridle, hyprlock and brightnessctl for Power's idle times, CUPS with Avahi and
+# cups-pk-helper for Printers, hyprpaper for Wallpaper, hyprsunset for Night light, Orca for the
+# screen reader, and the default terminal. (awww and matugen aren't in Debian; the Hyprland tools
+# are in Debian unstable and recent Ubuntu.)
+recommends = "xdg-desktop-portal, gnome-keyring | kwalletmanager, bluez, bluez-obexd, pipewire-pulse | pulseaudio, upower, power-profiles-daemon, libglib2.0-bin, gsettings-desktop-schemas, dconf-gsettings-backend"
+suggests = "network-manager-openvpn, network-manager-openconnect-gnome, hyprland, hypridle, hyprlock, brightnessctl, cups, avahi-daemon, cups-pk-helper, hyprpaper, hyprsunset, orca, xdg-terminal-exec"
 assets = [
     ["target/release/lituus", "usr/bin/", "755"],
     ["../../packaging/linux/ch.giosuel.Lituus.desktop", "usr/share/applications/", "644"],

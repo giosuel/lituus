@@ -732,23 +732,26 @@ pub fn keys(state: &State) -> Vec<Hint> {
     if has_list(state) { vec![Hint::new("/", "Search")] } else { Vec::new() }
 }
 
+/// The sidebar's count: the shortcuts the page lists, as its title and hero count them.
 pub fn status(state: &State) -> String {
-    if has_list(state) && !state.config.binds.is_empty() { state.config.binds.len().to_string() } else { String::new() }
+    let n = if has_list(state) { entries(state).len() } else { 0 };
+    if n > 0 { n.to_string() } else { String::new() }
 }
 
-/// The main key: the modifier most binds use.
-fn main_key(binds: &[Bind]) -> Option<(String, usize)> {
-    let mut counts: Vec<(u32, String, usize)> = Vec::new();
-    for b in binds {
-        for m in &b.mods {
-            let Some(bit) = modifier_bit(m) else { continue };
-            match counts.iter_mut().find(|(b, _, _)| *b == bit) {
-                Some(c) => c.2 += 1,
-                None => counts.push((bit, key_name(m), 1)),
-            }
-        }
-    }
-    counts.into_iter().max_by_key(|(_, _, n)| *n).map(|(_, name, n)| (name, n))
+/// The main key: the modifier most of the listed shortcuts use, and how many use it.
+fn main_key(entries: &[Entry]) -> Option<(String, usize)> {
+    // Reversed, so a tie goes to the key that comes first on key caps (Super).
+    MODMASK
+        .iter()
+        .rev()
+        .map(|(bit, name)| (key_name(name), entries.iter().filter(|e| e.mods & bit != 0).count()))
+        .filter(|(_, n)| *n > 0)
+        .max_by_key(|(_, n)| *n)
+}
+
+/// A bind's modifiers as `hyprctl binds`' modmask.
+fn modmask(mods: &[String]) -> u32 {
+    mods.iter().filter_map(|m| modifier_bit(m)).fold(0, |mask, bit| mask | bit)
 }
 
 /// The modifiers in `hyprctl binds`' modmask, in the order key caps show them.
@@ -764,6 +767,8 @@ struct Entry {
     target: Option<Target>,
     group: String,
     caps: Vec<String>,
+    /// Its modifiers, as `hyprctl binds`' modmask.
+    mods: u32,
     d: Described,
     options: String,
     from: String,
@@ -810,6 +815,7 @@ fn entries(state: &State) -> Vec<Entry> {
             target: Some(Target::Config(i)),
             group: if b.submap.is_empty() { d.group.to_owned() } else { format!("Submap {}", b.submap) },
             caps: caps(b),
+            mods: modmask(&shown.mods),
             unread: shown.action == Action::Unread,
             d,
             options: options.join(" · "),
@@ -831,6 +837,7 @@ fn entries(state: &State) -> Vec<Entry> {
             target: Some(Target::Added(i)),
             group: d.group.to_owned(),
             caps: caps(bind),
+            mods: modmask(&bind.mods),
             unread: false,
             d,
             options: options.join(" · "),
@@ -861,6 +868,7 @@ fn entries(state: &State) -> Vec<Entry> {
             target: None,
             group: "Not in your config".into(),
             caps,
+            mods: l.modmask,
             d: Described { group: "Other", title, detail: detail.to_owned(), mono: true },
             options: String::new(),
             from: "Gone when Hyprland restarts".into(),
@@ -930,12 +938,11 @@ pub fn view(state: &State) -> ShortcutsView {
     v.sub = s(sub);
     let dir = state.dir();
     let config = state.file().main_path();
-    let binds = &state.config.binds;
-    v.hero = match main_key(binds) {
+    v.hero = match main_key(&entries) {
         Some((key, n)) => HeroInfo {
             icon: s("keyboard"),
             name: s(format!("{key} is your main key")),
-            meta: s(format!("{n} of {} use it", plural(binds.len(), "shortcut", "shortcuts"))),
+            meta: s(format!("{n} of {} use it", plural(total, "shortcut", "shortcuts"))),
             tone: s("accent"),
             detail: s(shorten_home(&config.display().to_string())),
         },
@@ -1719,10 +1726,11 @@ mod tests {
         );
         let v = view(&state);
         assert_eq!(v.state, "list");
-        // Its 48, and the one made with hyprctl eval.
+        // Its 48, and the one made with hyprctl eval (Super + Shift + B), counted the same everywhere.
         assert_eq!(v.sub, "49 shortcuts");
+        assert_eq!(status(&state), "49");
         assert_eq!(v.hero.name, "Super is your main key");
-        assert_eq!(v.hero.meta, "38 of 48 shortcuts use it");
+        assert_eq!(v.hero.meta, "39 of 49 shortcuts use it");
         let t = titles(&v);
         let at = |s: &str| t.iter().position(|x| x == s).unwrap_or_else(|| panic!("{s}: {t:?}"));
         for (title, group) in [
