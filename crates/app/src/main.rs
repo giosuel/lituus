@@ -1561,7 +1561,12 @@ fn go(app: &mut App, id: &str) {
         Some(view::Page::Appearance) => app.appearance.reread = true,
         Some(view::Page::DateLanguage) => app.date.reread = true,
         Some(view::Page::Printers) => app.printers.reread = true,
-        Some(view::Page::Accessibility) => app.access.reread = true,
+        // Its Cursor size is Appearance's: the look is read again too, not left as it was when
+        // Lituus started (R7-1).
+        Some(view::Page::Accessibility) => {
+            app.access.reread = true;
+            app.appearance.reread = true;
+        }
         Some(view::Page::NightLight) => night::read(&mut app.night, &config::load(&config::path()).night_light),
         _ => {}
     }
