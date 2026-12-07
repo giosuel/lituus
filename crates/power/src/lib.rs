@@ -7,4 +7,4 @@ pub mod hypridle;
 mod model;
 
 pub use client::{Client, Error};
-pub use model::{Battery, BatteryState, ChargeLimit, DeviceBattery, DeviceKind, Logind, Profiles, Snapshot};
+pub use model::{Battery, BatteryState, Charge, ChargeLimit, DeviceBattery, DeviceKind, Logind, Profiles, Snapshot};

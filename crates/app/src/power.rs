@@ -14,13 +14,14 @@ use lituus_power::hypridle::{self, Idle};
 use lituus_power::{BatteryState, Client, DeviceKind, Snapshot};
 use slint::SharedString;
 
-use crate::{HeroInfo, MainWindow, PowerDevice, PowerView, model, update};
+use crate::{HeroInfo, MainWindow, PowerDevice, PowerStat, PowerView, model, update};
 
 /// What the page asks the power services for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Profile(String),
-    ChargeLimit(String, bool),
+    /// The charge limit on or off, on each of these batteries.
+    ChargeLimit(Vec<String>, bool),
 }
 
 #[derive(Default)]
@@ -47,10 +48,43 @@ pub struct State {
     commands: Option<Sender<Command>>,
 }
 
+impl State {
+    /// The screen can lock (R8-4): a lock screen Lituus knows is installed, or hypridle.conf
+    /// locks with one of its own. Someone else's file may start one Lituus doesn't know, so it
+    /// isn't said to be unable to. The page, `act`, the file written and the lid's Lock all go by
+    /// this.
+    pub fn can_lock(&self) -> bool {
+        self.idle_owner == Owner::Theirs || locks(&self.lockers, &self.idle)
+    }
+
+    /// The lid's choices: Lock only when something locks.
+    fn lid_choices(&self) -> &'static [&'static str] {
+        if self.can_lock() { &LID } else { &LID_WITHOUT_LOCK }
+    }
+}
+
+/// Lituus's hypridle.conf would lock: with a lock screen installed, or its own lock_cmd.
+fn locks(lockers: &[String], idle: &Idle) -> bool {
+    !lockers.is_empty() || idle.own_locker()
+}
+
+/// What's written to hypridle.conf: nothing that locks when nothing would (a lock time already
+/// set isn't written again), and the first lock screen installed when none is chosen yet.
+fn lockable(lockers: &[String], idle: Idle) -> Idle {
+    if !locks(lockers, &idle) {
+        return idle.without_lock();
+    }
+    match lockers.first() {
+        Some(first) if idle.locker.is_empty() && !idle.own_locker() => Idle { locker: first.clone(), ..idle },
+        _ => idle,
+    }
+}
+
 /// The idle times offered, in minutes; a time from someone's file that isn't one is added.
 const MINUTES: [u32; 12] = [1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120];
 /// The lid's choices, and the power button's.
 const LID: [&str; 3] = ["suspend", "lock", "nothing"];
+const LID_WITHOUT_LOCK: [&str; 2] = ["suspend", "nothing"];
 const KEY: [&str; 3] = ["suspend", "poweroff", "nothing"];
 /// Lituus's section of its Hyprland file.
 const SECTION: &str = "Power";
@@ -80,7 +114,7 @@ fn idle_from(read: std::io::Result<Vec<u8>>) -> (Owner, Idle) {
     let owner = lituus_fs::owner_of(&read, hypridle::MARK);
     let idle = match read {
         Ok(bytes) if owner != Owner::Missing => hypridle::parse(&String::from_utf8_lossy(&bytes)),
-        _ => Idle { locker: "hyprlock".into(), ..Idle::default() },
+        _ => Idle::default(),
     };
     (owner, idle)
 }
@@ -151,7 +185,7 @@ async fn run(weak: slint::Weak<MainWindow>, rx: Receiver<Command>) {
                 let Some(command) = command else { return };
                 let result = match &command {
                     Command::Profile(p) => client.set_profile(p).await,
-                    Command::ChargeLimit(path, on) => client.set_charge_limit(path, *on).await,
+                    Command::ChargeLimit(paths, on) => client.set_charge_limit(paths, *on).await,
                 };
                 // A service's message can run to many lines (a traceback): its first says what went wrong.
                 let error = result.err().map(|e| {
@@ -183,12 +217,16 @@ pub fn act(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, verb: &str
             }
         }
         "charge-limit" => {
-            if let Some(b) = state.snapshot.as_ref().and_then(|s| s.battery.as_ref())
-                && let Some(limit) = b.charge_limit
-            {
-                send(state, Command::ChargeLimit(b.path.clone(), !limit.enabled));
+            // On every battery that can limit its charging (R7-6): on unless all are already.
+            let batteries = state.snapshot.as_ref().map(|s| s.batteries.as_slice()).unwrap_or_default();
+            let limited: Vec<_> = batteries.iter().filter(|b| b.charge_limit.is_some()).collect();
+            if !limited.is_empty() {
+                let on = !limited.iter().all(|b| b.charge_limit.is_some_and(|l| l.enabled));
+                send(state, Command::ChargeLimit(limited.iter().map(|b| b.path.clone()).collect(), on));
             }
         }
+        // Nothing would lock: the page greys these out (R8-4).
+        "lock" | "lock-before-sleep" | "locker" if !state.can_lock() => {}
         "dim" | "lock" | "screens-off" | "suspend" => {
             let choices = time_choices(current(&state.idle, verb));
             let mut idle = state.idle.clone();
@@ -206,10 +244,11 @@ pub fn act(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, verb: &str
             }
         }
         "lid-battery" | "lid-plugged" | "lid-external" | "power-key" => {
+            let lid = state.lid_choices();
             let (choices, field): (&[&str], &mut String) = match verb {
-                "lid-battery" => (&LID, &mut state.lid_battery),
-                "lid-plugged" => (&LID, &mut state.lid_plugged),
-                "lid-external" => (&LID, &mut state.lid_external),
+                "lid-battery" => (lid, &mut state.lid_battery),
+                "lid-plugged" => (lid, &mut state.lid_plugged),
+                "lid-external" => (lid, &mut state.lid_external),
                 _ => (&KEY, &mut state.power_key),
             };
             let Some(choice) = choices.get(value as usize) else { return };
@@ -311,7 +350,7 @@ fn write_idle(state: &mut State, idle: Idle) {
 /// decide that it may.
 fn save_idle(state: &mut State, idle: Idle) {
     let path = idle_path();
-    let text = hypridle::write(&idle, state.backlight);
+    let text = hypridle::write(&lockable(&state.lockers, idle), state.backlight);
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -557,8 +596,8 @@ fn profile_name(p: &str) -> &str {
 /// The sidebar's status: the battery, or the profile.
 pub fn status(state: &State) -> String {
     let Some(snap) = &state.snapshot else { return String::new() };
-    if let Some(b) = &snap.battery {
-        return format!("{:.0}%", b.percent);
+    if let Some(c) = &snap.charge {
+        return format!("{:.0}%", c.percent);
     }
     match &snap.profiles {
         Some(p) => profile_name(&p.active).to_owned(),
@@ -590,25 +629,35 @@ pub fn view(state: &State) -> PowerView {
         _ => None,
     }
     .map(|(what, t)| format!("{what} after {}", time_text(Some(t)).trim_start_matches("After ")));
-    if let Some(b) = &snap.battery {
-        let (line, tone) = match b.state {
-            BatteryState::Charging if b.time_to_full > 0 => {
-                (format!("Charging · {} to full", duration(b.time_to_full)), "accent")
+    if let Some(c) = &snap.charge {
+        // The batteries together, as UPower's DisplayDevice has them (R7-6).
+        let (line, tone) = match c.state {
+            BatteryState::Charging if c.time_to_full > 0 => {
+                (format!("Charging · {} to full", duration(c.time_to_full)), "accent")
             }
             BatteryState::Charging => ("Charging".to_owned(), "accent"),
-            BatteryState::Discharging if b.time_to_empty > 0 => {
-                (format!("On battery · {} left", duration(b.time_to_empty)), "muted")
+            BatteryState::Discharging if c.time_to_empty > 0 => {
+                (format!("On battery · {} left", duration(c.time_to_empty)), "muted")
             }
+            BatteryState::Discharging => ("On battery".to_owned(), "muted"),
             BatteryState::Full => ("Fully charged".to_owned(), "accent"),
             BatteryState::PendingCharge => ("Plugged in, not charging".to_owned(), "muted"),
-            _ => ("On battery".to_owned(), "muted"),
+            // Unknown, Empty, PendingDischarge: on battery or not, as UPower says (R8-9). Some
+            // laptops say Unknown on the mains at their charge limit.
+            _ if snap.on_battery => ("On battery".to_owned(), "muted"),
+            _ => ("Plugged in".to_owned(), "muted"),
         };
+        let batteries = &snap.batteries;
         v.hero = HeroInfo {
             icon: s("battery"),
-            name: s(format!("{:.0} %", b.percent)),
+            name: s(format!("{:.0} %", c.percent)),
             meta: s(line),
             tone: s(tone),
-            detail: s(format!("{} · health {:.0} %", b.name, b.health)),
+            // Two batteries drain one after the other: each one's charge.
+            detail: s(match batteries.as_slice() {
+                [b] => format!("{} · health {:.0} %", b.name, b.health),
+                _ => batteries.iter().map(|b| format!("{} {:.0} %", b.name, b.percent)).collect::<Vec<_>>().join(" · "),
+            }),
         };
         v.sub = s(format!(
             "{} profile{}",
@@ -616,11 +665,45 @@ pub fn view(state: &State) -> PowerView {
             idle_line.map(|l| format!(" · {l}")).unwrap_or_default()
         ));
         v.has_battery = true;
-        v.health = s(format!("{:.0} % · {:.1} of {:.0} Wh", b.health, b.energy_full, b.energy_full_design));
-        v.cycles = s(b.cycles.map(|c| c.to_string()).unwrap_or_else(|| "Not known".into()));
-        v.has_charge_limit = b.charge_limit.is_some();
-        v.charge_limit = b.charge_limit.is_some_and(|l| l.enabled);
-        v.charge_limit_label = s(format!("Limit charging to {} %", b.charge_limit.map(|l| l.end).unwrap_or(80)));
+        // Health and cycles for each battery, named when there are several.
+        let named = |what: &str, b: &lituus_power::Battery| {
+            if batteries.len() > 1 { format!("{what} of {}", b.name) } else { what.to_owned() }
+        };
+        v.battery_stats = model(
+            batteries
+                .iter()
+                .flat_map(|b| {
+                    [
+                        PowerStat {
+                            label: s(named("Health", b)),
+                            value: s(format!(
+                                "{:.0} % · {:.1} of {:.0} Wh",
+                                b.health, b.energy_full, b.energy_full_design
+                            )),
+                            mono: false,
+                        },
+                        PowerStat {
+                            label: s(named("Charge cycles", b)),
+                            value: s(b.cycles.map(|c| c.to_string()).unwrap_or_else(|| "Not known".into())),
+                            mono: true,
+                        },
+                    ]
+                })
+                .collect(),
+        );
+        // The limit is set on each battery that has one; it's on when it's on for all.
+        let limits: Vec<_> = batteries.iter().filter_map(|b| b.charge_limit).collect();
+        v.has_charge_limit = !limits.is_empty();
+        v.charge_limit = !limits.is_empty() && limits.iter().all(|l| l.enabled);
+        let mut ends: Vec<u32> = limits.iter().map(|l| l.end).collect();
+        ends.dedup();
+        v.charge_limit_label = s(match ends.as_slice() {
+            [] => "Limit charging to 80 %".to_owned(),
+            [end] => format!("Limit charging to {end} %"),
+            _ => {
+                format!("Limit charging to {} %", ends.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(" and "))
+            }
+        });
     } else if state.snapshot.is_some() && !snap.upower {
         // Without UPower, nothing says whether there's a battery: "No battery · desktop" said a
         // laptop had none (T-152). What's missing, without an install command (D-84, D-86).
@@ -667,9 +750,21 @@ pub fn view(state: &State) -> PowerView {
         v.profiles = model(["power-saver", "balanced", "performance"].iter().map(|a| s(profile_name(a))).collect());
         v.profile = -1;
     }
-    // When idle.
-    let idle = &state.idle;
-    v.idle_editable = state.idle_owner != Owner::Theirs;
+    // When idle: what Lituus writes, so without anything that locks no lock is shown, also one
+    // the file still has (R8-4); someone else's file as it is.
+    let can_lock = state.can_lock();
+    let foreign = state.idle_owner == Owner::Theirs;
+    let idle = &if foreign { state.idle.clone() } else { lockable(&state.lockers, state.idle.clone()) };
+    v.no_locker = !can_lock;
+    v.lock_with = s(if state.lockers.contains(&idle.locker) {
+        format!("With {}", idle.locker)
+    } else if idle.own_locker() {
+        "With your own lock command".to_owned()
+    } else {
+        "No lock screen installed".to_owned()
+    });
+    v.sleep_label = s(idle.sleep_label());
+    v.idle_editable = !foreign;
     v.hypridle = state.hypridle;
     v.backlight = state.backlight;
     for (verb, now, names, at) in [
@@ -714,9 +809,28 @@ pub fn view(state: &State) -> PowerView {
         choices.iter().position(|x| *x == c).map_or(0, |i| i as i32)
     };
     v.has_lid = snap.lid;
-    v.lid_battery = pick(&state.lid_battery, lid_choice(&logind.lid), &LID);
-    v.lid_plugged = pick(&state.lid_plugged, lid_choice(&logind.lid_external_power), &LID);
-    v.lid_external = pick(&state.lid_external, lid_choice(&logind.lid_docked), &LID);
+    // Without anything that locks, Lock isn't offered, and a lid set to lock does nothing.
+    let lid = state.lid_choices();
+    let lid_pick = |chosen: &str, logind_now: &'static str| {
+        let c = if chosen.is_empty() { logind_now } else { chosen };
+        // Lock, when nothing would lock, is what happens then: nothing.
+        let at = |x: &str| lid.iter().position(|o| *o == x);
+        at(c).or_else(|| at("nothing")).map_or(0, |i| i as i32)
+    };
+    v.lid_options = model(
+        lid.iter()
+            .map(|c| {
+                s(match *c {
+                    "suspend" => "Suspend",
+                    "lock" => "Lock",
+                    _ => "Nothing",
+                })
+            })
+            .collect(),
+    );
+    v.lid_battery = lid_pick(&state.lid_battery, lid_choice(&logind.lid));
+    v.lid_plugged = lid_pick(&state.lid_plugged, lid_choice(&logind.lid_external_power));
+    v.lid_external = lid_pick(&state.lid_external, lid_choice(&logind.lid_docked));
     v.power_key = pick(&state.power_key, key_choice(&logind.power_key), &KEY);
     let chosen_lid = !state.lid_battery.is_empty();
     let chosen_key = !state.power_key.is_empty();
@@ -793,7 +907,7 @@ mod tests {
         assert!(!alive(child.id()));
         let _ = child.wait();
     }
-    use lituus_power::{Battery, ChargeLimit, DeviceBattery, Logind, Profiles};
+    use lituus_power::{Battery, Charge, ChargeLimit, DeviceBattery, Logind, Profiles};
     use slint::Model;
 
     fn laptop() -> Snapshot {
@@ -803,7 +917,7 @@ mod tests {
                 available: vec!["power-saver".into(), "balanced".into(), "performance".into()],
                 degraded: String::new(),
             }),
-            battery: Some(Battery {
+            batteries: vec![Battery {
                 path: "/bat".into(),
                 name: "BAT0".into(),
                 percent: 64.0,
@@ -815,6 +929,12 @@ mod tests {
                 cycles: Some(312),
                 charge_limit: Some(ChargeLimit { enabled: true, end: 80 }),
                 ..Battery::default()
+            }],
+            charge: Some(Charge {
+                percent: 64.0,
+                state: BatteryState::Charging,
+                time_to_full: 7800,
+                ..Charge::default()
             }),
             devices: vec![DeviceBattery {
                 name: "MX Master 3S".into(),
@@ -837,7 +957,7 @@ mod tests {
 
     #[test]
     fn a_laptop_shows_its_battery_profile_devices_and_lid() {
-        let state = State { snapshot: Some(laptop()), ..State::default() };
+        let state = State { snapshot: Some(laptop()), lockers: vec!["hyprlock".into()], ..State::default() };
         let v = view(&state);
         assert_eq!((v.hero.name.as_str(), v.hero.meta.as_str()), ("64 %", "Charging · 2 h 10 min to full"));
         assert_eq!(v.hero.detail, "BAT0 · health 91 %");
@@ -846,7 +966,9 @@ mod tests {
             v.profiles.iter().map(|p| p.to_string()).collect::<Vec<_>>(),
             ["Power saver", "Balanced", "Performance"]
         );
-        assert_eq!(v.health, "91 % · 52.1 of 57 Wh");
+        let stats: Vec<(String, String)> =
+            v.battery_stats.iter().map(|r| (r.label.to_string(), r.value.to_string())).collect();
+        assert_eq!(stats, [("Health".into(), "91 % · 52.1 of 57 Wh".into()), ("Charge cycles".into(), "312".into())]);
         assert!(v.has_charge_limit && v.charge_limit);
         assert_eq!(v.charge_limit_label, "Limit charging to 80 %");
         assert_eq!(v.devices.row_count(), 1);
@@ -858,7 +980,8 @@ mod tests {
     #[test]
     fn a_desktop_shows_the_mains_and_the_profile() {
         let mut snap = laptop();
-        snap.battery = None;
+        snap.batteries.clear();
+        snap.charge = None;
         snap.lid = false;
         let state = State { snapshot: Some(snap), ..State::default() };
         let v = view(&state);
@@ -871,7 +994,8 @@ mod tests {
     fn missing_power_services_are_said_and_greyed_out() {
         // No UPower: not "No battery · desktop", which a laptop isn't.
         let mut snap = laptop();
-        snap.battery = None;
+        snap.batteries.clear();
+        snap.charge = None;
         snap.devices.clear();
         snap.upower = false;
         let state = State { snapshot: Some(snap.clone()), ..State::default() };
@@ -926,7 +1050,7 @@ mod tests {
         assert_eq!(owner, Owner::Theirs, "a file that can't be opened is still the user's file");
         let (owner, idle) = idle_from(Err(std::io::Error::from(std::io::ErrorKind::NotFound)));
         assert_eq!(owner, Owner::Missing);
-        assert_eq!(idle.locker, "hyprlock");
+        assert_eq!(idle, Idle::default(), "no file: the lock screen is the first one installed (`lockable`)");
         // Lituus's own, also one an earlier version wrote (its first line said where the copy was).
         let old = "# Written by Lituus (Power). Lituus rewrites this file; your own copy is hypridle.conf.bak.\n";
         assert_eq!(idle_from(Ok(old.into())).0, Owner::Ours);
@@ -944,6 +1068,108 @@ mod tests {
         assert!(v.sub.contains("the screens turn off after 330 s"), "{}", v.sub);
         let lit = view(&State { backlight: true, ..state });
         assert!(lit.sub.contains("the screens dim after 150 s"), "{}", lit.sub);
+    }
+
+    /// A ThinkPad's two batteries: the charge is both together, each one's shown, and the
+    /// charge limit goes on or off on both (R7-6).
+    #[test]
+    fn two_batteries_show_their_charge_together_and_both_are_limited() {
+        let (tx, rx) = channel();
+        let mut snap = laptop();
+        let bat0 = Battery {
+            path: "/bat0".into(),
+            name: "BAT0".into(),
+            percent: 100.0,
+            health: 95.0,
+            charge_limit: Some(ChargeLimit { enabled: true, end: 80 }),
+            ..Battery::default()
+        };
+        let bat1 = Battery {
+            path: "/bat1".into(),
+            name: "BAT1".into(),
+            percent: 10.0,
+            health: 85.0,
+            charge_limit: Some(ChargeLimit { enabled: false, end: 80 }),
+            ..Battery::default()
+        };
+        snap.batteries = vec![bat0, bat1];
+        snap.charge = Some(Charge { percent: 32.0, state: BatteryState::Discharging, ..Charge::default() });
+        let mut state = State { snapshot: Some(snap), commands: Some(tx), ..State::default() };
+        let v = view(&state);
+        assert_eq!((v.hero.name.as_str(), v.hero.detail.as_str()), ("32 %", "BAT0 100 % · BAT1 10 %"));
+        assert_eq!(status(&state), "32%");
+        let labels: Vec<String> = v.battery_stats.iter().map(|r| r.label.to_string()).collect();
+        assert_eq!(labels, ["Health of BAT0", "Charge cycles of BAT0", "Health of BAT1", "Charge cycles of BAT1"]);
+        // On for one only: off, and turning it on turns it on for both.
+        assert!(v.has_charge_limit && !v.charge_limit);
+        act(None, &mut state, "charge-limit", 0);
+        assert_eq!(rx.try_recv(), Ok(Command::ChargeLimit(vec!["/bat0".into(), "/bat1".into()], true)));
+    }
+
+    /// The battery's state says nothing of the mains (Unknown at a charge limit): whether it's on
+    /// battery is UPower's OnBattery (R8-9).
+    #[test]
+    fn an_unknown_state_says_plugged_in_or_on_battery_as_upower_does() {
+        let mut snap = laptop();
+        snap.charge = Some(Charge { percent: 80.0, state: BatteryState::Unknown, ..Charge::default() });
+        let state = State { snapshot: Some(snap.clone()), ..State::default() };
+        assert_eq!(view(&state).hero.meta, "Plugged in");
+        snap.on_battery = true;
+        let state = State { snapshot: Some(snap), ..State::default() };
+        assert_eq!(view(&state).hero.meta, "On battery");
+    }
+
+    /// Without a lock screen nothing offers to lock, a lock time already set isn't shown or
+    /// written again, and the lid has no Lock (R8-4). Someone else's file, or one that locks with
+    /// its own lock_cmd, may well lock.
+    #[test]
+    fn without_a_lock_screen_nothing_offers_to_lock() {
+        let idle = Idle { lock: Some(300), lock_before_sleep: true, ..Idle::default() };
+        let mut state = State {
+            hypridle: true,
+            idle: idle.clone(),
+            idle_owner: Owner::Ours,
+            snapshot: Some(laptop()),
+            ..State::default()
+        };
+        assert!(!state.can_lock());
+        let v = view(&state);
+        assert!(v.no_locker && !v.lock_before_sleep);
+        assert_eq!((v.lock, v.lock_text.as_str(), v.lock_with.as_str()), (0, "Never", "No lock screen installed"));
+        let options: Vec<String> = v.lid_options.iter().map(|o| o.to_string()).collect();
+        assert_eq!(options, ["Suspend", "Nothing"]);
+        // logind locks on the lid of this one: shown as Nothing, which is what happens.
+        state.snapshot.as_mut().unwrap().logind.as_mut().unwrap().lid = "lock".into();
+        assert_eq!(view(&state).lid_battery, 1);
+        // What's written has no lock at all.
+        let text = hypridle::write(&lockable(&state.lockers, idle.clone()), true);
+        assert!(!text.contains("lock"), "{text}");
+        // A lock screen installed: Lock again, with it.
+        state.lockers = vec!["swaylock".into()];
+        assert!(state.can_lock());
+        let v = view(&state);
+        assert!(!v.no_locker && v.lock_before_sleep);
+        assert_eq!(
+            (v.lock_text.as_str(), v.lock_with.as_str(), v.lid_options.row_count()),
+            ("After 5 min", "With swaylock", 3)
+        );
+        let text = hypridle::write(&lockable(&state.lockers, idle.clone()), true);
+        assert!(text.contains("lock_cmd = pidof swaylock || swaylock"), "{text}");
+        // Someone else's file isn't said to be unable to lock, nor is a file with its own lock_cmd.
+        let theirs = State { idle, idle_owner: Owner::Theirs, ..State::default() };
+        assert!(theirs.can_lock());
+        let own = hypridle::parse(&format!("{}\ngeneral {{\n lock_cmd = waylock\n}}\n", hypridle::HEADER));
+        let own = State { idle: own, idle_owner: Owner::Ours, ..State::default() };
+        assert!(own.can_lock());
+        assert_eq!(view(&own).lock_with, "With your own lock command");
+    }
+
+    /// A hypridle.conf that hibernates says so in its row (R7-5).
+    #[test]
+    fn a_file_that_hibernates_says_hibernate() {
+        let idle = hypridle::parse("listener {\n timeout = 1800\n on-timeout = systemctl hibernate\n}\n");
+        let v = view(&State { idle, idle_owner: Owner::Theirs, ..State::default() });
+        assert_eq!((v.sleep_label.as_str(), v.suspend_text.as_str()), ("Hibernate", "After 30 min"));
     }
 
     #[test]

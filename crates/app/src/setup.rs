@@ -136,7 +136,7 @@ fn steps() -> Vec<SetupStep> {
             title: "Lituus manages hypridle.conf".into(),
             text: if needed {
                 format!(
-                    "For the Power page's idle times and lock screen: Lituus writes its own with the same times. Yours is kept as {backup}."
+                    "For the Power page's idle times and lock screen: Lituus writes its own, which does what yours does. Yours is kept as {backup}."
                 )
             } else {
                 "The Power page's idle times and lock screen are Lituus's to change.".to_owned()
