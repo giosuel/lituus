@@ -4702,14 +4702,14 @@ mod tests {
         assert_eq!(*acts.borrow(), ["profile 2"]);
         // The dotfiles' hypridle.conf, and Hyprland not loading Lituus's file: the same Set up…
         // in the idle card and above the page.
-        state.idle_file = true;
+        state.idle_owner = lituus_fs::Owner::Theirs;
         state.not_loaded = true;
         window.set_power(super::power::view(&state));
         let setups = ElementHandle::find_by_accessible_label(&window, "Set up…")
             .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
             .count();
         assert_eq!(setups, 2);
-        state.idle_file = false;
+        state.idle_owner = lituus_fs::Owner::Missing;
         state.not_loaded = false;
         // A desktop has no lid and no battery card.
         state.snapshot.as_mut().unwrap().batteries.clear();

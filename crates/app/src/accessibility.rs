@@ -40,7 +40,11 @@ impl Default for Choices {
 #[derive(Default)]
 pub struct State {
     pub loaded: bool,
+    /// As saved (config.toml and Lituus's file), with what gsettings has now.
     pub choices: Choices,
+    /// Hyprland's zoom now, when the keys (Super =, Super -) made it other than the one saved:
+    /// the page shows it, but never saves it.
+    pub live_zoom: Option<f64>,
     /// gsettings is there.
     pub gsettings: bool,
     pub orca: bool,
@@ -118,6 +122,18 @@ pub fn follow_text_size(weak: slint::Weak<MainWindow>) {
     });
 }
 
+/// What the page reads when it opens.
+pub struct Read {
+    /// config.toml's choices, with what gsettings has now (a change made elsewhere shows up).
+    pub choices: Choices,
+    pub gsettings: bool,
+    /// Hyprland's zoom now.
+    pub live_zoom: Option<f64>,
+    pub orca: bool,
+    pub reader: bool,
+    pub not_loaded: bool,
+}
+
 /// Reads the page on a thread: gsettings's keys, the zoom Hyprland has now, Orca.
 pub fn spawn(weak: slint::Weak<MainWindow>) {
     std::thread::spawn(move || {
@@ -136,32 +152,43 @@ pub fn spawn(weak: slint::Weak<MainWindow>) {
             choices.contrast = gsettings_get(A11Y, "high-contrast").as_deref() == Some("true");
             choices.reduce_motion = gsettings_get(INTERFACE, "enable-animations").as_deref() == Some("false");
         }
-        if let Some(z) = live_zoom() {
-            choices.zoom = z;
-        }
-        let orca = crate::power::installed("orca");
-        let reader = !crate::power::pids("orca").is_empty();
-        let not_loaded = crate::setup::not_loaded();
         if write_keys(&crate::setup::file(), &choices, crate::setup::command())
             && let Ok(hypr) = lituus_hypr::Hyprland::from_env()
         {
             let _ = hypr.request("reload");
         }
+        // After the keys were written: Hyprland has read the file again.
+        let read = Read {
+            choices,
+            gsettings,
+            live_zoom: live_zoom(),
+            orca: crate::power::installed("orca"),
+            reader: !crate::power::pids("orca").is_empty(),
+            not_loaded: crate::setup::not_loaded(),
+        };
         let w = weak.clone();
-        let _ = weak.upgrade_in_event_loop(move |_| {
-            update(&w, |app| {
-                let state = &mut app.access;
-                state.choices = choices;
-                state.gsettings = gsettings;
-                state.orca = orca;
-                state.reader = reader;
-                state.not_loaded = not_loaded;
-                state.loaded = true;
-                // Read again: a note from before (Orca missing) may no longer hold.
-                state.error = None;
-            })
-        });
+        let _ = weak.upgrade_in_event_loop(move |_| update(&w, |app| loaded(&mut app.access, read)));
     });
+}
+
+/// The page read. The zoom it saves stays config.toml's: Hyprland's, when the keys made it
+/// another, only shows (`live_zoom`). Taken for the page's own, it was saved with the next
+/// change of anything else on the page, though a zoom from the keys isn't saved.
+fn loaded(state: &mut State, read: Read) {
+    state.live_zoom = read.live_zoom.filter(|z| zoom_text(*z) != zoom_text(read.choices.zoom));
+    state.choices = read.choices;
+    state.gsettings = read.gsettings;
+    state.orca = read.orca;
+    state.reader = read.reader;
+    state.not_loaded = read.not_loaded;
+    state.loaded = true;
+    // Read again: a note from before (Orca missing) may no longer hold.
+    state.error = None;
+}
+
+/// The zoom the page shows: Hyprland's from the keys, else the one saved.
+fn shown_zoom(state: &State) -> f64 {
+    state.live_zoom.unwrap_or(state.choices.zoom)
 }
 
 /// The page's keys (Super =, Super -, Super Alt S) go to Lituus's file as soon as Hyprland loads
@@ -343,15 +370,25 @@ fn apply(weak: &slint::Weak<MainWindow>, before: Choices, after: Choices, gsetti
             let _ = set_live_zoom(after.zoom);
         }
         let file = crate::setup::file();
-        if file.write_section(SECTION, &part(&after, file.lua, crate::setup::command())).is_err() {
+        let written = file.write_section(SECTION, &part(&after, file.lua, crate::setup::command())).is_ok();
+        if !written {
             errors.push("Couldn't save the change in Lituus's Hyprland file.");
         }
-        if !errors.is_empty() {
-            let text = errors.join(" ");
-            let w = weak.clone();
-            let _ = weak.upgrade_in_event_loop(move |_| update(&w, |app| app.access.error = Some(text)));
-        }
+        let w = weak.clone();
+        let _ = weak.upgrade_in_event_loop(move |_| update(&w, |app| applied(&mut app.access, written, &errors)));
     });
+}
+
+/// `apply` is done: `written`, Lituus's file was written, and Hyprland reads it again (when the
+/// file changes), and with it the zoom saved: a zoom from the keys is gone, and the page no longer
+/// shows it.
+fn applied(state: &mut State, written: bool, errors: &[&str]) {
+    if written {
+        state.live_zoom = None;
+    }
+    if !errors.is_empty() {
+        state.error = Some(errors.join(" "));
+    }
 }
 
 /// What a click on the page does: (verb, number).
@@ -369,9 +406,11 @@ pub fn act(weak: &slint::Weak<MainWindow>, state: &mut State, verb: &str, value:
         // Live at once; saved, and in Lituus's file, after the last move.
         "zoom" => {
             let z = (f64::from(value) * 10.0).round() / 10.0;
-            if z == before.zoom {
+            if z == shown_zoom(state) {
                 return;
             }
+            // Set on the page: saved, the keys' zoom no longer apart.
+            state.live_zoom = None;
             state.choices.zoom = z;
             std::thread::spawn(move || {
                 let _ = set_live_zoom(z);
@@ -422,7 +461,7 @@ fn s(text: impl AsRef<str>) -> SharedString {
 
 /// The sidebar's status.
 pub fn status(state: &State) -> String {
-    if state.choices.zoom > ZOOM_MIN {
+    if shown_zoom(state) > ZOOM_MIN {
         "zoom".into()
     } else if state.reader {
         "reader".into()
@@ -438,6 +477,7 @@ pub fn view(state: &State, appearance: &crate::appearance::State) -> AccessView 
         return v;
     }
     let c = &state.choices;
+    let zoom = shown_zoom(state);
     v.state = s("list");
     v.sub = s("Seeing, zoom and the screen reader");
     let mut on = Vec::new();
@@ -453,9 +493,9 @@ pub fn view(state: &State, appearance: &crate::appearance::State) -> AccessView 
     let on = on.join(" · ").to_lowercase();
     v.hero = HeroInfo {
         icon: s("access"),
-        name: s(if c.zoom > ZOOM_MIN { format!("Zoom {}×", zoom_text(c.zoom)) } else { "No zoom".into() }),
+        name: s(if zoom > ZOOM_MIN { format!("Zoom {}×", zoom_text(zoom)) } else { "No zoom".into() }),
         meta: s(if on.is_empty() { "Nothing turned on".to_owned() } else { capitalised(&on) }),
-        tone: s(if on.is_empty() && c.zoom <= ZOOM_MIN { "muted" } else { "accent" }),
+        tone: s(if on.is_empty() && zoom <= ZOOM_MIN { "muted" } else { "accent" }),
         detail: s(if state.reader { "screen reader on" } else { "screen reader off" }),
     };
     v.gsettings = state.gsettings;
@@ -463,8 +503,8 @@ pub fn view(state: &State, appearance: &crate::appearance::State) -> AccessView 
     v.text = TEXT_SIZES.iter().position(|t| *t == c.text).map_or(0, |i| i as i32);
     v.contrast = c.contrast;
     v.motion = c.reduce_motion;
-    v.zoom = c.zoom as f32;
-    v.zoom_text = s(format!("{}×", zoom_text(c.zoom)));
+    v.zoom = zoom as f32;
+    v.zoom_text = s(format!("{}×", zoom_text(zoom)));
     v.orca = state.orca;
     v.reader = state.reader;
     v.not_loaded = state.not_loaded;
@@ -563,6 +603,44 @@ mod tests {
         assert!(part.contains("Lituus x.AppImage' --zoom in") && !part.contains("\"lituus --zoom in"), "{part}");
         assert!(!write_keys(&file, &choices, "'/home/me/Lituus x.AppImage'"), "written once");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A zoom from the keys (Super =) shows on the page but isn't saved: the page took
+    /// Hyprland's zoom for its own when it opened, so the next change of anything else on it
+    /// (high contrast, say) wrote the keys' zoom to config.toml and Lituus's file, and Hyprland
+    /// started zoomed in from then on.
+    #[test]
+    fn the_keys_zoom_shows_but_isnt_saved() {
+        let read = |saved: f64, live: Option<f64>| Read {
+            choices: Choices { zoom: saved, ..Choices::default() },
+            gsettings: false,
+            live_zoom: live,
+            orca: false,
+            reader: false,
+            not_loaded: false,
+        };
+        let mut state = State::default();
+        loaded(&mut state, read(1.0, Some(2.0)));
+        // What the page writes with its next change is the zoom saved.
+        assert_eq!(state.choices.zoom, 1.0);
+        assert!(!part(&state.choices, true, "lituus").contains("zoom_factor"));
+        // What it shows is Hyprland's.
+        let v = view(&state, &crate::appearance::State::default());
+        assert_eq!(v.zoom_text, "2×");
+        assert_eq!(v.hero.name, "Zoom 2×");
+        assert_eq!(status(&state), "zoom");
+        // Hyprland at the zoom saved: nothing from the keys.
+        let mut same = State::default();
+        loaded(&mut same, read(1.5, Some(1.5)));
+        assert_eq!((same.choices.zoom, same.live_zoom), (1.5, None));
+        // Another change on the page wrote Lituus's file: Hyprland read it again, at the zoom
+        // saved, and the page says so. When the file couldn't be written, the keys' zoom stays.
+        applied(&mut state, false, &["Couldn't save the change in Lituus's Hyprland file."]);
+        assert_eq!(view(&state, &crate::appearance::State::default()).zoom_text, "2×");
+        assert!(state.error.is_some());
+        applied(&mut state, true, &[]);
+        assert_eq!(state.live_zoom, None);
+        assert_eq!(view(&state, &crate::appearance::State::default()).zoom_text, "1×");
     }
 
     #[test]

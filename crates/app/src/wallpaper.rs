@@ -486,10 +486,9 @@ fn set_for(state: &State, path: PathBuf) -> Set {
     }
 }
 
-/// hyprpaper.conf has blocks Lituus didn't write: it asks before writing them.
+/// hyprpaper.conf is someone else's (`lituus_fs::owner`): Lituus asks before writing its blocks.
 fn needs_takeover(state: &State) -> bool {
-    std::fs::read_to_string(lituus_wallpaper::hyprpaper_conf(&state.hypr_dir()))
-        .is_ok_and(|text| !text.contains(MARK) && !text.trim().is_empty())
+    lituus_fs::owner(&lituus_wallpaper::hyprpaper_conf(&state.hypr_dir()), MARK) == lituus_fs::Owner::Theirs
 }
 
 /// Sets pictures, at once and in turn, on a thread; with hyprpaper, hyprpaper.conf too (after
@@ -845,7 +844,7 @@ fn hyprpaper_splash(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, o
         // One that can't be read isn't taken for an empty one and written over.
         let old = lituus_fs::read_or_empty(&path).map_err(saved)?;
         let mut text = lituus_wallpaper::hyprpaper_with_splash(&old, on);
-        if !text.contains(MARK) {
+        if !lituus_fs::marked(&text, MARK) {
             text = format!("{MARK}\n{text}");
         }
         if let Some(dir) = path.parent() {
@@ -883,7 +882,7 @@ fn write_conf(path: &Path, entries: &[HyprpaperEntry]) -> std::io::Result<()> {
     // One that can't be read isn't taken for an empty one and written over.
     let old = lituus_fs::read_or_empty(path)?;
     let mut text = lituus_wallpaper::hyprpaper_conf_text(&old, entries);
-    if !text.contains(MARK) {
+    if !lituus_fs::marked(&text, MARK) {
         text = format!("{MARK}\n{text}");
     }
     if let Some(dir) = path.parent() {
@@ -892,25 +891,16 @@ fn write_conf(path: &Path, entries: &[HyprpaperEntry]) -> std::io::Result<()> {
     lituus_fs::write_atomic(path, text)
 }
 
-/// Where the user's hyprpaper.conf is kept before Lituus first writes it: hyprpaper.conf.bak, or
+/// The user's hyprpaper.conf kept before Lituus writes its first blocks: as hyprpaper.conf.bak, or
 /// .bak.1 and on when that's taken (by an earlier takeover's copy, or the user's own), as Set up…
-/// does with Hyprland's config.
-fn backup_path(conf: &Path) -> PathBuf {
-    (0u32..)
-        .map(|n| conf.with_extension(if n == 0 { "conf.bak".to_owned() } else { format!("conf.bak.{n}") }))
-        .find(|p| !p.exists())
-        .expect("a free name")
-}
-
-/// The user's hyprpaper.conf kept as `backup_path`, before Lituus writes its first blocks.
+/// does with Hyprland's config (`lituus_fs::backup_name`).
 fn take_over(state: &State) -> Result<(), String> {
     let path = lituus_wallpaper::hyprpaper_conf(&state.hypr_dir());
-    let backup = backup_path(&path);
-    let kept = |e: std::io::Error| {
-        format!("hyprpaper.conf couldn't be kept as {}: {e}.", backup.file_name().unwrap_or_default().display())
-    };
-    std::fs::copy(&path, &backup).map_err(kept)?;
+    let kept = |e: std::io::Error| format!("A copy of hyprpaper.conf couldn't be kept: {e}.");
+    // Read first: a file that can't be read gets no copy, so trying again doesn't leave one
+    // copy after another.
     let text = std::fs::read_to_string(&path).map_err(kept)?;
+    lituus_fs::back_up(&path).map_err(kept)?;
     lituus_fs::write_atomic(&path, format!("{MARK}\n{text}"))
         .map_err(|e| format!("hyprpaper.conf couldn't be saved: {e}."))
 }
@@ -1241,7 +1231,7 @@ pub fn view(state: &State) -> WallpaperView {
     v.message = s(state.message.clone().unwrap_or_default());
     v.takeover = state.takeover.is_some();
     if v.takeover {
-        let backup = backup_path(&lituus_wallpaper::hyprpaper_conf(&state.hypr_dir()));
+        let backup = lituus_fs::backup_name(&lituus_wallpaper::hyprpaper_conf(&state.hypr_dir()));
         v.takeover_backup = s(backup.file_name().unwrap_or_default().to_string_lossy());
     }
     v.hyprpaper = state.program() == Some(Program::Hyprpaper);
