@@ -76,7 +76,7 @@ fn not_running(name: &str) -> bool {
 }
 
 /// The D-Bus error name of a method call that failed, if it's one.
-fn error_name(error: &zbus::Error) -> Option<String> {
+pub(crate) fn error_name(error: &zbus::Error) -> Option<String> {
     match error {
         zbus::Error::MethodError(name, _, _) => Some(name.to_string()),
         zbus::Error::FDO(fdo) => Some(fdo.name().to_string()),

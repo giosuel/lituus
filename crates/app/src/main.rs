@@ -31,6 +31,7 @@ mod notify;
 mod openconnect;
 mod openvpn;
 mod palette;
+mod polkit;
 mod portal;
 mod power;
 mod printers;
@@ -127,6 +128,8 @@ pub enum Confirmed {
     Displays(&'static str, String),
     /// Removing a printer (its queue's name).
     Printer(String),
+    /// Removing an app the user added (its desktop file's id).
+    App(String),
 }
 
 /// The password dialog's three forms.
@@ -361,8 +364,6 @@ fn main() -> Result<(), slint::PlatformError> {
             app.tray.is_some() && app.settings.keep_running
         });
         if !background && !in_tray {
-            // The countdown after Apply ends with Lituus: the old display settings go back first.
-            APP.with(|app| displays::revert_on_quit(&mut app.borrow_mut().displays));
             let _ = slint::quit_event_loop();
         }
         slint::CloseRequestResponse::HideWindow
@@ -389,7 +390,11 @@ fn main() -> Result<(), slint::PlatformError> {
     sound::spawn(window.as_weak());
     {
         let config = config::load(&config::path());
-        APP.with(|app| power::read_files(&mut app.borrow_mut().power, &config));
+        APP.with(|app| {
+            let power = &mut app.borrow_mut().power;
+            power::read_files(power, &config);
+            power::rewrite_stale_binds(power, &setup::file(), setup::command());
+        });
         APP.with(|app| {
             let night = &mut app.borrow_mut().night;
             night::read(night, &config.night_light);
@@ -400,7 +405,8 @@ fn main() -> Result<(), slint::PlatformError> {
     power::spawn(window.as_weak());
     appearance::spawn(window.as_weak());
     datetime::spawn(window.as_weak());
-    datetime::spawn_clock(window.as_weak());
+    datetime::spawn_watch(window.as_weak());
+    datetime::start_clock(window.as_weak());
     let (printer_commands, printer_receiver) = tokio::sync::mpsc::unbounded_channel();
     APP.with(|app| app.borrow_mut().printers.commands = Some(printer_commands.clone()));
     printers::spawn(window.as_weak(), printer_commands, printer_receiver);
@@ -449,10 +455,44 @@ fn main() -> Result<(), slint::PlatformError> {
     } else if !background {
         window.show()?;
     }
+    quit_on_signals();
     let quit = slint::run_event_loop_until_quit();
+    // The countdown after Apply ends with Lituus, however it quits (closing the window, the
+    // tray's Quit, a signal): the old display settings go back first.
+    APP.with(|app| displays::revert_on_quit(&mut app.borrow_mut().displays));
     stop_counting_traffic();
     APP.with(|app| night::quitting(&app.borrow().night));
     quit
+}
+
+/// Logging out or `systemctl --user stop` (SIGTERM) and Ctrl+C (SIGINT) quit as the tray's Quit
+/// does, so what quitting puts back is put back: the display settings waiting for Keep, and
+/// NetworkManager's traffic counting, which otherwise goes on for the device until it restarts.
+/// A second signal ends Lituus at once, in case the first can't.
+fn quit_on_signals() {
+    use tokio::signal::unix::{SignalKind, signal};
+    std::thread::spawn(|| {
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+        runtime.block_on(async {
+            let (Ok(mut term), Ok(mut int)) = (signal(SignalKind::terminate()), signal(SignalKind::interrupt())) else {
+                return;
+            };
+            let mut asked = false;
+            loop {
+                let code = tokio::select! {
+                    _ = term.recv() => 143,
+                    _ = int.recv() => 130,
+                };
+                if asked {
+                    std::process::exit(code);
+                }
+                asked = true;
+                let _ = slint::invoke_from_event_loop(|| {
+                    let _ = slint::quit_event_loop();
+                });
+            }
+        });
+    });
 }
 
 /// What another start asked for (see instance.rs).
@@ -583,26 +623,7 @@ fn on_tray(window: &MainWindow, event: tray::Event) {
     match event {
         tray::Event::Activate => toggle_quick(window),
         tray::Event::Connect(id) | tray::Event::Toggle(id) => {
-            update(&weak, |app| {
-                let Some(snap) = &app.snapshot else { return };
-                let q = quick::build(Some(snap), app.quick.airplane, &app.signing_in);
-                let page = if id.starts_with("wifi:") { "wifi" } else { "vpn" };
-                let action = if id.starts_with("wifi:") {
-                    if q.networks.iter().any(|n| n.id == id && n.active) {
-                        return;
-                    }
-                    "connect"
-                } else if id.strip_prefix("conn:").is_some_and(|uuid| app.signing_in.iter().any(|u| u == uuid)) {
-                    "cancel-sign-in"
-                } else if q.vpns.iter().any(|v| v.id == id && v.on) {
-                    "disconnect"
-                } else {
-                    "connect"
-                };
-                go(app, page);
-                app.ui.selected = Some(id);
-                act(app, action);
-            });
+            update(&weak, |app| quick_act(app, &id));
             // A password to type, or something to confirm: that's the window's job.
             if APP.with(|app| {
                 let app = app.borrow();
@@ -628,6 +649,34 @@ fn on_tray(window: &MainWindow, event: tray::Event) {
         tray::Event::Quit => {
             let _ = slint::quit_event_loop();
         }
+    }
+}
+
+/// A network's or a VPN's row in the tray menu or the quick popup: connect it, disconnect a VPN
+/// that's on, or cancel its sign-in. The window stays on its page, search and all; it goes to the
+/// row only for what it has to show: a password to type, or something to confirm.
+fn quick_act(app: &mut App, id: &str) {
+    let Some(snap) = &app.snapshot else { return };
+    let q = quick::build(Some(snap), app.quick.airplane, &app.signing_in);
+    let wifi = id.starts_with("wifi:");
+    let action = if wifi {
+        if q.networks.iter().any(|n| n.id == id && n.active) {
+            return;
+        }
+        "connect"
+    } else if id.strip_prefix("conn:").is_some_and(|uuid| app.signing_in.iter().any(|u| u == uuid)) {
+        "cancel-sign-in"
+    } else if q.vpns.iter().any(|v| v.id == id && v.on) {
+        "disconnect"
+    } else {
+        "connect"
+    };
+    act_on(app, id, action);
+    if app.dialog.is_some() || app.confirm.is_some() {
+        let attempt = app.attempt.clone();
+        go(app, if wifi { "wifi" } else { "vpn" });
+        app.ui.selected = Some(id.to_owned());
+        app.attempt = attempt;
     }
 }
 
@@ -687,11 +736,7 @@ fn toggle_quick(window: &MainWindow) {
                     && APP.with(|app| app.borrow().quick.networks.iter().any(|n| n.id == id.as_str() && n.active))
                 {
                     // The connected network: Disconnect, as in its details.
-                    update(&main, |app| {
-                        go(app, "wifi");
-                        app.ui.selected = Some(id.to_string());
-                        act(app, "disconnect");
-                    });
+                    update(&main, |app| act_on(app, &id, "disconnect"));
                 } else if id.starts_with("wifi:") {
                     on_tray(&window, tray::Event::Connect(id.into()));
                 } else {
@@ -1089,7 +1134,7 @@ fn connect_callbacks(window: &MainWindow) {
         update(&weak, |app| match verb.as_str() {
             "cancel" => app.files.send(files::Command::Cancel),
             "hide" => {
-                if app.files.sending.as_ref().is_some_and(|s| s.transfers.iter().all(lituus_bt::Transfer::done)) {
+                if app.files.sending.as_ref().is_some_and(|s| !s.running()) {
                     app.files.sending = None;
                 } else {
                     app.files.hidden = true;
@@ -1131,7 +1176,21 @@ fn connect_callbacks(window: &MainWindow) {
     let weak = window.as_weak();
     window.on_apps_act(move |verb, arg| {
         let w = weak.clone();
-        update(&weak, |app| apps::act(&w, &mut app.apps, &verb, &arg))
+        update(&weak, |app| {
+            if verb == "remove" {
+                if let Some((title, text, id)) = apps::remove_question(&app.apps) {
+                    app.confirm = Some(Confirm {
+                        title,
+                        text,
+                        button: "Remove".into(),
+                        destructive: true,
+                        then: Confirmed::App(id),
+                    });
+                }
+            } else {
+                apps::act(&w, &mut app.apps, &verb, &arg);
+            }
+        })
     });
     let weak = window.as_weak();
     window.on_default_apps_act(move |verb, arg| {
@@ -1354,25 +1413,27 @@ fn connect_callbacks(window: &MainWindow) {
     });
     let weak = window.as_weak();
     window.on_hostname_clicked(move || {
-        let Some(window) = weak.upgrade() else { return };
-        let (hostname, pretty) = APP.with(|app| {
-            let app = app.borrow();
-            let info = app.system.info.as_ref();
-            let from_nm = app.snapshot.as_ref().map(|s| s.hostname.clone()).unwrap_or_default();
-            let hostname = info.map(|i| i.network.clone()).filter(|n| !n.is_empty()).unwrap_or(from_nm);
-            let pretty = info.map(|i| i.pretty.clone()).unwrap_or_default();
-            (hostname, pretty)
-        });
-        // A network name that isn't what the name suggests was chosen: it's kept.
-        let chosen = hostnamed::chosen_apart(&pretty, &hostname);
-        window.set_hostname_name_input(if pretty.is_empty() { hostname.clone() } else { pretty }.into());
-        window.set_hostname_input(hostname.into());
-        update(&weak, |app| {
-            app.hostname_open = true;
-            app.hostname_error.clear();
-            app.hostname_saving = false;
-            app.hostname_failure.clear();
-            app.hostname_edited = chosen;
+        // The names as they are now, read when the dialog opens: the System page's aren't read yet
+        // from Ctrl K or with F2 while the page loads, or are old (renamed elsewhere since), and
+        // Save writes both.
+        let weak = weak.clone();
+        std::thread::spawn(move || {
+            let (pretty, network) = system::names(std::path::Path::new("/"));
+            let w = weak.clone();
+            let _ = weak.upgrade_in_event_loop(move |window| {
+                let from_nm =
+                    APP.with(|app| app.borrow().snapshot.as_ref().map(|s| s.hostname.clone()).unwrap_or_default());
+                let (name, network, chosen) = hostnamed::rename_fields(&pretty, &network, &from_nm);
+                window.set_hostname_name_input(name.into());
+                window.set_hostname_input(network.into());
+                update(&w, |app| {
+                    app.hostname_open = true;
+                    app.hostname_error.clear();
+                    app.hostname_saving = false;
+                    app.hostname_failure.clear();
+                    app.hostname_edited = chosen;
+                });
+            });
         });
     });
     let weak = window.as_weak();
@@ -1444,6 +1505,7 @@ fn connect_callbacks(window: &MainWindow) {
             }
             Some(Confirmed::Displays(verb, name)) => displays::confirmed(&mut app.displays, verb, &name),
             Some(Confirmed::Printer(name)) => printers::remove(&mut app.printers, name),
+            Some(Confirmed::App(id)) => apps::act(&weak, &mut app.apps, "fix", &format!("{id}\u{1f}remove")),
             None => {}
         })
     });
@@ -1521,7 +1583,12 @@ fn go(app: &mut App, id: &str) {
         Some(view::Page::Appearance) => app.appearance.reread = true,
         Some(view::Page::DateLanguage) => app.date.reread = true,
         Some(view::Page::Printers) => app.printers.reread = true,
-        Some(view::Page::Accessibility) => app.access.reread = true,
+        // Its Cursor size is Appearance's: the look is read again too, not left as it was when
+        // Lituus started (R7-1).
+        Some(view::Page::Accessibility) => {
+            app.access.reread = true;
+            app.appearance.reread = true;
+        }
         Some(view::Page::NightLight) => night::read(&mut app.night, &config::load(&config::path()).night_light),
         _ => {}
     }
@@ -1649,7 +1716,14 @@ fn accept_dialog(app: &mut App, (name, security, password, storage, autoconnect)
 
 /// A details button (or Enter, for "connect") on the selected row.
 fn act(app: &mut App, action: &str) {
-    let (Some(snapshot), Some(selected)) = (app.snapshot.as_ref(), app.ui.selected.as_deref()) else { return };
+    if let Some(selected) = app.ui.selected.clone() {
+        act_on(app, &selected, action);
+    }
+}
+
+/// `act` on row `selected`, which needn't be on the page shown (the quick popup's rows).
+fn act_on(app: &mut App, selected: &str, action: &str) {
+    let Some(snapshot) = app.snapshot.as_ref() else { return };
     // Its sign-in window is open: Enter, the popup and the tray don't open a second one.
     if action == "connect"
         && selected.strip_prefix("conn:").is_some_and(|uuid| app.signing_in.iter().any(|u| u == uuid))
@@ -2511,6 +2585,16 @@ async fn tell_keyring(weak: slint::Weak<MainWindow>, keyrings: secrets::Keyrings
     });
 }
 
+/// Opens the editor and brings the window up for it. The editor opens later than the click that
+/// asked for it (after a round trip to NetworkManager), so an Enterprise network chosen in the tray
+/// menu or the quick popup would otherwise wait in the hidden window.
+fn open_editor(window: &MainWindow, open: impl FnOnce(&mut App)) {
+    APP.with(|app| open(&mut app.borrow_mut()));
+    hide_quick();
+    show_for_question(window);
+    render(window);
+}
+
 /// Brings the window up for a question only the user can answer (a Wi-Fi password, pairing a
 /// device, a file a device sends). Started in the background, or closed to the tray, nobody would
 /// see it, and what's waiting for the answer gives up.
@@ -2612,20 +2696,17 @@ async fn run(
             let zones = client.firewall_zones().await;
             let (path, new) = (connection.clone(), *new);
             let _ = weak.upgrade_in_event_loop(move |window| {
-                APP.with(|app| editing::open(&mut app.borrow_mut(), path, settings, zones, new, extras));
-                render(&window);
+                open_editor(&window, |app| editing::open(app, path, settings, zones, new, extras));
             });
             return Ok(None);
         }
         NewEnterprise { ssid, suite_b } => {
-            let settings = editor::enterprise_settings(ssid, *suite_b, &secrets::new_uuid());
             let zones = client.firewall_zones().await;
+            let (ssid, suite_b) = (ssid.clone(), *suite_b);
             let _ = weak.upgrade_in_event_loop(move |window| {
-                // Like an imported file: new, but filled in already.
-                APP.with(|app| {
-                    editing::open(&mut app.borrow_mut(), None, settings, zones, None, editing::Extras::default())
-                });
-                render(&window);
+                // A new Wi-Fi connection, with the network's name and security filled in.
+                let form = editor::enterprise_form(&ssid, suite_b);
+                open_editor(&window, |app| editing::open_new(app, editor::Kind::Wifi, form, zones));
             });
             return Ok(None);
         }
@@ -2678,10 +2759,9 @@ async fn run(
             }
             return Ok(None);
         }
-        SaveConnection { path, settings, secret, reapply, ports } => {
+        SaveConnection { path, settings, keyring, reapply, ports } => {
             let result =
-                save_connection(client, keyrings, path.as_deref(), &settings.0, secret.as_ref(), reapply.as_ref())
-                    .await;
+                save_connection(client, keyrings, weak, path.as_deref(), &settings.0, keyring, reapply.as_ref()).await;
             let result = match (result, ports) {
                 (Ok((path, saved)), Some(plan)) => {
                     save_ports(client, &saved, plan).await.map(|added| (path, saved, added))
@@ -2875,7 +2955,7 @@ async fn run(
                     None => {
                         join.storage = lituus_nm::Storage::System;
                         let name = String::from_utf8_lossy(&join.ssid).into_owned();
-                        notice(weak, &no_keyring_note(&name));
+                        notice(weak, &no_keyring_note(&name, true));
                     }
                 }
             }
@@ -2996,9 +3076,10 @@ fn signing_in(weak: &slint::Weak<MainWindow>, uuid: String, on: bool) {
 const OPENVPN_MISSING: &str = "OpenVPN needs NetworkManager's OpenVPN plugin: networkmanager-openvpn on Arch, network-manager-openvpn on Debian and Ubuntu, NetworkManager-openvpn on Fedora. Install it, then try again.";
 
 /// "For me only" with no keyring answering: where the password went instead.
-fn no_keyring_note(network: &str) -> String {
+fn no_keyring_note(network: &str, yours_alone: bool) -> String {
+    let still = if yours_alone { " The connection is still yours alone." } else { "" };
     format!(
-        "No keyring answered, so NetworkManager keeps the password for {network}, readable by administrators. The connection is still yours alone."
+        "No keyring answered, so NetworkManager keeps the password for {network}, readable by administrators.{still}"
     )
 }
 
@@ -3104,12 +3185,9 @@ async fn import_file(client: &lituus_nm::Client, weak: &slint::Weak<MainWindow>)
     };
     let zones = client.firewall_zones().await;
     let _ = weak.upgrade_in_event_loop(move |window| {
-        APP.with(|app| {
-            // An OpenVPN file's certificates are on disk already: they go if it isn't saved.
-            let extras = editing::Extras { banner, import: (!looks_wireguard).then_some(uuid), ..Default::default() };
-            editing::open(&mut app.borrow_mut(), None, settings, zones, None, extras)
-        });
-        render(&window);
+        // An OpenVPN file's certificates are on disk already: they go if it isn't saved.
+        let extras = editing::Extras { banner, import: (!looks_wireguard).then_some(uuid), ..Default::default() };
+        open_editor(&window, |app| editing::open(app, None, settings, zones, None, extras));
     });
 }
 
@@ -3133,11 +3211,8 @@ async fn import_saml(client: &lituus_nm::Client, weak: &slint::Weak<MainWindow>,
         let banner = format!("Imported from openconnect-saml ({file})");
         let zones = client.firewall_zones().await;
         let _ = weak.upgrade_in_event_loop(move |window| {
-            APP.with(|app| {
-                let extras = editing::Extras { banner, ..Default::default() };
-                editing::open(&mut app.borrow_mut(), None, settings, zones, None, extras)
-            });
-            render(&window);
+            let extras = editing::Extras { banner, ..Default::default() };
+            open_editor(&window, |app| editing::open(app, None, settings, zones, None, extras));
         });
         return;
     }
@@ -3192,9 +3267,10 @@ async fn save_ports(
 async fn save_connection(
     client: &lituus_nm::Client,
     keyrings: &secrets::Keyrings,
+    weak: &slint::Weak<MainWindow>,
     path: Option<&str>,
     settings: &lituus_nm::Settings,
-    secret: Option<&editing::KeyringSecret>,
+    keyring: &secrets::KeyringChanges,
     reapply: Option<&(String, Option<String>)>,
 ) -> Result<(String, lituus_nm::Settings), String> {
     let explain = |e: lituus_nm::Error| {
@@ -3206,21 +3282,35 @@ async fn save_connection(
         other => format!("Couldn't save: {other}."),
     }
     };
-    if let Some((uuid, key, name, password)) = secret {
-        match keyrings.get().await {
-            Some(keyring) => {
-                let entry = lituus_keyring::Entry { uuid, setting: secrets::WIFI_SECURITY, key };
-                keyring
-                    .store(entry, name, password)
-                    .await
-                    .map_err(|e| format!("The keyring didn't take the password ({e})."))?;
-            }
-            None => return Err("No keyring is running for \"for me only\". Pick \"All users\" or start one.".into()),
+    let mut settings = settings.clone();
+    let mut changes = keyring.clone();
+    let text = |key: &str| {
+        settings.get("connection").and_then(|c| c.get(key)).and_then(|v| <&str>::try_from(&**v).ok()).map(str::to_owned)
+    };
+    let (uuid, name) = (text("uuid").unwrap_or_default(), text("id").unwrap_or_default());
+    let touched = !changes.store.is_empty() || !changes.handed_over.is_empty() || !changes.stale.is_empty();
+    let keyring = if touched { keyrings.get().await } else { None };
+    // What an agent keeps from now on goes to the keyring first, where NetworkManager asks for it
+    // when it connects, right after the save.
+    if let Some(keyring) = &keyring {
+        for (setting, key, value) in &changes.store {
+            let entry = lituus_keyring::Entry { uuid: &uuid, setting, key };
+            keyring
+                .store(entry, &name, value)
+                .await
+                .map_err(|e| format!("The keyring didn't take the password ({e})."))?;
         }
+    } else if changes.without_keyring(&mut settings) {
+        // No keyring: NetworkManager keeps it, as when joining a network (S1-8), and it's said.
+        let yours_alone = settings
+            .get("connection")
+            .and_then(|c| c.get("permissions"))
+            .and_then(|v| <Vec<String>>::try_from(v.try_clone().ok()?).ok())
+            .is_some_and(|p| !p.is_empty());
+        notice(weak, &no_keyring_note(&name, yours_alone));
     }
     let path = match path {
         Some(path) => {
-            let mut settings = settings.clone();
             // A new WireGuard private key replaces every saved secret: put the pre-shared keys
             // back with it. Without one, the update carries no secret and NetworkManager keeps
             // them all.
@@ -3238,8 +3328,18 @@ async fn save_connection(
             client.update(path, &settings).await.map_err(explain)?;
             path.to_owned()
         }
-        None => client.add(settings).await.map_err(explain)?,
+        None => client.add(&settings).await.map_err(explain)?,
     };
+    // What an agent kept before and doesn't now ("Ask each time", or NetworkManager keeps it)
+    // mustn't stay behind in the keyring, where it would still be found.
+    if let Some(keyring) = &keyring {
+        for (setting, key) in &changes.stale {
+            let entry = lituus_keyring::Entry { uuid: &uuid, setting, key };
+            if let Err(error) = keyring.forget(entry).await {
+                eprintln!("lituus: couldn't delete an old password of {name}: {error}");
+            }
+        }
+    }
     // Up already: apply it there too, or reconnect when that isn't possible.
     if let Some((_, Some(device))) = reapply
         && client.reapply(device).await.is_err()
@@ -3815,6 +3915,19 @@ mod tests {
         app.signing_in.clear();
         act(&mut app, "connect");
         assert!(matches!(commands.try_recv(), Ok(view::Command::Activate { .. })));
+    }
+
+    /// Connect in the quick popup or the tray leaves the window on its page, with what was typed
+    /// in its search: it moves to the row only for a password to type or something to confirm
+    /// (R8-2).
+    #[test]
+    fn the_popup_connects_without_moving_the_window() {
+        let (mut app, mut commands) = with_a_vpn();
+        app.ui = view::UiState { page: view::Page::Sound, ..Default::default() };
+        super::quick_act(&mut app, "conn:u-uzh");
+        assert_eq!(app.ui.page, view::Page::Sound);
+        assert!(matches!(commands.try_recv(), Ok(view::Command::Activate { .. })));
+        assert_eq!(app.attempt, Some(("conn:u-uzh".into(), "UZH VPN".into())), "a failure names its row");
     }
 
     /// A sign-in that fails after minutes is reported against its VPN, not the network joined
@@ -6194,6 +6307,37 @@ mod tests {
         drag(&window, &control(&window, "Firefox volume", AccessibleRole::Slider), 0.3, 0.8);
         let last = *got.borrow().last().expect("the press moves it");
         assert!(last > 0.7, "the drag stopped at {last} ({:?})", got.borrow());
+    }
+
+    /// The balance moves with the arrow keys and a screen reader's steps (a step off the centre
+    /// isn't snapped back to it), and a drag close to the centre lands on it (R5-5). A step up
+    /// leaves a volume above the sliders' top where it is, rather than lowering it (R5-9).
+    #[test]
+    fn the_balance_steps_and_a_step_up_never_lowers_the_volume() {
+        let window = window();
+        window.set_page("sound".into());
+        window.window().set_size(LogicalSize::new(2000.0, 1070.0));
+        window.set_sound(super::SoundView {
+            state: "list".into(),
+            outputs_names: super::model(vec![SharedString::from("Speakers")]),
+            output: 0,
+            out_volume: 1.2,
+            has_balance: true,
+            max: 1.0,
+            ..super::SoundView::default()
+        });
+        let acts = Rc::new(RefCell::new(Vec::<String>::new()));
+        let a = acts.clone();
+        window.on_sound_act(move |verb, _, v| a.borrow_mut().push(format!("{verb} {v:.2}")));
+        let balance = control(&window, "Balance", AccessibleRole::Slider);
+        balance.invoke_accessible_increment_action();
+        balance.invoke_accessible_decrement_action();
+        control(&window, "Output volume", AccessibleRole::Slider).invoke_accessible_increment_action();
+        assert_eq!(*acts.borrow(), ["balance 0.05", "balance -0.05", "out-volume 1.20"]);
+        acts.borrow_mut().clear();
+        // Just right of the centre.
+        drag(&window, &balance, 0.3, 0.51);
+        assert_eq!(acts.borrow().last().map(String::as_str), Some("balance 0.00"), "{:?}", acts.borrow());
     }
 
     /// The same for an app's slider in the quick popup: it keeps its rows from one render to the

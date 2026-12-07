@@ -517,6 +517,8 @@ export component Scroll inherits Rectangle {
     property <length> range: flick.content-height - flick.height;
     /// The content doesn't fit, so it scrolls (and the scrollbar shows).
     out property <bool> overflows: root.range > 0.5px;
+    /// Its top is in view: it isn't scrolled down.
+    out property <bool> at-top: flick.content-y >= -0.5px;
     // Content that got shorter (other details, say) stays at the bottom, not below it.
     changed range => { flick.content-y = max(flick.content-y, -max(0, root.range)); }
 

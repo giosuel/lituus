@@ -399,7 +399,7 @@ impl Worker {
         // answers for the first time since it was last asked (R1-8).
         if probe || (!r.not_running && !self.asked_running) {
             if probe {
-                self.agent = crate::datetime::agent_running();
+                self.agent = crate::polkit::agent_running();
             }
             let system = self.bus().await;
             self.admin = Admin::choose(&self.client, system.as_ref()).await;
@@ -473,7 +473,9 @@ async fn missing(printers: &[Printer]) -> HashSet<String> {
 
 fn problem(e: &Error, through_helper: bool) -> String {
     match e {
-        Error::NotAllowed(_) if through_helper => "The password wasn't given, so nothing changed.".into(),
+        // cups-pk-helper's refusal: polkit's error name, or its own text.
+        Error::NotAllowed(why) if through_helper => crate::polkit::refusal(why, "nothing changed")
+            .unwrap_or_else(|| crate::polkit::not_given("nothing changed")),
         Error::NotAllowed(_) => {
             "Only CUPS's administrators can change printers. With cups-pk-helper you can, with your password.".into()
         }
