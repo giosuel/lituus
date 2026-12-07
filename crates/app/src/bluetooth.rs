@@ -859,6 +859,7 @@ pub fn pair_dialog(prompt: &Prompt, device: Option<&Device>) -> BtPair {
     dialog
 }
 
+/// The page, while it's open.
 pub fn render(window: &MainWindow, app: &mut App) {
     let cards = app.sound.snapshot.as_ref().map(|s| s.cards.as_slice()).unwrap_or_default();
     let state = &mut app.bt;
@@ -866,6 +867,10 @@ pub fn render(window: &MainWindow, app: &mut App) {
     window.set_bt(page);
     state.row_ids = ids;
     state.selected = selected;
+}
+
+/// Pairing (asked about over whichever page is open) and the page's own dialogs.
+pub fn render_dialogs(window: &MainWindow, state: &mut State) {
     window.set_bt_pair_open(state.prompt.is_some());
     if let Some(prompt) = &state.prompt {
         window.set_bt_pair(pair_dialog(prompt, state.device(prompt.device())));

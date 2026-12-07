@@ -1607,14 +1607,13 @@ thread_local! {
     static DIRECTIONS_SHOWN: Rc<VecModel<SharedString>> = Rc::new(VecModel::default());
 }
 
+/// The page, while it's open.
 pub fn render(window: &MainWindow, state: &State) {
-    if window.get_page() == "shortcuts" {
-        let mut v = view(state);
-        v.rows = ROWS.with(|m| kept(m, &v.rows));
-        v.dialog.kinds = KINDS_SHOWN.with(|m| kept(m, &v.dialog.kinds));
-        v.dialog.directions = DIRECTIONS_SHOWN.with(|m| kept(m, &v.dialog.directions));
-        window.set_shortcuts(v);
-    }
+    let mut v = view(state);
+    v.rows = ROWS.with(|m| kept(m, &v.rows));
+    v.dialog.kinds = KINDS_SHOWN.with(|m| kept(m, &v.dialog.kinds));
+    v.dialog.directions = DIRECTIONS_SHOWN.with(|m| kept(m, &v.dialog.directions));
+    window.set_shortcuts(v);
 }
 
 #[cfg(test)]

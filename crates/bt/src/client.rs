@@ -129,7 +129,7 @@ impl Client {
     }
 
     /// The current snapshot, then a new one after every change BlueZ reports. Bursts of changes
-    /// give one snapshot. When BlueZ stops, the stream yields [`Error::NotRunning`], and continues
+    /// give one snapshot, and a snapshot equal to the last isn't given again. When BlueZ stops, the stream yields [`Error::NotRunning`], and continues
     /// once it's back.
     pub async fn watch(&self) -> Result<impl Stream<Item = Result<Snapshot, Error>> + Send + 'static, Error> {
         let from_bluez = MatchRule::builder().msg_type(MessageType::Signal).sender(BUS_NAME)?.build();
@@ -158,21 +158,37 @@ impl Client {
             .build();
         let signals = stream::select(changes, MessageStream::for_match_rule(owner, &self.conn, Some(16)).await?);
         let client = self.clone();
-        Ok(stream::unfold((client, Box::pin(signals), true), |(client, mut signals, first)| async move {
-            if !first {
-                // Wait for a change, then for the burst to end, but no longer than BURST:
-                // discovery near many devices never pauses, and would hold back every snapshot.
-                // A message or a stream error alike means "look again"; the end means the
-                // connection is gone.
-                let _ = signals.next().await?;
-                let end = tokio::time::Instant::now() + BURST;
-                while tokio::time::Instant::now() < end
-                    && let Ok(Some(_)) = tokio::time::timeout(QUIET, signals.next()).await
-                {}
-            }
-            let snapshot = client.snapshot().await;
-            Some((snapshot, (client, signals, false)))
-        }))
+        // The last snapshot given: one equal to it isn't given again (R3-8).
+        let last: Option<Snapshot> = None;
+        Ok(stream::unfold(
+            (client, Box::pin(signals), last, true),
+            |(client, mut signals, mut last, first)| async move {
+                let mut wait = !first;
+                loop {
+                    if wait {
+                        // Wait for a change, then for the burst to end, but no longer than BURST:
+                        // discovery near many devices never pauses, and would hold back every
+                        // snapshot. A message or a stream error alike means "look again"; the end
+                        // means the connection is gone.
+                        let _ = signals.next().await?;
+                        let end = tokio::time::Instant::now() + BURST;
+                        while tokio::time::Instant::now() < end
+                            && let Ok(Some(_)) = tokio::time::timeout(QUIET, signals.next()).await
+                        {
+                        }
+                    }
+                    wait = true;
+                    let snapshot = client.snapshot().await;
+                    match &snapshot {
+                        // Nothing that shows changed (a device's RSSI while it isn't listed).
+                        Ok(s) if last.as_ref() == Some(s) => continue,
+                        Ok(s) => last = Some(s.clone()),
+                        Err(_) => last = None,
+                    }
+                    return Some((snapshot, (client, signals, last, false)));
+                }
+            },
+        ))
     }
 
     /// Switches the adapter's radio on or off.
