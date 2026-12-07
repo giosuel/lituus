@@ -128,6 +128,8 @@ pub enum Confirmed {
     Displays(&'static str, String),
     /// Removing a printer (its queue's name).
     Printer(String),
+    /// Removing an app the user added (its desktop file's id).
+    App(String),
 }
 
 /// The password dialog's three forms.
@@ -1168,7 +1170,21 @@ fn connect_callbacks(window: &MainWindow) {
     let weak = window.as_weak();
     window.on_apps_act(move |verb, arg| {
         let w = weak.clone();
-        update(&weak, |app| apps::act(&w, &mut app.apps, &verb, &arg))
+        update(&weak, |app| {
+            if verb == "remove" {
+                if let Some((title, text, id)) = apps::remove_question(&app.apps) {
+                    app.confirm = Some(Confirm {
+                        title,
+                        text,
+                        button: "Remove".into(),
+                        destructive: true,
+                        then: Confirmed::App(id),
+                    });
+                }
+            } else {
+                apps::act(&w, &mut app.apps, &verb, &arg);
+            }
+        })
     });
     let weak = window.as_weak();
     window.on_default_apps_act(move |verb, arg| {
@@ -1484,6 +1500,7 @@ fn connect_callbacks(window: &MainWindow) {
             }
             Some(Confirmed::Displays(verb, name)) => displays::confirmed(&mut app.displays, verb, &name),
             Some(Confirmed::Printer(name)) => printers::remove(&weak, &mut app.printers, name),
+            Some(Confirmed::App(id)) => apps::act(&weak, &mut app.apps, "fix", &format!("{id}\u{1f}remove")),
             None => {}
         })
     });
