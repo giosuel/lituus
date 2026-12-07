@@ -202,6 +202,8 @@ struct App {
     tray: Option<tray::Handle>,
     /// The tray is being started (on a thread: it waits up to 5 s for a tray host).
     tray_starting: bool,
+    /// The theme's accent as last applied: the tray icon is painted in it.
+    accent: Option<theme::Rgb>,
     quick: quick::Quick,
     /// The popup was just made, and needs everything once.
     quick_new: bool,
@@ -595,10 +597,10 @@ fn apply_settings(window: &MainWindow, settings: Settings) {
             // was on the window's thread, again at each config change while the tray was
             // missing (C1-10).
             app.tray_starting = true;
-            let quick = app.quick.clone();
+            let (quick, accent) = (app.quick.clone(), app.accent);
             std::thread::spawn(move || {
                 let events = weak.clone();
-                let tray = tray::spawn(quick, move |event| {
+                let tray = tray::spawn(quick, accent, move |event| {
                     let _ = events.upgrade_in_event_loop(move |window| on_tray(&window, event));
                 });
                 let _ = weak.upgrade_in_event_loop(move |window| {
@@ -608,6 +610,10 @@ fn apply_settings(window: &MainWindow, settings: Settings) {
                         // Turned off meanwhile: dropping it ends it.
                         if app.settings.tray {
                             app.tray = tray;
+                        }
+                        // The theme changed meanwhile.
+                        if let (Some(tray), Some(accent)) = (&app.tray, app.accent) {
+                            tray.paint(accent);
                         }
                     });
                     // The tray's menu and the Settings page's line follow.
@@ -3802,6 +3808,13 @@ fn apply_theme(window: &MainWindow) {
         (app.palette, app.builtin, app.mode, app.gradient)
     });
     let p = palette.unwrap_or_else(|| theme::Palette::builtin(builtin, mode.dark(window.get_prefers_dark())));
+    APP.with(|app| {
+        let mut app = app.borrow_mut();
+        app.accent = Some(p.accent);
+        if let Some(tray) = &app.tray {
+            tray.paint(p.accent);
+        }
+    });
     set_theme(window.global::<Theme>(), &p);
     window.global::<Theme>().set_gradient(gradient);
     let scale = accessibility::TEXT_SCALE.get();
