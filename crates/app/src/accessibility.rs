@@ -313,11 +313,17 @@ fn set_reader(on: bool) {
 /// (Hyprland reads its config again when the file changes, so a slider being dragged writes it
 /// once, after the last move: see `act`.)
 fn apply(weak: &slint::Weak<MainWindow>, before: Choices, after: Choices, gsettings: bool) {
-    let path = crate::config::path();
-    let _ = crate::config::set(&path, "accessibility", "text", i64::from(after.text));
-    let _ = crate::config::set(&path, "accessibility", "contrast", after.contrast);
-    let _ = crate::config::set(&path, "accessibility", "reduce_motion", after.reduce_motion);
-    let _ = crate::config::set(&path, "accessibility", "zoom", after.zoom);
+    // One write of the file for the four.
+    let _ = crate::config::set_all(
+        &crate::config::path(),
+        "accessibility",
+        [
+            ("text", toml_edit::Value::from(i64::from(after.text))),
+            ("contrast", toml_edit::Value::from(after.contrast)),
+            ("reduce_motion", toml_edit::Value::from(after.reduce_motion)),
+            ("zoom", toml_edit::Value::from(after.zoom)),
+        ],
+    );
     let weak = weak.clone();
     std::thread::spawn(move || {
         let mut errors = Vec::new();

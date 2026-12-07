@@ -247,6 +247,46 @@ async fn watch_ignores_the_mocks_own_signals() {
     assert!(again.is_err(), "nothing changed, but the watch read everything again");
 }
 
+/// One access point's strength changed: the next snapshot has it, without reading the saved
+/// connections again; and a property set to what it was gives no snapshot at all (R3-8).
+#[tokio::test(flavor = "multi_thread")]
+async fn watch_reads_again_only_what_changed() {
+    use zbus::zvariant::{OwnedValue, Value};
+    let Some(bus) = Bus::start(true).await else { return };
+    let (wifi_path, home_5) = home_setup(&bus).await;
+    let client = Client::new(bus.connect().await);
+    let mut snapshots = Box::pin(client.watch().await.unwrap());
+    let first = snapshots.next().await.unwrap().unwrap();
+    let saved = first.connections[0].path.clone();
+    let strength = |s: &lituus_nm::Snapshot| {
+        let wifi = s.device(&wifi_path).unwrap().wifi.as_ref().unwrap();
+        wifi.access_points.iter().find(|a| a.path == home_5).unwrap().strength
+    };
+    assert_eq!(strength(&first), 78);
+    let () = bus.mock_at(&saved, "ClearCalls", &()).await;
+    let set_strength = |value: u8| {
+        let (bus, home_5) = (&bus, &home_5);
+        async move {
+            let () = bus
+                .mock(
+                    "SetProperty",
+                    &(home_5, "org.freedesktop.NetworkManager.AccessPoint", "Strength", Value::from(value)),
+                )
+                .await;
+        }
+    };
+    set_strength(40).await;
+    let next =
+        tokio::time::timeout(Duration::from_secs(5), snapshots.next()).await.expect("a new snapshot").unwrap().unwrap();
+    assert_eq!(strength(&next), 40);
+    let calls: Vec<(u64, String, Vec<OwnedValue>)> = bus.mock_at(&saved, "GetCalls", &()).await;
+    assert!(calls.is_empty(), "the saved connection was read again: {calls:?}");
+    // The same strength again: nothing to show.
+    set_strength(40).await;
+    let again = tokio::time::timeout(Duration::from_secs(2), snapshots.next()).await;
+    assert!(again.is_err(), "a snapshot equal to the last was given again");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn missing_network_manager_is_reported() {
     let Some(bus) = Bus::start(false).await else { return };

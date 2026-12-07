@@ -1503,18 +1503,18 @@ pub fn kept<T: Clone + PartialEq + 'static>(model: &Rc<VecModel<T>>, rows: &Mode
     ModelRc::from(model.clone())
 }
 
-pub fn render(window: &MainWindow, state: &mut State, bt: Option<&lituus_bt::Snapshot>) {
-    let page = window.get_page();
-    if page == "keyboard" {
-        let mut v = keyboard_view(state);
-        v.layouts = LAYOUTS.with(|m| kept(m, &v.layouts));
-        window.set_keyboard(v);
-    }
-    if page == "mouse" {
-        let mut v = mouse_view(state, bt.map(|b| b.devices.as_slice()).unwrap_or_default());
-        v.settings = SETTINGS.with(|m| kept(m, &v.settings));
-        window.set_mouse(v);
-    }
+/// The Keyboard page, while it's open.
+pub fn render_keyboard(window: &MainWindow, state: &mut State) {
+    let mut v = keyboard_view(state);
+    v.layouts = LAYOUTS.with(|m| kept(m, &v.layouts));
+    window.set_keyboard(v);
+}
+
+/// The Mouse page, while it's open.
+pub fn render_mouse(window: &MainWindow, state: &mut State, bt: Option<&lituus_bt::Snapshot>) {
+    let mut v = mouse_view(state, bt.map(|b| b.devices.as_slice()).unwrap_or_default());
+    v.settings = SETTINGS.with(|m| kept(m, &v.settings));
+    window.set_mouse(v);
 }
 
 #[cfg(test)]
