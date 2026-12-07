@@ -226,7 +226,7 @@ pub fn act(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, verb: &str
                 let _ = crate::config::set(&path, "power", key, value.as_str());
             }
             let file = crate::setup::file();
-            let text = binds(state, file.lua);
+            let text = binds(state, file.lua, crate::setup::command());
             if let Err(e) = file.write_section(SECTION, &text) {
                 state.error = Some(format!("Couldn't save the change: {e}."));
             } else if let Some(weak) = weak
@@ -394,8 +394,19 @@ pub(crate) fn pids(name: &str) -> Vec<u32> {
         .collect()
 }
 
-/// The lid's and the power button's binds, for Lituus's file.
-pub fn binds(state: &State, lua: bool) -> String {
+/// The lid's bind, written before, calls another Lituus (the AppImage was moved, the tarball
+/// unpacked elsewhere, or it was put on PATH since): written again for this one, from the
+/// choices in config.toml. Whether it was written.
+pub fn rewrite_stale_binds(state: &State, file: &lituus_hypr::ConfigFile, lituus: &str) -> bool {
+    let Some(old) = file.read_section(SECTION) else { return false };
+    old.contains(" --lid")
+        && !old.contains(&crate::setup::exec_text(file.lua, lituus, "--lid"))
+        && file.write_section(SECTION, &binds(state, file.lua, lituus)).is_ok()
+}
+
+/// The lid's and the power button's binds, for Lituus's file; `lituus` is how they start
+/// Lituus (setup::command).
+pub fn binds(state: &State, lua: bool, lituus: &str) -> String {
     // The header names the part, so the next write replaces it (lituus_hypr::with_section).
     let comment = if lua { "--" } else { "#" };
     let mut lines =
@@ -408,14 +419,14 @@ pub fn binds(state: &State, lua: bool) -> String {
                 lituus_hypr::lua_string(command)
             )
         } else {
-            format!("bindl = , {keys}, exec, {command}")
+            format!("bindl = , {keys}, exec, {}", lituus_hypr::hyprlang_text(command))
         });
     };
     if [&state.lid_battery, &state.lid_plugged, &state.lid_external]
         .iter()
         .any(|c| !c.is_empty() && c.as_str() != "nothing")
     {
-        bind("switch:on:Lid Switch", "lituus --lid");
+        bind("switch:on:Lid Switch", &format!("{lituus} --lid"));
     }
     match state.power_key.as_str() {
         "suspend" => bind("XF86PowerOff", "systemctl suspend"),
@@ -881,7 +892,7 @@ mod tests {
             power_key: "suspend".into(),
             ..State::default()
         };
-        let lua = binds(&state, true);
+        let lua = binds(&state, true, "lituus");
         assert!(
             lua.contains(r#"hl.bind("switch:on:Lid Switch", hl.dsp.exec_cmd("lituus --lid"), { locked = true })"#),
             "{lua}"
@@ -890,13 +901,13 @@ mod tests {
             lua.contains(r#"hl.bind("XF86PowerOff", hl.dsp.exec_cmd("systemctl suspend"), { locked = true })"#),
             "{lua}"
         );
-        let conf = binds(&state, false);
+        let conf = binds(&state, false, "lituus");
         assert!(conf.contains("bindl = , switch:on:Lid Switch, exec, lituus --lid"), "{conf}");
         assert!(conf.contains("bindl = , XF86PowerOff, exec, systemctl suspend"), "{conf}");
         // A second write replaces the first, in a file with other pages' parts.
         let file = "-- Written by Lituus (Input). Change it in Lituus.\nhl.config({ input = {} })\n";
         let once = lituus_hypr::with_section(file, SECTION, &lua);
-        let twice = lituus_hypr::with_section(&once, SECTION, &binds(&state, true));
+        let twice = lituus_hypr::with_section(&once, SECTION, &binds(&state, true, "lituus"));
         assert_eq!(once, twice);
         assert!(twice.contains("hl.config({ input = {} })"));
         // Nothing on every case: no bind at all.
@@ -907,7 +918,28 @@ mod tests {
             power_key: "nothing".into(),
             ..State::default()
         };
-        assert_eq!(binds(&none, true).lines().count(), 1);
+        assert_eq!(binds(&none, true, "lituus").lines().count(), 1);
+    }
+
+    /// The lid's bind follows Lituus when it moved, and is left alone otherwise (T-195).
+    #[test]
+    fn the_lid_bind_follows_lituus() {
+        let dir = std::env::temp_dir().join(format!("lituus-lid-bind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = State { lid_battery: "suspend".into(), ..State::default() };
+        for lua in [true, false] {
+            let file = lituus_hypr::ConfigFile::new(&dir, lua);
+            assert!(!rewrite_stale_binds(&state, &file, "lituus"), "nothing written yet");
+            file.write_section(SECTION, &binds(&state, lua, "/old/place/lituus")).unwrap();
+            assert!(!rewrite_stale_binds(&state, &file, "/old/place/lituus"), "already this one");
+            assert!(rewrite_stale_binds(&state, &file, "lituus"));
+            let part = file.read_section(SECTION).unwrap();
+            assert!(part.contains(&crate::setup::exec_text(lua, "lituus", "--lid")), "{part}");
+            assert!(!part.contains("/old/place"), "{part}");
+            assert!(!rewrite_stale_binds(&state, &file, "lituus"), "written once");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
