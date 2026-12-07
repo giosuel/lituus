@@ -86,7 +86,8 @@ mode is on.
 On Hyprland, the popup opens under the icon you clicked, and from a key in the corner by the bar.
 It closes on <kbd>Esc</kbd>, on another click on the icon, and when another window takes the
 focus once the pointer has been over it. With a Lua config Lituus places it itself; with
-hyprland.conf the rules on the [Hyprland](/guide/hyprland/) page do.
+hyprland.conf the rules on the [Hyprland](/guide/hyprland/) page do. It opens as tall as what it
+shows, and its lists scroll only when the screen is shorter than that.
 
 With a tray, closing the window keeps Lituus running there. Both can be turned off in
 [Settings](/guide/settings/).

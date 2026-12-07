@@ -105,7 +105,6 @@ windowrule = size 1200 760, match:class ^(ch\.giosuel\.Lituus)$, match:title ^(L
 windowrule = center on, match:class ^(ch\.giosuel\.Lituus)$, match:title ^(Lituus)$
 windowrule = float on, match:class ^(ch\.giosuel\.Lituus)$, match:title ^(Lituus quick)$
 windowrule = pin on, match:class ^(ch\.giosuel\.Lituus)$, match:title ^(Lituus quick)$
-windowrule = size 380 600, match:class ^(ch\.giosuel\.Lituus)$, match:title ^(Lituus quick)$
 windowrule = move (monitor_w-window_w-12) 52, match:class ^(ch\.giosuel\.Lituus)$, match:title ^(Lituus quick)$
 
 exec-once = lituus --background
@@ -117,7 +116,7 @@ bind = , XF86WLAN, exec, lituus --toggle-wifi
 source = ~/.config/hypr/lituus.conf
 ```
 
-Lituus can't set the quick popup's rule live with hyprland.conf, so the last four rules place
+Lituus can't set the quick popup's rule live with hyprland.conf, so the last three rules place
 it: in the top right corner under the bar. To open it at the pointer instead, use
 `move (cursor_x-(window_w*0.5)) (cursor_y+12)`.
 

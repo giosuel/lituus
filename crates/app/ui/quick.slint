@@ -116,11 +116,15 @@ export component QuickWindow inherits Window {
     callback open-settings();
     callback dismissed();
     in-out property <bool> pointer-was-in;
+    /// The height that shows everything without scrolling: Lituus opens the popup at it, or at the
+    /// screen's free height when that's less (see toggle_quick). Its size isn't fixed, so the
+    /// layout follows the window when it's resized.
+    out property <length> fit-height: body.preferred-height + lists.content-height;
 
     title: "Lituus quick";
     icon: @image-url("assets/logo-mark.svg");
-    width: 380px;
-    height: 600px;
+    preferred-width: 380px;
+    preferred-height: root.fit-height;
     background: Theme.surface;
     default-font-family: "Inter";
     default-font-size: Type.body;
@@ -158,7 +162,7 @@ export component QuickWindow inherits Window {
                 }
                 reject
             }
-            VerticalLayout {
+            body := VerticalLayout {
                 padding: 16px;
                 spacing: 8px;
                 Heading {
@@ -174,7 +178,7 @@ export component QuickWindow inherits Window {
                 }
                 // The lists scroll when there's more than the popup's height; the volume, airplane
                 // mode and the buttons stay at the bottom.
-                Scroll {
+                lists := Scroll {
                     vertical-stretch: 1;
                     spacing: 2px;
                     bar-inset: -12px;

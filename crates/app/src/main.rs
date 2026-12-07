@@ -866,9 +866,14 @@ fn toggle_quick(window: &MainWindow) {
             let _ = popup.hide();
         } else {
             // The window rule that puts it under the tray icon has to be there before it opens.
-            place_quick();
+            let room = place_quick().unwrap_or(QUICK_ROOM);
             popup.set_pointer_was_in(false);
             let _ = popup.show();
+            // As tall as what it shows, so it scrolls only when the screen is too short for it.
+            // Measured once shown, since Slint makes the rows of its lists as it shows it, and
+            // set before it draws its first frame.
+            let height = popup.get_fit_height().min(room).max(QUICK_LEAST);
+            popup.window().set_size(slint::LogicalSize::new(QUICK_WIDTH, height));
             // A fresh list to pick from.
             update(&window.as_weak(), |app| {
                 if let Some(command) = app.snapshot.as_ref().and_then(view::rescan) {
@@ -882,6 +887,16 @@ fn toggle_quick(window: &MainWindow) {
 /// The quick popup's window title (quick.slint), which its window rule matches.
 const QUICK_TITLE: &str = "Lituus quick";
 
+/// The quick popup's width (quick.slint's preferred width).
+const QUICK_WIDTH: f32 = 380.0;
+
+/// The most height the quick popup takes where Lituus can't ask the desktop how much there is
+/// (anything but Hyprland): a 1080p screen at 125 %, less a bar.
+const QUICK_ROOM: f32 = 800.0;
+
+/// The least: the popup never gets shorter than this, whatever the screen says.
+const QUICK_LEAST: f32 = 300.0;
+
 /// The popup's window rule as Hyprland has it now: set again only when it changes, and after
 /// Hyprland reloads its config, which drops the rules set live.
 static QUICK_RULE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -890,23 +905,26 @@ static QUICK_RULE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None
 /// the corner by it (Hyprland 0.55 and later, with a Lua config; with hyprland.conf the rules in
 /// the guide place it). The rule works out the place itself as the window opens; it gets the
 /// space bars keep free on the focused monitor, where the popup opens, and Hyprland's gap.
-fn place_quick() {
-    let Ok(h) = lituus_hypr::Hyprland::from_env() else { return };
-    if !lituus_hypr::reads_lua(h.version().ok().as_ref(), &lituus_hypr::config_dir()) {
-        return;
-    }
-    let Some(monitor) = h.monitors().ok().and_then(|m| m.into_iter().find(|m| m.focused)) else { return };
+///
+/// Returns the height the popup has there, between the bars (on Hyprland, with either config).
+fn place_quick() -> Option<f32> {
+    let h = lituus_hypr::Hyprland::from_env().ok()?;
+    let monitor = h.monitors().ok()?.into_iter().find(|m| m.focused)?;
     let gap = match h.option("general:gaps_out") {
         Ok(Some(lituus_hypr::Value::Text(t))) => lituus_hypr::gap_from_gaps_out(&t),
         Ok(Some(lituus_hypr::Value::Number(n))) => lituus_hypr::gap_from_gaps_out(&n.to_string()),
         _ => None,
     };
     let place = lituus_hypr::QuickPlace { reserved: monitor.reserved, gap: gap.unwrap_or(10) };
-    let rule = place.lua_rule(&format!("^({})$", APP_ID.replace('.', "\\.")), &format!("^({QUICK_TITLE})$"));
-    let mut set = QUICK_RULE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if set.as_deref() != Some(rule.as_str()) && h.eval(&rule).is_ok() {
-        *set = Some(rule);
+    if lituus_hypr::reads_lua(h.version().ok().as_ref(), &lituus_hypr::config_dir()) {
+        let rule = place.lua_rule(&format!("^({})$", APP_ID.replace('.', "\\.")), &format!("^({QUICK_TITLE})$"));
+        let mut set = QUICK_RULE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if set.as_deref() != Some(rule.as_str()) && h.eval(&rule).is_ok() {
+            *set = Some(rule);
+        }
     }
+    let (_, height) = monitor.logical_size();
+    (height > 0).then(|| place.free_height(height) as f32)
 }
 
 /// Another window took the focus: the quick popup closes, as a menu does when you click past
@@ -5894,6 +5912,60 @@ mod tests {
         // Muted, its button says it unmutes.
         popup.set_apps(super::model(vec![SoundApp { muted: true, ..firefox }]));
         find("Unmute Firefox", AccessibleRole::Button);
+    }
+
+    /// The quick popup opens as tall as what it shows (fit-height), so nothing is left to scroll
+    /// to; its size isn't fixed, so a taller window moves the rows at the bottom down with it.
+    #[test]
+    fn the_quick_popup_fits_what_it_shows_and_follows_its_window() {
+        use super::{QuickRow, QuickWindow, SoundApp};
+        i_slint_backend_testing::init_no_event_loop();
+        let popup = QuickWindow::new().unwrap();
+        let row = |id: &str, name: &str, meta: &str, button: &str| QuickRow {
+            id: id.into(),
+            name: name.into(),
+            meta: meta.into(),
+            icon: "vpn".into(),
+            active: button == "Disconnect",
+            button: button.into(),
+            ..Default::default()
+        };
+        // What the owner's popup showed (build #39): Wi-Fi off, a VPN, a controller, two apps.
+        popup.set_wifi_available(true);
+        popup.set_wifi_status("Off".into());
+        popup.set_vpns(super::model(vec![row("conn:w", "wg0", "Connected · WireGuard", "Disconnect")]));
+        popup.set_bt_available(true);
+        popup.set_bt_on(true);
+        popup.set_devices(super::model(vec![row("bt:/x", "Xbox Wireless Controller", "Game controller", "Connect")]));
+        popup.set_sound_available(true);
+        popup.set_volume(1.0);
+        let app =
+            |id: &str, name: &str| SoundApp { id: id.into(), name: name.into(), volume: 0.5, ..Default::default() };
+        popup.set_apps(super::model(vec![app("1", "Spotify"), app("2", "Zen")]));
+        popup.set_night_available(true);
+        popup.set_night_line("On until 07:59 · 5900 K".into());
+        // Measured once shown, as toggle_quick does: Slint makes the rows as it shows the window.
+        popup.show().unwrap();
+        let fit = popup.get_fit_height();
+        assert!(fit > 600.0, "{fit}: more than the old fixed height");
+        popup.window().set_size(LogicalSize::new(380.0, fit));
+        let find = |label: &str, role: AccessibleRole| {
+            ElementHandle::find_by_accessible_label(&popup, label)
+                .find(|e| e.accessible_role() == Some(role))
+                .expect(label)
+        };
+        let bottom = |e: &ElementHandle| e.absolute_position().y + e.size().height;
+        // The last row of the lists ends above the volume: nothing below it to scroll to.
+        let controller = find("Xbox Wireless Controller, Game controller", AccessibleRole::ListItem);
+        let volume = find("Volume", AccessibleRole::Text);
+        assert!(bottom(&controller) <= volume.absolute_position().y, "the lists don't scroll");
+        let open = find("Open Lituus", AccessibleRole::Button);
+        let before = bottom(&open);
+        assert!(before <= fit, "{before} in {fit}");
+        // Resized taller, the buttons stay at the bottom.
+        popup.window().set_size(LogicalSize::new(380.0, fit + 200.0));
+        let after = bottom(&find("Open Lituus", AccessibleRole::Button));
+        assert!((after - before - 200.0).abs() < 1.0, "{before} -> {after}");
     }
 
     /// The views of a page are tabs, top right in its hero, and a card's views are tabs too; a

@@ -51,6 +51,13 @@ impl QuickPlace {
         (x, y)
     }
 
+    /// The height the popup has on a monitor `monitor_height` tall (logical): between the bars
+    /// at the top and the bottom, with the gap to each.
+    pub fn free_height(&self, monitor_height: i32) -> i32 {
+        let [_, t, _, b] = self.reserved.map(|v| v.max(0));
+        (monitor_height - t - b - 2 * self.gap.max(0)).max(0)
+    }
+
     /// The rule for Hyprland 0.55 and later, for `hyprctl eval`: floating, on every workspace,
     /// where [`QuickPlace::position`] says.
     pub fn lua_rule(&self, class: &str, title: &str) -> String {
@@ -246,6 +253,14 @@ mod tests {
             r#"hl.window_rule({ name = "lituus-quick", match = { class = "^(ch\\.giosuel\\.Lituus)$", title = "^(Lituus quick)$" }, float = true, pin = true, move = { "(("#
         ));
         assert!(rule.ends_with(" } })"), "{rule}");
+    }
+
+    #[test]
+    fn free_height_between_the_bars() {
+        assert_eq!(QuickPlace { reserved: [0, 40, 0, 0], gap: 10 }.free_height(1440), 1380);
+        assert_eq!(QuickPlace { reserved: [0, 40, 0, 36], gap: 20 }.free_height(1080), 964);
+        // A bar at the side takes no height.
+        assert_eq!(QuickPlace { reserved: [48, 0, 0, 0], gap: 10 }.free_height(1440), 1420);
     }
 
     #[test]
