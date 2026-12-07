@@ -1,27 +1,20 @@
 //! cups-pk-helper (on the system bus, as root): changes for users outside CUPS's admin group,
 //! after polkit asks for the password, as GNOME Settings does it. Each call answers with an
-//! error text, empty when it worked.
+//! error text, empty when it worked. [`crate::Admin`] is what uses it.
+//!
+//! polkit asks once for a whole add, not once per call: cups-pk-helper checks every call against
+//! its "all-edit" action first, without asking, and asks only for that one, whose default
+//! (auth_admin_keep) keeps the answer for a few minutes. That's from cups-pk-helper's
+//! mechanism and policy, not checked against an installed one here.
 
 use zbus::Connection;
 use zbus::proxy::MethodFlags;
 
-use crate::Error;
 use crate::model::Defaults;
+use crate::{Error, NewPrinter};
 
 pub const NAME: &str = "org.opensuse.CupsPkHelper.Mechanism";
 const PATH: &str = "/";
-
-/// Who may change printers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Access {
-    /// One of CUPS's admins (SystemGroup): through the socket, no password.
-    #[default]
-    Admin,
-    /// Through cups-pk-helper: polkit asks for the password.
-    PkHelper,
-    /// Neither: changes can't be made.
-    None,
-}
 
 /// Whether cups-pk-helper is there (running, or started on the first call).
 pub async fn available(conn: &Connection) -> bool {
@@ -32,17 +25,6 @@ pub async fn available(conn: &Connection) -> bool {
         return true;
     }
     dbus.list_activatable_names().await.map(|names| names.iter().any(|n| n.as_str() == NAME)).unwrap_or(false)
-}
-
-/// Admin by the user's groups; else cups-pk-helper if it's there.
-pub async fn access(system: Option<&Connection>) -> Access {
-    if crate::user::is_admin(&crate::user::groups()) {
-        return Access::Admin;
-    }
-    match system {
-        Some(conn) if available(conn).await => Access::PkHelper,
-        _ => Access::None,
-    }
 }
 
 /// polkit's refusal, by its D-Bus error name ("InteractiveAuthorizationRequired": no password
@@ -90,9 +72,30 @@ impl PkHelper {
         self.call("JobCancelPurge", &(job, false)).await
     }
 
-    /// Adds a printer: `ppd` is a driver's name, or "everywhere" for a driverless one.
-    pub async fn add(&self, name: &str, uri: &str, ppd: &str, info: &str, location: &str) -> Result<(), Error> {
-        self.call("PrinterAdd", &(name, uri, ppd, info, location)).await
+    /// Adds a printer as the socket's one request does: ready to print, taking jobs, not shared.
+    /// PrinterAdd sends only the name, address, driver and texts, and cupsd makes such a queue
+    /// stopped, refusing jobs and shared (CUPS 2.4.20: `lp` answers "not accepting jobs"), so the
+    /// rest is set after it (R1-1). If that fails, the queue is removed again rather than left
+    /// half-added, and the first error is the answer.
+    pub async fn add(&self, new: &NewPrinter) -> Result<(), Error> {
+        let name = new.name.as_str();
+        self.call("PrinterAdd", &(name, new.uri.as_str(), new.ppd.as_str(), new.info.as_str(), new.location.as_str()))
+            .await?;
+        let ready = async {
+            self.call("PrinterSetEnabled", &(name, true)).await?;
+            self.call("PrinterSetAcceptJobs", &(name, true, "")).await?;
+            self.call("PrinterSetShared", &(name, false)).await
+        };
+        if let Err(e) = ready.await {
+            let _ = self.remove(name).await;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// A printer's name for people (printer-info).
+    pub async fn set_info(&self, name: &str, info: &str) -> Result<(), Error> {
+        self.call("PrinterSetInfo", &(name, info)).await
     }
 
     /// USB printers, for users who aren't admins: cups-pk-helper asks CUPS as root.
@@ -133,7 +136,6 @@ impl PkHelper {
         Ok(())
     }
 }
-
 /// cupsd's device list as cups-pk-helper flattens it: "device-uri:0", "device-id:0", …
 fn devices(fields: &std::collections::HashMap<String, String>) -> Vec<crate::Device> {
     let mut out = Vec::new();

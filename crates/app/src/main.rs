@@ -408,8 +408,9 @@ fn main() -> Result<(), slint::PlatformError> {
     datetime::spawn(window.as_weak());
     datetime::spawn_watch(window.as_weak());
     datetime::start_clock(window.as_weak());
-    printers::spawn(window.as_weak());
-    printers::spawn_watch(window.as_weak());
+    let (printer_commands, printer_receiver) = tokio::sync::mpsc::unbounded_channel();
+    APP.with(|app| app.borrow_mut().printers.commands = Some(printer_commands.clone()));
+    printers::spawn(window.as_weak(), printer_commands, printer_receiver);
     accessibility::spawn(window.as_weak());
     files::spawn(window.as_weak(), config.bluetooth.accept_files_from);
     displays::refresh(&window.as_weak());
@@ -1268,7 +1269,6 @@ fn connect_callbacks(window: &MainWindow) {
     });
     let weak = window.as_weak();
     window.on_printers_act(move |verb, value, text| {
-        let w = weak.clone();
         update(&weak, |app| {
             if verb == "remove" {
                 if let Some((title, text, name)) = printers::remove_question(&app.printers) {
@@ -1281,7 +1281,7 @@ fn connect_callbacks(window: &MainWindow) {
                     });
                 }
             } else {
-                printers::act(&w, &mut app.printers, &verb, value, &text);
+                printers::act(&mut app.printers, &verb, value, &text);
             }
         })
     });
@@ -1524,7 +1524,7 @@ fn connect_callbacks(window: &MainWindow) {
                 app.bt.send(command)
             }
             Some(Confirmed::Displays(verb, name)) => displays::confirmed(&mut app.displays, verb, &name),
-            Some(Confirmed::Printer(name)) => printers::remove(&weak, &mut app.printers, name),
+            Some(Confirmed::Printer(name)) => printers::remove(&mut app.printers, name),
             Some(Confirmed::App(id)) => apps::act(&weak, &mut app.apps, "fix", &format!("{id}\u{1f}remove")),
             None => {}
         })
@@ -2215,7 +2215,7 @@ fn render(window: &MainWindow) {
         // What runs only while its page is open: looking for Bluetooth devices, and reading CUPS
         // every few seconds. Behind a hidden window neither is (R3-1, R3-2).
         bluetooth::set_open(&mut app.bt, page == Some(view::Page::Bluetooth));
-        printers::set_open(&window.as_weak(), &mut app.printers, page == Some(view::Page::Printers));
+        printers::shown(&mut app.printers, page == Some(view::Page::Printers));
         // What files.rs has to tell goes in the Bluetooth page's message.
         if let Some(note) = app.files.note.take() {
             app.bt.message = Some(bluetooth::Message { title: String::new(), text: note, tone: "info", retry: None });
@@ -2233,8 +2233,7 @@ fn render(window: &MainWindow) {
             datetime::spawn(window.as_weak());
         }
         if std::mem::take(&mut app.printers.reread) {
-            let open = app.printers.open;
-            printers::refresh(&window.as_weak(), &mut app.printers, open);
+            printers::read(&app.printers, true);
         }
         if std::mem::take(&mut app.access.reread) {
             accessibility::spawn(window.as_weak());
@@ -6360,21 +6359,33 @@ mod tests {
 
     /// The Printers page reads CUPS every few seconds while it's open (R3-2): not behind a hidden
     /// window, where it went on for as long as Lituus ran in the tray, and not on another page.
-    /// Closing the window stops it at once, not at the next event.
+    /// Closing the window tells the worker at once, not at the next event.
     #[test]
     fn a_hidden_printers_page_is_not_open() {
         let window = window();
+        let (commands, mut worker) = tokio::sync::mpsc::unbounded_channel();
+        super::APP.with(|app| app.borrow_mut().printers.commands = Some(commands));
         let open = || super::APP.with(|app| app.borrow().printers.open);
+        // What the worker was told last about the page showing.
+        let mut told = || {
+            let mut last = None;
+            while let Ok(command) = worker.try_recv() {
+                if let super::printers::Command::Shown(on) = command {
+                    last = Some(on);
+                }
+            }
+            last
+        };
         super::APP.with(|app| app.borrow_mut().ui.page = view::Page::Printers);
         super::render(&window);
-        assert!(open() && super::printers::ticking(), "open while the window shows");
+        assert!(open() && told() == Some(true), "open while the window shows");
         super::hide(&window);
-        assert!(!open() && !super::printers::ticking(), "still open behind a hidden window");
+        assert!(!open() && told() == Some(false), "still open behind a hidden window");
         super::show(&window);
-        assert!(open() && super::printers::ticking(), "showing the window opens it again");
+        assert!(open() && told() == Some(true), "showing the window opens it again");
         super::APP.with(|app| app.borrow_mut().ui.page = view::Page::Sound);
         super::render(&window);
-        assert!(!open() && !super::printers::ticking(), "still open on another page");
+        assert!(!open() && told() == Some(false), "still open on another page");
     }
 
     /// Add takes the name as it stands in the field, not as it was last handed over.
