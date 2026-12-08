@@ -93,6 +93,12 @@ impl PkHelper {
         Ok(())
     }
 
+    /// Starts a paused printer again and lets it take jobs.
+    pub async fn resume(&self, name: &str) -> Result<(), Error> {
+        self.call("PrinterSetEnabled", &(name, true)).await?;
+        self.call("PrinterSetAcceptJobs", &(name, true, "")).await
+    }
+
     /// A printer's name for people (printer-info).
     pub async fn set_info(&self, name: &str, info: &str) -> Result<(), Error> {
         self.call("PrinterSetInfo", &(name, info)).await

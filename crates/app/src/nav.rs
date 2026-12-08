@@ -20,6 +20,8 @@ pub struct Entry {
     pub parent: Option<&'static str>,
     /// Why it can't be opened now ("Needs Hyprland…"); empty when it can.
     pub off: &'static str,
+    /// The status is a warning, in amber (Printers' "paused").
+    pub warn: bool,
 }
 
 const GROUPS: [&str; 5] = ["CONNECTIONS", "DEVICES", "DESKTOP", "SYSTEM", LITUUS];
@@ -93,6 +95,7 @@ pub fn groups(entries: &[Entry], query: &str, current: &str, folded: &[String]) 
                         place: place(e.id),
                         parent: e.parent.map_or(-1, place),
                         off: SharedString::from(e.off),
+                        warn: e.warn && !sub.is_empty(),
                     }
                 })
                 .collect();
@@ -126,6 +129,7 @@ mod tests {
                 status: "Home".into(),
                 parent: None,
                 off: "",
+                warn: false,
             },
             Entry {
                 id: "wifi",
@@ -136,6 +140,7 @@ mod tests {
                 status: "Home".into(),
                 parent: Some("network"),
                 off: "",
+                warn: false,
             },
             Entry {
                 id: "wired",
@@ -146,6 +151,7 @@ mod tests {
                 status: "unplugged".into(),
                 parent: Some("network"),
                 off: "",
+                warn: false,
             },
             Entry {
                 id: "vpn",
@@ -156,6 +162,7 @@ mod tests {
                 status: "off".into(),
                 parent: Some("network"),
                 off: "",
+                warn: false,
             },
             Entry {
                 id: "bluetooth",
@@ -166,6 +173,7 @@ mod tests {
                 status: "2 on".into(),
                 parent: None,
                 off: "",
+                warn: false,
             },
             Entry {
                 id: "mouse",
@@ -176,6 +184,7 @@ mod tests {
                 status: "1 on".into(),
                 parent: None,
                 off: "",
+                warn: false,
             },
             Entry {
                 id: "settings",
@@ -186,6 +195,7 @@ mod tests {
                 status: String::new(),
                 parent: None,
                 off: "",
+                warn: false,
             },
         ]
     }

@@ -11,7 +11,8 @@ import { Button, IconButton, Switch, SectionLabel, Notice, Focusable, Scroll, Fo
 /// The pages are one Tab stop, the `stop` (the current page, else the first); the arrow keys
 /// move between them by `place` (top to bottom, from 0), and from a sub-item to its item's
 /// place, `parent`. off: why the page can't be opened now (it needs Hyprland); empty when it can.
-export struct NavItem { id: string, label: string, sub: string, spoken: string, icon: string, current: bool, open: bool, indent: bool, foldable: bool, folded: bool, stop: bool, place: int, parent: int, off: string }
+// warn: the status is a warning, in amber (Printers' "paused", D-114).
+export struct NavItem { id: string, label: string, sub: string, spoken: string, icon: string, current: bool, open: bool, indent: bool, foldable: bool, folded: bool, stop: bool, place: int, parent: int, off: string, warn: bool }
 export struct NavGroup { title: string, items: [NavItem] }
 /// What a page's hero shows: a big icon, a name, a line under it and a monospaced line.
 /// tone: the colour of `meta` ("accent", "muted", "warn", "danger", "faint"); with "warn" or
@@ -113,7 +114,7 @@ component NavButton inherits Rectangle {
             }
             Text {
                 text: root.item.sub;
-                color: root.item.current ? Theme.accent : Theme.faint;
+                color: root.item.warn ? Theme.warn-text : root.item.current ? Theme.accent : Theme.faint;
                 font-size: (root.item.indent ? 11px : 12px) * Type.scale;
                 vertical-alignment: center;
                 overflow: elide;
@@ -467,6 +468,8 @@ export global Highlight {
 export component SettingRow inherits DividerRow {
     in property <string> label;
     in property <string> description;
+    /// The description is a warning, in amber.
+    in property <bool> description-warn;
     in property <string> differs;
     border-radius: 8px;
     background: Highlight.label != "" && Highlight.label == root.label ? Theme.accent-soft-bg : transparent;
@@ -483,7 +486,7 @@ export component SettingRow inherits DividerRow {
             min-width: 112px;
             Text { text: root.label; color: Theme.text; font-size: Type.body; overflow: elide; }
             if root.differs != "": Differs { text: root.differs; }
-            if root.differs == "" && root.description != "": Text { text: root.description; color: Theme.faint; font-size: Type.note; wrap: word-wrap; }
+            if root.differs == "" && root.description != "": Text { text: root.description; color: root.description-warn ? Theme.warn-text : Theme.faint; font-size: Type.note; wrap: word-wrap; }
         }
         // Centred by a layout: a `y` on the control put it at the top of the row.
         VerticalLayout {

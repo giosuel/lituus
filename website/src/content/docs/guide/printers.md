@@ -21,6 +21,12 @@ The list has every printer CUPS has, with what it's doing ("Ready", "Printing", 
 paper"). A printer on the network that doesn't answer when the page opens says **Not found on the
 network**; its settings can still be changed, and jobs wait in its queue until it's back.
 
+A paused printer says why at the top of its details: someone paused it (with `cupsdisable`, or
+another printer app), quoting the reason they gave, or CUPS paused it after a job couldn't be sent,
+naming the job and quoting CUPS's message. A printer set to refuse new jobs (`cupsreject`) says so
+too. **Resume** starts it again and lets it take jobs; what waited in the queue prints, the job
+that failed included. While a printer is paused, the sidebar says **paused** in amber.
+
 The selected printer's details:
 
 - **Queue**: the jobs waiting or printing, with the time they were sent, and who sent them when it

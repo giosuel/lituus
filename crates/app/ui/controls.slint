@@ -412,6 +412,7 @@ export component Notice inherits Rectangle {
     in property <string> action;
     /// The action as the primary button.
     in property <bool> primary;
+    in property <bool> action-enabled: true;
     in property <bool> compact;
     in property <bool> dismissible: true;
     callback action-clicked();
@@ -460,6 +461,7 @@ export component Notice inherits Rectangle {
                     button-height: Size.button-row;
                     min-width: self.preferred-width;
                     horizontal-stretch: 0;
+                    enabled: root.action-enabled;
                     clicked => { root.action-clicked(); }
                 }
                 @children
