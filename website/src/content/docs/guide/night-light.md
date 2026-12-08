@@ -71,5 +71,5 @@ needs no **Set up…**. The page's choices are kept in the `[night_light]` secti
 ## In the quick popup
 
 While hyprsunset is installed, the [quick popup](/guide/window/#the-tray-icon-and-the-quick-popup)
-has a **Night light** row above **Airplane mode**: what it does now and the temperature ("On until
-07:12 · 4000 K"), and a switch that does what the page's does.
+has a **Night light** tile: what it does now ("On until 07:12"), and a click turns it on or off,
+as the page's switch does.

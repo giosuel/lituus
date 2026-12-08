@@ -77,27 +77,51 @@ mode is on.
 
 - **Right-click** for the menu: Wi-Fi, the networks in range, your VPNs, airplane mode, Open
   Lituus, Settings and Quit.
-- **Left-click** for the quick popup: the Wi-Fi switch and the nearest networks, the VPNs, the
-  Bluetooth devices, the volume with the apps playing, [Night light](/guide/night-light/) (while
-  hyprsunset is installed), and airplane mode. `lituus --quick` opens or hides it too.
+- **Left-click** for the quick popup. `lituus --quick` opens or hides it too.
 
-![The quick popup: the Wi-Fi networks, the volume with the apps playing, Night light and airplane mode](../../../assets/screenshots/quick.png)
+![The quick popup's overview: the tiles, the volume, and Open Lituus and Settings](../../../assets/screenshots/quick.png)
+
+The popup opens on its overview: a tile for each of Wi-Fi, Bluetooth, VPN,
+[Night light](/guide/night-light/) (while hyprsunset is installed), the microphone and airplane
+mode, and the output volume under them, with what's playing. A click on a tile turns it on or
+off; the VPN tile connects the VPN you used last. The **›** on a tile, and the one by the volume,
+opens its page:
+
+- **Wi-Fi**: the networks in range. A click connects one; a secured network you haven't joined
+  asks for its password in its row, and says so there if it's wrong. A click on the one you're
+  on opens it in Lituus.
+- **VPN**: your VPNs, each with its own Connect.
+- **Bluetooth**: the switch, the devices connected and the ones paired. **Pair a device…** opens
+  the Bluetooth page.
+- **Sound**: the volume, the outputs to choose from, and the apps playing, each with its own
+  volume and mute.
+- **Microphone**: its level, mute, and the inputs to choose from.
+
+**‹**, <kbd>Esc</kbd> and <kbd>Alt</kbd> <kbd>←</kbd> go back to the overview. Each page ends with
+a link to its page in Lituus. `lituus --quick wifi` (or `vpn`, `bluetooth`, `sound`,
+`microphone`) opens the popup on that page, for a bar's module of its own.
+
+![The quick popup's Wi-Fi page: the networks, one asking for its password](../../../assets/screenshots/quick-wifi.png)
 
 On Hyprland, the popup opens under the icon you clicked, and from a key in the corner by the bar.
-It closes on <kbd>Esc</kbd>, on another click on the icon, and when another window takes the
-focus once the pointer has been over it. With a Lua config Lituus places it itself; with
-hyprland.conf the rules on the [Hyprland](/guide/hyprland/) page do. It opens as tall as what it
-shows, and its lists scroll only when the screen is shorter than that.
+It closes on <kbd>Esc</kbd> on the overview, on another click on the icon, and when another window
+takes the focus once the pointer has been over it. With a Lua config Lituus places it itself;
+with hyprland.conf the rules on the [Hyprland](/guide/hyprland/) page do. Each page opens as tall
+as what it shows, and its lists scroll only when the screen is shorter than that. Above a bar at
+the bottom of the screen, the popup grows upwards, so it stays by the bar.
 
 With a tray, closing the window keeps Lituus running there. Both can be turned off in
 [Settings](/guide/settings/).
 
-Waybar's own `network` module can open the popup too:
+Waybar's own modules can open the popup on their page:
 
 ```json
 "network": {
-    "on-click": "lituus --quick",
+    "on-click": "lituus --quick wifi",
     "on-click-right": "lituus"
+},
+"pulseaudio": {
+    "on-click": "lituus --quick sound"
 }
 ```
 
@@ -116,6 +140,7 @@ There's one Lituus per user: starting it again passes the request to the one tha
 | `lituus` | Open the window (of the running one, if there is one) |
 | `lituus --background` | Start without a window, for login ([why](/guide/hyprland/#why-start-it-in-the-background)) |
 | `lituus --quick` | Show the quick popup, or hide it (for a bar's `on-click` or a keybind) |
+| `lituus --quick PAGE` | Show the quick popup on a page: `wifi`, `vpn`, `bluetooth`, `sound` or `microphone` |
 | `lituus --toggle-wifi` | Turn Wi-Fi on or off |
 | `lituus --zoom in`, `lituus --zoom out` | Zoom in or out, as Hyprland's cursor zoom ([Accessibility](/guide/accessibility/#zoom)) |
 | `lituus --screen-reader` | Turn the Orca screen reader on or off |
