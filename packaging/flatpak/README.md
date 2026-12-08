@@ -59,10 +59,8 @@ folders above. To drop one, for example the KWallet names on a GNOME desktop:
   folders above arrives as a `/run/user/<uid>/doc/…` path, which NetworkManager can't read. Put
   certificates in `~/.local/share/lituus/certificates` first. (Imported `.ovpn` files are
   copied there already.)
-- **Starting in the background** with Hyprland: **Start at login** in Settings writes
-  `flatpak run ch.giosuel.Lituus --background` into Lituus's own file; or put
-  `hl.exec_cmd("flatpak run ch.giosuel.Lituus --background")` in `hyprland.lua`
-  (`exec-once = flatpak run ch.giosuel.Lituus --background` in `hyprland.conf`).
+- **Starting in the background** with Hyprland: `hl.exec_cmd("flatpak run ch.giosuel.Lituus --background")`
+  in `hyprland.lua` (`exec-once = flatpak run ch.giosuel.Lituus --background` in `hyprland.conf`).
   Keybinds and the bar run `flatpak run ch.giosuel.Lituus --quick`, and so on.
 
 ## Submitting to Flathub

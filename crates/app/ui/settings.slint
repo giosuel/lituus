@@ -18,7 +18,8 @@ export struct UpdateCommand { key: string, name: string, source: string, command
 export struct StartAtLogin {
     on: bool,
     enabled: bool,
-    /// The line, as Lituus writes it ("exec-once = lituus --background").
+    /// The line, as Lituus writes it ("exec-once = lituus --background"); empty when Lituus's
+    /// line has nothing to do with it (no Hyprland, or only the user's own line starts it).
     line: string,
     /// Under it: in which file it is, or why the switch can't be used.
     note: string,
@@ -183,7 +184,8 @@ export component SettingsDialog inherits Modal {
                         VerticalLayout {
                             padding-bottom: 12px;
                             spacing: 6px;
-                            HorizontalLayout {
+                            // Not when only the user's own config starts Lituus.
+                            if root.login.line != "": HorizontalLayout {
                                 alignment: start;
                                 Rectangle {
                                     border-radius: 6px;

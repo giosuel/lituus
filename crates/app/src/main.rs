@@ -6332,6 +6332,61 @@ mod tests {
         assert_eq!(*closed.borrow(), 1);
     }
 
+    /// Clicks reach the controls of the section shown: its switches, Mode's options, the
+    /// theme swatches, About's buttons, and the dialog's Close (T-233).
+    #[test]
+    fn settings_controls_take_clicks() {
+        let window = window();
+        window.window().set_size(LogicalSize::new(2000.0, 1070.0));
+        let got = Rc::new(RefCell::new(Vec::new()));
+        let g = got.clone();
+        window.on_option_toggled(move |id| g.borrow_mut().push(format!("option {id}")));
+        let g = got.clone();
+        window.on_ap_act(move |verb, i| g.borrow_mut().push(format!("{verb} {i}")));
+        let g = got.clone();
+        window.on_settings_link(move |what| g.borrow_mut().push(format!("open {what}")));
+        let g = got.clone();
+        window.on_settings_closed(move || g.borrow_mut().push("closed".into()));
+        window.set_options(super::model(vec![view::toggle("notifications", "Notifications", "", true)]));
+        window.set_login(super::StartAtLogin { on: true, enabled: true, ..Default::default() });
+        window.set_ap_swatches(super::model(vec![
+            super::ThemeSwatch { name: "Teal".into(), ..Default::default() },
+            super::ThemeSwatch { name: "Blue".into(), ..Default::default() },
+        ]));
+        window.set_settings_section("general".into());
+        window.set_settings_open(true);
+        mock_elapsed_time(Duration::from_millis(50));
+        let click = |label: &str, role: AccessibleRole| {
+            control(&window, label, role).mock_single_click(PointerEventButton::Left);
+            mock_elapsed_time(Duration::from_millis(50));
+        };
+        click("Notifications", AccessibleRole::Switch);
+        click("Start at login", AccessibleRole::Switch);
+        window.set_settings_section("appearance".into());
+        mock_elapsed_time(Duration::from_millis(50));
+        click("Blue", AccessibleRole::Button);
+        click("Hero gradient", AccessibleRole::Switch);
+        let light = ElementHandle::find_by_accessible_label(&window, "Light").last().expect("Light");
+        light.mock_single_click(PointerEventButton::Left);
+        mock_elapsed_time(Duration::from_millis(50));
+        window.set_settings_section("about".into());
+        mock_elapsed_time(Duration::from_millis(50));
+        let open = ElementHandle::find_by_accessible_label(&window, "Open")
+            .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
+            .count();
+        assert_eq!(open, 2, "About's two Open buttons");
+        ElementHandle::find_by_accessible_label(&window, "Open")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+            .unwrap()
+            .mock_single_click(PointerEventButton::Left);
+        mock_elapsed_time(Duration::from_millis(50));
+        click("Close", AccessibleRole::Button);
+        assert_eq!(
+            *got.borrow(),
+            ["option notifications", "option login", "theme 1", "gradient 0", "mode 2", "open config", "closed"]
+        );
+    }
+
     #[test]
     fn navigation_ids_open_settings_at_a_section() {
         assert_eq!(super::settings_section("settings"), Some("general"));

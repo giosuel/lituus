@@ -27,6 +27,8 @@ pub(crate) struct Login {
     pub dir: PathBuf,
     /// Turning it on or off failed: said under the switch.
     pub error: Option<String>,
+    /// In the Flatpak, which can't reach Hyprland's config.
+    pub flatpak: bool,
 }
 
 impl Login {
@@ -50,15 +52,25 @@ pub(crate) fn read() -> Login {
         file: crate::setup::shorten_home(&file.path().display().to_string(), &crate::setup::home()),
         dir: file.dir.clone(),
         error: None,
+        flatpak: crate::openconnect::in_flatpak(),
     }
 }
 
 /// The switch, the line and the note under it.
 pub(crate) fn view(login: &Login) -> StartAtLogin {
-    let line = lituus_hypr::start_line(&lituus_hypr::background_command(crate::setup::command()), login.lua);
+    // Lituus's line, unless it has nothing to do with it: no Hyprland, or the user's own line only.
+    let line = if login.flatpak || !login.running || (!login.own && login.theirs.is_some()) {
+        String::new()
+    } else {
+        lituus_hypr::start_line(&lituus_hypr::background_command(crate::setup::command()), login.lua)
+    };
     let theirs = login.theirs.as_ref().map(|at| crate::setup::lines_named(&login.dir, std::slice::from_ref(at)));
     let (enabled, note, needs_setup) = if let Some(error) = &login.error {
         (login.running, error.clone(), false)
+    } else if login.flatpak {
+        // The sandbox can't reach Hyprland's config: the line goes in the user's own.
+        let line = lituus_hypr::start_line(&lituus_hypr::background_command(crate::setup::command()), login.lua);
+        (false, format!("The Flatpak can't write Hyprland's config: add {line} to yours."), false)
     } else if !login.running {
         (false, "With Hyprland: it isn't running.".to_owned(), false)
     } else if let (false, Some(at)) = (login.own, &theirs) {
@@ -149,7 +161,7 @@ mod tests {
         // The user's config starts it: on, greyed out, and where.
         let theirs = Login { theirs: Some(("/home/me/.config/hypr/hyprland.conf".into(), 42)), ..login() };
         let v = view(&theirs);
-        assert!(v.on && !v.enabled, "{v:?}");
+        assert!(v.on && !v.enabled && v.line.is_empty(), "{v:?}");
         assert_eq!(v.note, "Your config starts Lituus: hyprland.conf, line 42. To turn it off, take that line out.");
 
         // Both: Lituus's own can still be turned off.
@@ -163,7 +175,16 @@ mod tests {
 
         // No Hyprland: nothing to start it with.
         let v = view(&Login { running: false, ..login() });
-        assert!(!v.enabled && !v.needs_setup, "{v:?}");
+        assert!(!v.enabled && !v.needs_setup && v.line.is_empty(), "{v:?}");
+
+        // The Flatpak: the line to add by hand.
+        let v = view(&Login { flatpak: true, running: false, ..login() });
+        assert!(
+            !v.enabled
+                && v.line.is_empty()
+                && v.note.starts_with("The Flatpak can't write Hyprland's config: add exec-once = "),
+            "{v:?}"
+        );
 
         // Lua.
         let v = view(&Login { lua: true, ..login() });
