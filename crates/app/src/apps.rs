@@ -2494,19 +2494,26 @@ mod tests {
     #[test]
     fn an_edited_app_shows_each_change_resets_it_and_follows_its_package() {
         let root = test_root("edited");
-        let package = "[Desktop Entry]\nType=Application\nName=Obsidian\nGenericName=Notes\nExec=electron obsidian %U\nCategories=Office;\nActions=vault;\n\n[Desktop Action vault]\nName=Open a vault\nExec=electron obsidian --vault %U\n";
+        // A stand-in for Electron, by its path: CI has no Electron, and an app whose program isn't
+        // found is listed as Can't start, not Edited.
+        write(&root, "bin/electron", "#!/bin/sh\n");
+        let electron = root.join("bin/electron").display().to_string();
+        let e = |text: &str| text.replace("electron", &electron);
+        let package = &e(
+            "[Desktop Entry]\nType=Application\nName=Obsidian\nGenericName=Notes\nExec=electron obsidian %U\nCategories=Office;\nActions=vault;\n\n[Desktop Action vault]\nName=Open a vault\nExec=electron obsidian --vault %U\n",
+        );
         write(&root, "usr/share/applications/obsidian.desktop", package);
         let mut state = state_in(&root);
         let weak = slint::Weak::default();
         act(&weak, &mut state, "select", "obsidian.desktop");
-        act(&weak, &mut state, "exec", "env A=1 electron obsidian %U");
+        act(&weak, &mut state, "exec", &e("env A=1 electron obsidian %U"));
         act(&weak, &mut state, "wayland", "");
         act(&weak, &mut state, "category-add", "Development");
         let v = view(&mut state);
-        assert_eq!(v.exec, "env A=1 electron --ozone-platform-hint=auto obsidian %U");
+        assert_eq!(v.exec, e("env A=1 electron --ozone-platform-hint=auto obsidian %U"));
         assert_eq!(
             (v.was_exec.prefix.as_str(), v.was_exec.value.as_str(), v.was_exec.mono),
-            ("Changed from", "electron obsidian %U", true)
+            ("Changed from", e("electron obsidian %U").as_str(), true)
         );
         assert_eq!((v.was_wayland.value.as_str(), v.was_wayland.back.as_str()), ("Off", "off"));
         assert_eq!(v.was_categories.value, "Office");
@@ -2525,13 +2532,13 @@ mod tests {
         let v = view(&mut state);
         assert_eq!(
             (v.exec.as_str(), v.wayland, v.was_wayland.prefix.as_str()),
-            ("env A=1 electron obsidian %U", false, "")
+            (e("env A=1 electron obsidian %U").as_str(), false, "")
         );
         act(&weak, &mut state, "reset", "Exec");
-        assert_eq!(view(&mut state).exec, "electron obsidian %U");
+        assert_eq!(view(&mut state).exec, e("electron obsidian %U"));
         let own = root.join("home/.local/share/applications/obsidian.desktop");
         // A quick action's command: the field says so, and its Reset names what it goes back to.
-        act(&weak, &mut state, "action-exec", "vault\u{1f}electron obsidian --vault --safe %U");
+        act(&weak, &mut state, "action-exec", &e("vault\u{1f}electron obsidian --vault --safe %U"));
         let v = view(&mut state);
         assert_eq!(
             (v.was_actions.prefix.as_str(), v.was_actions.value.as_str()),
@@ -2547,14 +2554,14 @@ mod tests {
         write(
             &root,
             "usr/share/applications/obsidian.desktop",
-            &package.replace("electron obsidian %U", "electron obsidian --new %U"),
+            &package.replace(&e("electron obsidian %U"), &e("electron obsidian --new %U")),
         );
         let then = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
         std::fs::File::options().write(true).open(&own).unwrap().set_modified(then).unwrap();
         let mut state = state_in(&root);
         act(&weak, &mut state, "select", "obsidian.desktop");
         let v = view(&mut state);
-        assert_eq!((v.exec.as_str(), v.hero_problems.as_str()), ("electron obsidian --new %U", ""));
+        assert_eq!((v.exec.as_str(), v.hero_problems.as_str()), (e("electron obsidian --new %U").as_str(), ""));
         assert_eq!(v.edits, "1 change. It stays when the app is updated.");
         std::fs::remove_dir_all(&root).unwrap();
     }
