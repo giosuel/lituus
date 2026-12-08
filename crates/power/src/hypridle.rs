@@ -48,9 +48,24 @@ pub struct Own {
 /// The lock screens Lituus knows how to start, best first.
 pub const LOCKERS: [&str; 3] = ["hyprlock", "swaylock", "gtklock"];
 
-/// What Lituus writes: before sleeping, and after.
+/// What Lituus writes before sleeping.
 const LOCK_SESSION: &str = "loginctl lock-session";
-const AFTER_SLEEP: &str = "after_sleep_cmd = hyprctl dispatch dpms on";
+
+/// The screens off, or on again: `hyprctl dispatch` takes a dispatcher in the config's own
+/// language, so with hyprland.lua it's Lua (T-169), as the Hyprland wiki's hypridle.conf has it.
+fn dpms(on: bool, lua: bool) -> &'static str {
+    match (on, lua) {
+        (false, false) => "hyprctl dispatch dpms off",
+        (true, false) => "hyprctl dispatch dpms on",
+        (false, true) => r#"hyprctl dispatch 'hl.dsp.dpms({ action = "disable" })'"#,
+        (true, true) => r#"hyprctl dispatch 'hl.dsp.dpms({ action = "enable" })'"#,
+    }
+}
+
+/// Lituus's after_sleep_cmd: the screens on again.
+fn after_sleep(lua: bool) -> String {
+    format!("after_sleep_cmd = {}", dpms(true, lua))
+}
 
 /// One `name { key = value … }` block of the file.
 #[derive(Debug, Default)]
@@ -171,12 +186,12 @@ enum Action {
 impl Action {
     const ALL: [Self; 4] = [Self::Dim, Self::Lock, Self::ScreensOff, Self::Suspend];
 
-    /// What Lituus writes in its listener, besides the timeout.
-    fn lines(self) -> Vec<String> {
+    /// What Lituus writes in its listener, besides the timeout, for a Lua config or hyprlang.
+    fn lines(self, lua: bool) -> Vec<String> {
         let (on, resume) = match self {
             Self::Dim => ("brightnessctl -s set 10%", Some("brightnessctl -r")),
             Self::Lock => (LOCK_SESSION, None),
-            Self::ScreensOff => ("hyprctl dispatch dpms off", Some("hyprctl dispatch dpms on")),
+            Self::ScreensOff => (dpms(false, lua), Some(dpms(true, lua))),
             Self::Suspend => ("systemctl suspend", None),
         };
         let mut lines = vec![format!("    on-timeout = {on}")];
@@ -187,7 +202,12 @@ impl Action {
 
 fn action(command: &str) -> Option<Action> {
     let c = command.to_lowercase();
-    if c.contains("dpms off") || c.contains("dpms, off") {
+    // hyprlang's `dpms off`, or Lua's `hl.dsp.dpms({ action = "disable" })` ("off" is one too).
+    let lua_off = c.split_once("hl.dsp.dpms(").is_some_and(|(_, args)| {
+        let args = args.split(')').next().unwrap_or_default();
+        args.contains("disable") || args.contains("\"off\"") || args.contains("'off'")
+    });
+    if c.contains("dpms off") || c.contains("dpms, off") || lua_off {
         Some(Action::ScreensOff)
     } else if c.contains("suspend") || c.contains("hibernate") || c.contains("hybrid-sleep") {
         Some(Action::Suspend)
@@ -284,13 +304,15 @@ pub fn parse(text: &str) -> Idle {
                     idle.own.before_sleep_cmd = Some(cmd.to_owned());
                 }
             }
-            // The rest of general, but for the two above (each once, as hyprlang keeps the last).
+            // The rest of general, but for the two above (each once, as hyprlang keeps the last)
+            // and Lituus's own after_sleep_cmd, in either language.
             idle.own.general = block
                 .lines
                 .iter()
                 .filter(|l| {
                     !(depth_one(l) && matches!(key(l), Some("lock_cmd" | "before_sleep_cmd")))
-                        && l.trim() != AFTER_SLEEP
+                        && l.trim() != after_sleep(false)
+                        && l.trim() != after_sleep(true)
                 })
                 .cloned()
                 .collect();
@@ -306,7 +328,7 @@ pub fn parse(text: &str) -> Idle {
                 *idle.timeout(kind) = Some(timeout);
                 let rest: Vec<String> =
                     block.lines.iter().filter(|l| !(depth_one(l) && key(l) == Some("timeout"))).cloned().collect();
-                if rest != kind.lines() {
+                if rest != kind.lines(false) && rest != kind.lines(true) {
                     idle.own.listeners[kind as usize] = Some(rest);
                 }
             }
@@ -318,8 +340,9 @@ pub fn parse(text: &str) -> Idle {
 
 /// Lituus's hypridle.conf for these settings, with what the file had of its own (`Idle::own`).
 /// Lituus's dim lowers the backlight (brightnessctl), so it's written only when the computer has
-/// one, or when the file dims its own way.
-pub fn write(idle: &Idle, backlight: bool) -> String {
+/// one, or when the file dims its own way. `lua`: Hyprland's config is hyprland.lua, so the
+/// screens are turned off and on with Lua (`dpms`).
+pub fn write(idle: &Idle, backlight: bool, lua: bool) -> String {
     let own = &idle.own;
     let mut out = format!("{HEADER}\n\n");
     for line in &own.top {
@@ -354,7 +377,7 @@ pub fn write(idle: &Idle, backlight: bool) -> String {
     }
     // Lituus's after_sleep_cmd (the screens on again), unless the file has its own.
     if !own.general.iter().any(|l| depth_one(l) && key(l) == Some("after_sleep_cmd")) {
-        out.push_str(&format!("    {AFTER_SLEEP}\n"));
+        out.push_str(&format!("    {}\n", after_sleep(lua)));
     }
     for line in &own.general {
         out.push_str(line);
@@ -368,7 +391,7 @@ pub fn write(idle: &Idle, backlight: bool) -> String {
             continue;
         }
         out.push_str(&format!("\nlistener {{\n    timeout = {t}\n"));
-        for line in lines.unwrap_or_else(|| kind.lines()) {
+        for line in lines.unwrap_or_else(|| kind.lines(lua)) {
             out.push_str(&line);
             out.push('\n');
         }
@@ -379,6 +402,15 @@ pub fn write(idle: &Idle, backlight: bool) -> String {
         out.push_str(block);
     }
     out
+}
+
+/// A file Lituus wrote turns the screens off or on in the other language than Hyprland's config
+/// now has (written before hyprland.lua, or by a Lituus before T-169): `hyprctl dispatch` fails
+/// with it, so it's written again.
+pub fn for_the_other_config(text: &str, lua: bool) -> bool {
+    let other =
+        [after_sleep(!lua), format!("on-timeout = {}", dpms(false, !lua)), format!("on-resume = {}", dpms(true, !lua))];
+    text.lines().any(|l| other.iter().any(|o| l.trim() == o))
 }
 
 #[cfg(test)]
@@ -436,11 +468,11 @@ listener {
             locker: "hyprlock".into(),
             own: Own::default(),
         };
-        let text = write(&idle, true);
+        let text = write(&idle, true, false);
         assert!(text.starts_with(HEADER) && HEADER.starts_with(MARK));
         assert_eq!(parse(&text), idle);
         // Without a backlight there's nothing to dim.
-        assert_eq!(parse(&write(&idle, false)).dim, None);
+        assert_eq!(parse(&write(&idle, false, false)).dim, None);
         // Never suspending writes no listener for it.
         assert!(!text.contains("systemctl suspend"));
     }
@@ -451,13 +483,13 @@ listener {
         let idle = parse(text);
         assert_eq!(idle.lock, Some(120));
         assert_eq!((idle.dim, idle.screens_off, idle.suspend), (None, None, None));
-        let written = write(&idle, true);
+        let written = write(&idle, true, false);
         assert!(written.contains("listener {\n    timeout = 60\n    on-timeout = notify-send hi\n}\n"), "{written}");
         assert!(written.contains("    inner {\n        timeout = 5\n    }\n"), "{written}");
         // A command with an escaped # keeps it.
         let text = "general {\n lock_cmd = swaylock -c ##000000\n}\n";
         assert_eq!(parse(text).locker, "swaylock");
-        assert!(write(&parse(text), false).contains("lock_cmd = swaylock -c ##000000\n"));
+        assert!(write(&parse(text), false, false).contains("lock_cmd = swaylock -c ##000000\n"));
     }
 
     /// Someone's own file, taken over: what each listener runs, the lines Lituus doesn't know,
@@ -503,7 +535,7 @@ listener {
         assert_eq!((mine.dim, mine.lock, mine.suspend), (Some(150), Some(300), Some(1800)));
         assert_eq!(mine.sleep_label(), "Hibernate");
         assert!(!mine.lock_before_sleep);
-        let text = write(&mine, true);
+        let text = write(&mine, true, false);
         for kept in [
             "$lock = hyprlock --grace 5\n",
             "    lock_cmd = pidof hyprlock || $lock\n",
@@ -522,15 +554,15 @@ listener {
         // Read back, it's the same; a time changed on the page keeps the command.
         let again = parse(&text);
         assert_eq!(again, mine);
-        let later = parse(&write(&Idle { suspend: Some(3600), ..again }, true));
+        let later = parse(&write(&Idle { suspend: Some(3600), ..again }, true, false));
         assert_eq!((later.suspend, later.sleep_label()), (Some(3600), "Hibernate"));
         // Locking before sleep is added to the file's own command, and taken off again.
-        let locking = write(&Idle { lock_before_sleep: true, ..mine.clone() }, true);
+        let locking = write(&Idle { lock_before_sleep: true, ..mine.clone() }, true, false);
         assert!(locking.contains("before_sleep_cmd = loginctl lock-session; playerctl pause\n"), "{locking}");
-        let unlocking = write(&Idle { lock_before_sleep: false, ..parse(&locking) }, true);
+        let unlocking = write(&Idle { lock_before_sleep: false, ..parse(&locking) }, true, false);
         assert!(unlocking.contains("before_sleep_cmd = playerctl pause\n"), "{unlocking}");
         // Another lock screen chosen on the page: Lituus's lock_cmd for it.
-        let sway = write(&Idle { locker: "swaylock".into(), ..mine }, true);
+        let sway = write(&Idle { locker: "swaylock".into(), ..mine }, true, false);
         assert!(sway.contains("lock_cmd = pidof swaylock || swaylock\n"), "{sway}");
         assert_eq!(
             parse("listener {\n timeout = 9\n on-timeout = systemctl suspend-then-hibernate\n}\n").sleep_label(),
@@ -543,14 +575,46 @@ listener {
     #[test]
     fn without_a_lock_screen_nothing_locks() {
         let idle = Idle { lock: Some(300), lock_before_sleep: true, locker: "hyprlock".into(), ..Idle::default() };
-        let text = write(&idle.clone().without_lock(), true);
+        let text = write(&idle.clone().without_lock(), true, false);
         assert!(!text.contains("lock_cmd") && !text.contains("lock-session"), "{text}");
         assert!(!idle.own_locker());
         let waylock = parse("general {\n lock_cmd = waylock -fork-on-lock\n}\n");
         assert!(waylock.own_locker());
         assert_eq!(waylock.locker, "");
-        assert!(write(&waylock, false).contains("lock_cmd = waylock -fork-on-lock\n"));
+        assert!(write(&waylock, false, false).contains("lock_cmd = waylock -fork-on-lock\n"));
         // A lock_cmd that starts a lock screen Lituus knows isn't one of the user's own.
         assert!(!parse("general {\n lock_cmd = hyprlock --grace 5\n}\n").own_locker());
+    }
+
+    /// With hyprland.lua, `hyprctl dispatch` takes Lua (T-169): Lituus's screens-off listener and
+    /// after_sleep_cmd are written as the Hyprland wiki has them, read back as Lituus's own, and a
+    /// file written for the other config is told apart, to be written again.
+    #[test]
+    fn with_a_lua_config_the_screens_go_off_in_lua() {
+        let idle = Idle { screens_off: Some(660), suspend: Some(1800), ..Idle::default() };
+        let text = write(&idle, false, true);
+        for line in [
+            r#"    after_sleep_cmd = hyprctl dispatch 'hl.dsp.dpms({ action = "enable" })'"#,
+            r#"    on-timeout = hyprctl dispatch 'hl.dsp.dpms({ action = "disable" })'"#,
+            r#"    on-resume = hyprctl dispatch 'hl.dsp.dpms({ action = "enable" })'"#,
+        ] {
+            assert!(text.contains(&format!("{line}\n")), "{line} in {text}");
+        }
+        assert!(!text.contains("dpms off") && !text.contains("dpms on"), "{text}");
+        assert_eq!(parse(&text), idle, "read back as Lituus's, nothing of the file's own");
+        assert!(!for_the_other_config(&text, true) && for_the_other_config(&text, false));
+        // Written before with hyprlang, then again for Lua: the new lines, once each.
+        let old = write(&idle, false, false);
+        assert!(for_the_other_config(&old, true) && !for_the_other_config(&old, false));
+        let again = write(&parse(&old), false, true);
+        assert_eq!(again, text);
+        // Someone's own Lua command, with a comment and more after it, is the screens off too.
+        let theirs = parse(
+            "listener {\n timeout = 330\n on-timeout = hyprctl dispatch 'hl.dsp.dpms({ action = \"off\" })'  # off\n on-resume = hyprctl dispatch 'hl.dsp.dpms({ action = \"enable\" })' && brightnessctl -r\n}\n",
+        );
+        assert_eq!(theirs.screens_off, Some(330));
+        assert!(write(&theirs, false, true).contains("&& brightnessctl -r\n"), "their own command stays");
+        // A listener that turns the screens on isn't one that turns them off.
+        assert_eq!(action(r#"hyprctl dispatch 'hl.dsp.dpms({ action = "enable" })'"#), None);
     }
 }

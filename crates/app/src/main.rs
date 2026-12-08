@@ -397,6 +397,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let power = &mut app.borrow_mut().power;
             power::read_files(power, &config);
             power::rewrite_stale_binds(power, &setup::file(), setup::command());
+            power::rewrite_stale_idle(power);
         });
         APP.with(|app| {
             let night = &mut app.borrow_mut().night;
