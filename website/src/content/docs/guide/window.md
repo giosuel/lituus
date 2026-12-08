@@ -81,7 +81,7 @@ mode is on.
 
 ![The quick popup's overview: the tiles, the volume, and Open Lituus and Settings](../../../assets/screenshots/quick.png)
 
-The popup opens on its overview: a tile for each of Wi-Fi, Bluetooth, VPN,
+The popup opens on its overview: a tile for each of Wi-Fi, Bluetooth, VPN (once you have one),
 [Night light](/guide/night-light/) (while hyprsunset is installed), the microphone and airplane
 mode, and the output volume under them, with what's playing. A click on a tile turns it on or
 off; the VPN tile connects the VPN you used last. The **›** on a tile, and the one by the volume,

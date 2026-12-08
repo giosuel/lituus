@@ -125,5 +125,5 @@ main:has(.vc-landing) .content-panel:first-of-type { display: none; }
   display: block; width: 100%; height: auto;
   border: 1px solid var(--sl-color-hairline-light); border-radius: 12px;
 }
-/* The quick popup is a narrow window of its own. */
-.sl-markdown-content p > img[src*="/quick."] { width: 380px; max-width: 100%; margin-inline: auto; }
+/* The quick popup is a narrow window of its own: its overview and its pages (quick-wifi). */
+.sl-markdown-content p > img:is([src*="/quick."], [src*="/quick-"]) { width: 380px; max-width: 100%; margin-inline: auto; }
