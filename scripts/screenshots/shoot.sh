@@ -422,15 +422,28 @@ shots() {
       x type --delay 30 -- "dark"
       sleep 1.2
       ;;
-    quick)
-      # The quick popup, as `lituus --quick` from a keybind or the bar shows it.
-      env DBUS_SESSION_BUS_ADDRESS="unix:path=$R/bus" DISPLAY="$D" HOME="$home" XDG_RUNTIME_DIR="$run" "$bin" --quick >>"$R/log" 2>&1 || true
+    quick | quick-*)
+      # The quick popup, as `lituus --quick` from a keybind or the bar shows it: quick is its
+      # overview, quick-wifi (and -vpn, -bluetooth, -sound, -microphone) a page of it, and
+      # quick-wifi-password the Wi-Fi page asking for Aster Café's password in its row.
+      local page="${1#quick}"
+      page="${page#-}"
+      page="${page%-password}"
+      env DBUS_SESSION_BUS_ADDRESS="unix:path=$R/bus" DISPLAY="$D" HOME="$home" XDG_RUNTIME_DIR="$run" "$bin" --quick $page >>"$R/log" 2>&1 || true
       sleep 2.5
       local q
       q=$(DISPLAY=$D xdotool search --name '^Lituus quick$' | head -1)
-      DISPLAY=$D import -window "$q" "$out/quick.png"
-      echo "$out/quick.png"
-      env DBUS_SESSION_BUS_ADDRESS="unix:path=$R/bus" DISPLAY="$D" HOME="$home" XDG_RUNTIME_DIR="$run" "$bin" --quick >>"$R/log" 2>&1 || true
+      if [ "$1" = quick-wifi-password ]; then
+        # Aster Café's Connect, the second network (at SCALE 2).
+        x mousemove --window "$q" 632 264 click 1
+        sleep 1.2
+        x mousemove --window "$q" 10 10
+        sleep 0.5
+      fi
+      DISPLAY=$D import -window "$q" "$out/$1.png"
+      echo "$out/$1.png"
+      env DBUS_SESSION_BUS_ADDRESS="unix:path=$R/bus" DISPLAY="$D" HOME="$home" XDG_RUNTIME_DIR="$run" "$bin" --quick $page >>"$R/log" 2>&1 || true
+      sleep 0.5
       return 0
       ;;
     *) echo "no screenshot called $1" >&2; return 1 ;;
