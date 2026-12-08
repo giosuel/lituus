@@ -50,10 +50,13 @@ mkdir -p "$home/.config/hypr" "$home/.config/lituus" "$home/.local/share/applica
 {
   cat "$repo/crates/hypr/tests/fixtures/default.lua"
   echo
-  cat "$repo/extras/hyprland.lua"
+  # Without its start at login: Lituus's own file starts it (Settings › General).
+  sed '/^hl.on("hyprland.start"/,/^end)/d' "$repo/extras/hyprland.lua"
   echo
   echo 'require("lituus")'
 } >"$home/.config/hypr/hyprland.lua"
+printf '%s\n' '-- Written by Lituus (General). Change it in Lituus: start at login.' \
+  'hl.on("hyprland.start", function() hl.exec_cmd("lituus --background") end)' >"$home/.config/hypr/lituus.lua"
 cat >"$home/.config/hypr/hypridle.conf" <<'EOF'
 # Written by Lituus (Power). Lituus rewrites this file; your own copy is hypridle.conf.bak.
 
@@ -145,6 +148,8 @@ EOF
 # nothing. Every Exec of the apps is here, or Apps would say it's missing.
 fake=$R/bin
 mkdir -p "$fake"
+# Lituus on PATH as packages put it, so the lines it writes say `lituus`.
+ln -s "$bin" "$fake/lituus"
 for p in hyprsunset hypridle; do printf '#!/bin/sh\nwhile :; do sleep 3600; done\n' >"$fake/$p"; done
 # Date & language looks for a polkit agent by its command line.
 printf '#!/bin/bash\nexec -a hyprpolkitagent sleep infinity\n' >"$fake/hyprpolkitagent"
@@ -414,7 +419,17 @@ shots() {
     system) page "System" 4 ;;
     date-language) page "Date & language" ;;
     accessibility) page "Accessibility" ;;
-    settings) page "Settings" ;;
+    settings)
+      # A dialog over the page (D-102), at General: no click on the page, which would close it.
+      x key ctrl+k
+      sleep 0.6
+      x type --delay 30 -- "Settings"
+      sleep 0.6
+      x key Return
+      sleep 2.5
+      x mousemove 2870 1790
+      sleep 0.8
+      ;;
     palette)
       page "Wi-Fi"
       x key ctrl+k

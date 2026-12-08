@@ -115,10 +115,9 @@ things work differently there:
   one of them runs; otherwise use one of the other packages for AnyConnect.
 - Certificates you pick in the editor should be in `~/.local/share/lituus/certificates`, where
   NetworkManager can read them.
-- With Hyprland, start it with `hl.exec_cmd("flatpak run ch.giosuel.Lituus --background")` in
-  `hyprland.lua` (`exec-once = flatpak run ch.giosuel.Lituus --background` in `hyprland.conf`), and
-  write `flatpak run ch.giosuel.Lituus` wherever these pages write `lituus`: in keybinds
-  (`… --quick`) and in your bar.
+- With Hyprland, **Start at login** ([Settings › General](/guide/settings/#general)) starts it
+  with `flatpak run ch.giosuel.Lituus --background`. Write `flatpak run ch.giosuel.Lituus`
+  wherever these pages write `lituus`: in keybinds (`… --quick`) and in your bar.
 
 The full list is in [`packaging/flatpak/`](https://github.com/giosuel/lituus/tree/main/packaging/flatpak).
 
