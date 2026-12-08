@@ -126,11 +126,24 @@ pub struct AccessibilityConfig {
     pub reduce_motion: bool,
     /// Hyprland's cursor zoom, 1 to 4.
     pub zoom: f64,
+    /// The page's keys (Super =, Super -, Super Alt S), each in Lituus's file only while it's on
+    /// (D-115).
+    pub zoom_in_key: bool,
+    pub zoom_out_key: bool,
+    pub reader_key: bool,
 }
 
 impl Default for AccessibilityConfig {
     fn default() -> Self {
-        Self { text: 100, contrast: false, reduce_motion: false, zoom: 1.0 }
+        Self {
+            text: 100,
+            contrast: false,
+            reduce_motion: false,
+            zoom: 1.0,
+            zoom_in_key: true,
+            zoom_out_key: true,
+            reader_key: true,
+        }
     }
 }
 

@@ -111,7 +111,10 @@ hl.bind("SUPER + N", hl.dsp.exec_cmd("lituus"))
 require("lituus")   -- at the very end: what Lituus's pages set for Hyprland
 ```
 
-**Set up…** on the pages that need that last line adds it for you, after asking. The window
+**Set up…** on the pages that need that last line adds it for you, after asking. Lituus's file
+brings three keys of its own: <kbd>Super</kbd> <kbd>=</kbd> and <kbd>Super</kbd> <kbd>-</kbd>
+zoom, <kbd>Super</kbd> <kbd>Alt</kbd> <kbd>S</kbd> turns the screen reader on and off; turn each
+off on Accessibility if you use those keys yourself. The window
 rules that float the window and place the quick popup, and the same for `hyprland.conf`, are in
 [`extras/`](extras/) and on the website's [Hyprland](https://lituus.giosuel.io/guide/hyprland/)
 page.

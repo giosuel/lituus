@@ -100,6 +100,11 @@ pub(crate) fn not_loaded() -> bool {
     Hyprland::from_env().is_ok() && !file().loaded()
 }
 
+/// Loading Lituus's file brings Accessibility's keys: said before, so they're no surprise (D-115,
+/// S-416).
+const KEYS_BROUGHT: &str = "It brings three keys of Lituus's: Super = and Super - zoom, Super Alt S turns the screen \
+                            reader on and off. Turn each off on Accessibility.";
+
 /// The steps as they are now: Hyprland's line, and hypridle.conf when there's one.
 fn steps() -> Vec<SetupStep> {
     let file = file();
@@ -113,11 +118,11 @@ fn steps() -> Vec<SetupStep> {
     } else if !exists {
         // Nothing for Lituus to add it to (U1-4): where the line goes instead.
         format!(
-            "There's no config at {main} for Lituus to add it to. If yours is somewhere else, copy this line to its end."
+            "There's no config at {main} for Lituus to add it to. If yours is somewhere else, copy this line to its end. {KEYS_BROUGHT}"
         )
     } else {
         format!(
-            "Added at the end of {main}, after your own settings and shortcuts, so Lituus's come last. Your file is kept as {backup}; Hyprland reads its config again after."
+            "Added at the end of {main}, after your own settings and shortcuts, so Lituus's come last. Your file is kept as {backup}; Hyprland reads its config again after. {KEYS_BROUGHT}"
         )
     };
     let mut steps = vec![SetupStep {

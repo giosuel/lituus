@@ -28,6 +28,12 @@ pub struct State {
     config: BindConfig,
     /// What Lituus's part of its file changes and adds.
     mine: Vec<Mine>,
+    /// The binds other pages wrote to Lituus's file (Accessibility's keys, Power's lid), with the
+    /// page: listed as Lituus's, changed on that page (D-115, S-417).
+    lituus: Vec<(Bind, String)>,
+    /// Accessibility's three keys turned off there (main.rs keeps this in step): one isn't in
+    /// Lituus's file, and is listed here with its switch off, to be turned on again (S-417).
+    pub access_off: [bool; 3],
     /// Where the config loads Lituus's file: the file and line of its `require("lituus")`.
     loads: Option<(PathBuf, usize)>,
     /// The config's binds that run after Lituus's file (file, line), in any file
@@ -152,7 +158,7 @@ impl Dialog {
     }
 }
 
-/// What was read, on a thread: the config, Lituus's part, Hyprland's binds, and whether the
+/// What was read, on a thread: the config, Lituus's file, Hyprland's binds, and whether the
 /// config is Lua.
 pub type Read = Result<(BindConfig, Option<String>, Option<Vec<LiveBind>>, Hyprland, bool), lituus_hypr::Error>;
 
@@ -169,17 +175,26 @@ pub fn refresh(weak: &slint::Weak<MainWindow>) {
 fn read(dir: &Path) -> Read {
     let h = Hyprland::from_env()?;
     let lua = reads_lua(h.version().ok().as_ref(), dir);
-    let section = ConfigFile::new(dir, lua).read_section(SECTION);
-    Ok((read_binds(dir, lua), section, h.binds().ok(), h, lua))
+    let own = ConfigFile::new(dir, lua).read();
+    Ok((read_binds(dir, lua), own, h.binds().ok(), h, lua))
 }
 
 pub fn loaded(state: &mut State, read: Read) {
     state.read = true;
     match read {
-        Ok((mut config, section, live, hypr, lua)) => {
+        Ok((mut config, text, live, hypr, lua)) => {
             state.lua = lua;
-            // Lituus's own file is read as its part, not as the user's binds.
+            // Lituus's own file is read as its part, not as the user's binds; the other pages'
+            // binds in it are Lituus's.
             let own = state.file().path();
+            let text = text.unwrap_or_default();
+            state.lituus = config
+                .binds
+                .iter()
+                .filter(|b| b.file == own)
+                .filter_map(|b| Some((b.clone(), lituus_hypr::page_at(&text, b.line).filter(|p| p != SECTION)?)))
+                .collect();
+            let section = lituus_hypr::section(&text, SECTION);
             config.binds.retain(|b| b.file != own);
             config.unbinds.retain(|u| u.file != own);
             let lua = state.lua();
@@ -292,7 +307,10 @@ fn without_over(state: &State, b: &Bind) -> (Vec<Mine>, Option<String>) {
 // ---- in words ----------------------------------------------------------------------------------
 
 /// The groups, in the order the page lists them.
-const GROUPS: [&str; 8] = ["Apps", "Windows", "Workspaces", "Focus", "Media keys", "Screenshots", "Session", "Other"];
+const GROUPS: [&str; 9] =
+    ["Apps", LITUUS, "Windows", "Workspaces", "Focus", "Media keys", "Screenshots", "Session", "Other"];
+/// The group of the binds other pages wrote to Lituus's file.
+const LITUUS: &str = "Lituus's";
 
 /// A bind's action in words: its group, what it does, and a detail (the command it runs, or the
 /// workspace's name); `mono` when the detail is a command.
@@ -370,6 +388,13 @@ fn command(cmd: &str) -> Described {
         "loginctl" if has("lock-session") => described("Session", "Lock the screen"),
         "wlogout" | "nwg-bar" => described("Session", "Power menu"),
         "hyprpicker" => described("Apps", "Pick a colour"),
+        // Lituus's own keys (Accessibility's, Power's lid), whichever Lituus they call.
+        _ if c.ends_with(" --zoom in") => described("Other", "Zoom in"),
+        _ if c.ends_with(" --zoom out") => described("Other", "Zoom out"),
+        _ if c.ends_with(" --screen-reader") => described("Other", "Turn the screen reader on or off"),
+        _ if c.ends_with(" --lid") => described("Session", "Lock or suspend when the lid closes"),
+        "systemctl" if has("suspend") => described("Session", "Suspend"),
+        "systemctl" if has("poweroff") => described("Session", "Power off"),
         _ if c.contains("hyprshutdown") || c.contains("hl.dsp.exit") => described("Session", "Exit Hyprland"),
         _ if words.len() <= 2 && !c.contains(['|', ';', '&', '$', '`']) && !program.is_empty() => {
             let name = APPS
@@ -765,6 +790,10 @@ const TURNED_OFF: &str = "Turned off in Lituus";
 
 struct Entry {
     target: Option<Target>,
+    /// One of Lituus's, set on this page ("Accessibility"): a click opens it.
+    page: Option<String>,
+    /// One of Accessibility's keys (`accessibility::KEYS`): its switch works as there.
+    key: Option<usize>,
     group: String,
     caps: Vec<String>,
     /// Its modifiers, as `hyprctl binds`' modmask.
@@ -811,7 +840,17 @@ fn entries(state: &State) -> Vec<Entry> {
         if !in_effect {
             options.push("Not in effect now");
         }
+        // One of Lituus's on the same keys: both run (D-115).
+        let keys = lituus_hypr::normalized_keys(&shown.keys());
+        let also = state
+            .lituus
+            .iter()
+            .find(|(l, _)| l.submap == shown.submap && lituus_hypr::normalized_keys(&l.keys()) == keys)
+            .map(|(l, _)| format!("Lituus's {} runs too", caps(l).join(" ")));
+        let options: Vec<&str> = options.into_iter().chain(also.as_deref()).collect();
         entries.push(Entry {
+            page: None,
+            key: None,
             target: Some(Target::Config(i)),
             group: if b.submap.is_empty() { d.group.to_owned() } else { format!("Submap {}", b.submap) },
             caps: caps(b),
@@ -822,7 +861,7 @@ fn entries(state: &State) -> Vec<Entry> {
             from: from(b, &dir),
             marker,
             on: !matches!(over, Some(None)),
-            warn: !in_effect,
+            warn: !in_effect || also.is_some(),
         });
     }
     for (i, m) in state.mine.iter().enumerate() {
@@ -834,6 +873,8 @@ fn entries(state: &State) -> Vec<Entry> {
             options.push("Not in effect now");
         }
         entries.push(Entry {
+            page: None,
+            key: None,
             target: Some(Target::Added(i)),
             group: d.group.to_owned(),
             caps: caps(bind),
@@ -847,10 +888,57 @@ fn entries(state: &State) -> Vec<Entry> {
             warn: !in_effect,
         });
     }
-    // What Hyprland has that neither the config nor Lituus's part has: made while it runs
+    let mut own = Vec::new();
+    for (bind, page) in &state.lituus {
+        let d = describe(bind);
+        let key = access_key(bind);
+        own.push(Entry {
+            target: None,
+            page: Some(page.clone()),
+            key,
+            group: LITUUS.into(),
+            caps: caps(bind),
+            mods: modmask(&bind.mods),
+            unread: false,
+            d,
+            options: options(bind).join(" · "),
+            from: format!("Set on {page} ›"),
+            marker: "",
+            on: key.is_none_or(|k| !state.access_off[k]),
+            warn: false,
+        });
+    }
+    // Accessibility's keys turned off aren't in Lituus's file: listed off, to be turned on here
+    // (when the config loads the file; otherwise none of them is listed).
+    for (k, key) in crate::accessibility::KEYS.iter().enumerate() {
+        if state.loads.is_none() || !state.access_off[k] || state.lituus.iter().any(|(b, _)| access_key(b) == Some(k)) {
+            continue;
+        }
+        let d = command(&format!("{} {}", crate::setup::command(), key.args));
+        own.push(Entry {
+            target: None,
+            page: Some("Accessibility".into()),
+            key: Some(k),
+            group: LITUUS.into(),
+            caps: key.caps.iter().map(|c| (*c).to_owned()).collect(),
+            mods: modmask(&key.mods.split(' ').map(str::to_owned).collect::<Vec<_>>()),
+            unread: false,
+            d,
+            options: String::new(),
+            from: "Set on Accessibility ›".into(),
+            marker: "",
+            on: false,
+            warn: false,
+        });
+    }
+    // Accessibility's keys in their order, one that's off among them; then the others (Power's).
+    own.sort_by_key(|e| e.key.unwrap_or(usize::MAX));
+    entries.extend(own);
+    // What Hyprland has that neither the config nor Lituus's file has: made while it runs
     // (hyprctl eval, a plugin).
     let known = |l: &LiveBind| {
         state.config.binds.iter().any(|b| l.matches(b))
+            || state.lituus.iter().any(|(b, _)| l.matches(b))
             || state.mine.iter().any(|m| match m {
                 Mine::Added { bind, .. } | Mine::Over { bind: Some(bind), .. } => l.matches(bind),
                 Mine::Over { bind: None, .. } => false,
@@ -866,6 +954,8 @@ fn entries(state: &State) -> Vec<Entry> {
             l.dispatcher.strip_prefix("HL.Dispatcher(").and_then(|d| d.strip_suffix(')')).unwrap_or(&l.dispatcher);
         entries.push(Entry {
             target: None,
+            page: None,
+            key: None,
             group: "Not in your config".into(),
             caps,
             mods: l.modmask,
@@ -879,6 +969,17 @@ fn entries(state: &State) -> Vec<Entry> {
         });
     }
     entries
+}
+
+/// Which of Accessibility's keys a bind of Lituus's file is, by what it runs.
+fn access_key(bind: &Bind) -> Option<usize> {
+    let text = bind.action.text()?;
+    crate::accessibility::KEYS.iter().position(|k| text.trim_end().ends_with(&format!(" {}", k.args)))
+}
+
+/// A page's sidebar id, from its name in Lituus's file ("Accessibility", "Date & language").
+fn page_id(page: &str) -> String {
+    page.to_lowercase().replace(" & ", "-").replace(' ', "-")
 }
 
 fn group_order(group: &str) -> usize {
@@ -1000,13 +1101,24 @@ pub fn view(state: &State) -> ShortcutsView {
     let mut last = None;
     for e in &entries {
         if last != Some(&e.group) {
-            rows.push(ShortcutRow { label: s(e.group.to_uppercase()), ..Default::default() });
+            let note = if e.group == LITUUS { "Set on Lituus's pages, in its own file; change them there" } else { "" };
+            rows.push(ShortcutRow { label: s(e.group.to_uppercase()), detail: s(note), ..Default::default() });
             last = Some(&e.group);
         }
         let shown_from = if e.marker.is_empty() { e.from.clone() } else { e.marker.to_owned() };
         rows.push(ShortcutRow {
             label: s(""),
-            id: s(e.target.map(Target::id).unwrap_or_default()),
+            id: s(match (&e.target, &e.page) {
+                (Some(t), _) => t.id(),
+                // Accessibility's keys by their number: "page:accessibility:0".
+                (None, Some(page)) => match e.key {
+                    Some(k) => format!("page:{}:{k}", page_id(page)),
+                    None => format!("page:{}", page_id(page)),
+                },
+                (None, None) => String::new(),
+            }),
+            link: e.page.is_some(),
+            page_switch: e.key.is_some(),
             keys: strings(e.caps.clone()),
             title: s(&e.d.title),
             detail: s(&e.d.detail),
@@ -1697,8 +1809,7 @@ mod tests {
     /// What the page reads from the config in `d`, for a Hyprland of `version`.
     fn read_at(d: &Path, version: Option<&lituus_hypr::Version>, live: Option<Vec<LiveBind>>) -> Read {
         let lua = reads_lua(version, d);
-        let section = ConfigFile::new(d, lua).read_section(SECTION);
-        Ok((read_binds(d, lua), section, live, Hyprland::at(d), lua))
+        Ok((read_binds(d, lua), ConfigFile::new(d, lua).read(), live, Hyprland::at(d), lua))
     }
 
     fn state_with(name: &str, config: &str, live: Option<&str>) -> (State, PathBuf) {
@@ -1767,6 +1878,61 @@ mod tests {
         assert!(volume.mono && volume.detail.starts_with("wpctl set-volume"));
         assert_eq!(row("Move window by dragging").keys.iter().collect::<Vec<_>>(), ["Super", "Left button"]);
         assert_eq!(row("Open Firefox").keys.iter().collect::<Vec<_>>(), ["Super", "Shift", "B"]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The binds other pages wrote to Lituus's file (Accessibility's keys, Power's lid) are
+    /// Lituus's, with the page that sets them, which a click opens; no longer "made while
+    /// Hyprland runs". The user's own bind on the same keys says Lituus's runs too (D-115, S-417).
+    #[test]
+    fn lituus_keys_are_listed_as_lituus_own() {
+        let d = dir("lituus-own");
+        std::fs::write(
+            d.join("hyprland.lua"),
+            "hl.bind(\"SUPER + Q\", hl.dsp.window.close())\nhl.bind(\"SUPER + equal\", hl.dsp.exec_cmd(\"wl-zoom\"))\n\
+             require(\"lituus\")\n",
+        )
+        .unwrap();
+        let file = ConfigFile::new(&d, true);
+        let keys = crate::accessibility::Choices { keys: [true, true, false], ..Default::default() };
+        file.write_section("Accessibility", &crate::accessibility::part(&keys, true, "lituus")).unwrap();
+        file.write_section(
+            "Power",
+            "-- Written by Lituus (Power). Change it in Lituus: the lid and the power button.\n\
+             hl.bind(\"switch:on:Lid Switch\", hl.dsp.exec_cmd(\"lituus --lid\"), { locked = true })\n",
+        )
+        .unwrap();
+        let live = r#"[{"modmask": 64, "key": "Q"}, {"modmask": 64, "key": "equal"}, {"modmask": 64, "key": "equal"},
+                       {"modmask": 64, "key": "minus"}]"#;
+        // The screen reader's key is off on Accessibility: not in the file, listed off.
+        let mut state = State { hypr_dir: Some(d.clone()), access_off: [false, false, true], ..Default::default() };
+        loaded(&mut state, read_at(&d, None, Some(serde_json::from_str(live).unwrap())));
+        let v = view(&state);
+        let t = titles(&v);
+        assert!(!t.iter().any(|x| x == "# NOT IN YOUR CONFIG"), "{t:?}");
+        let lituus = t.iter().position(|x| x == "# LITUUS'S").unwrap_or_else(|| panic!("{t:?}"));
+        assert_eq!(
+            t[lituus + 1..lituus + 5],
+            ["Zoom in", "Zoom out", "Turn the screen reader on or off", "Lock or suspend when the lid closes"],
+            "{t:?}"
+        );
+        // Accessibility's keys have their switch, which works as there; Power's lid has none.
+        let zoom = row(&v, "Zoom in");
+        assert_eq!(
+            (zoom.id.as_str(), zoom.from.as_str(), zoom.link, zoom.page_switch, zoom.on),
+            ("page:accessibility:0", "Set on Accessibility ›", true, true, true)
+        );
+        let reader = row(&v, "Turn the screen reader on or off");
+        assert_eq!((reader.id.as_str(), reader.on, reader.keys.row_count()), ("page:accessibility:2", false, 3));
+        let lid = row(&v, "Lock or suspend when the lid closes");
+        assert_eq!((lid.id.as_str(), lid.page_switch), ("page:power", false));
+        use slint::Model;
+        let group = v.rows.iter().find(|r| r.label == "LITUUS'S").unwrap();
+        assert_eq!(group.detail, "Set on Lituus's pages, in its own file; change them there");
+        // The user's Super =: both run.
+        let theirs = row(&v, "Open Wl-zoom");
+        assert!(theirs.warn && theirs.options.ends_with("Lituus's Super = runs too"), "{theirs:?}");
+        assert!(!row(&v, "Close window").warn);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

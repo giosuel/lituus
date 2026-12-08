@@ -203,14 +203,25 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// could write back another's part as it was before that one's change.
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// The page a part starts with: "Accessibility" for `-- Written by Lituus (Accessibility). …`.
+fn part_header(line: &str) -> Option<String> {
+    let trimmed = line.trim_start_matches(['-', '#']).trim_start();
+    (line.starts_with("--") || line.starts_with('#'))
+        .then(|| trimmed.strip_prefix("Written by Lituus (")?.split_once(')').map(|(p, _)| p.to_owned()))
+        .flatten()
+}
+
+/// The page whose part of Lituus's file has line `line` (counted from 1): where a bind read from
+/// the file was set. None before the first part.
+pub fn page_at(text: &str, line: usize) -> Option<String> {
+    text.lines().take(line).fold(None, |page, l| part_header(l).or(page))
+}
+
 /// The file's parts: (page, its lines). Text before the first part has no page.
 fn sections(text: &str) -> Vec<(Option<String>, String)> {
     let mut parts: Vec<(Option<String>, String)> = vec![(None, String::new())];
     for line in text.lines() {
-        let trimmed = line.trim_start_matches(['-', '#']).trim_start();
-        let page = (line.starts_with("--") || line.starts_with('#'))
-            .then(|| trimmed.strip_prefix("Written by Lituus (")?.split_once(')').map(|(p, _)| p.to_owned()))
-            .flatten();
+        let page = part_header(line);
         if page.is_some() {
             parts.push((page, String::new()));
         }
@@ -273,6 +284,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// A bind read from Lituus's file says which page set it (Shortcuts' "Lituus's" group).
+    #[test]
+    fn a_line_of_lituus_file_is_in_the_part_of_the_page_that_wrote_it() {
+        let text = "-- Lituus's file\n-- Written by Lituus (Shortcuts).\nhl.bind(\"SUPER + Q\", hl.dsp.window.close())\n\n\
+                    -- Written by Lituus (Accessibility). Change it in Lituus.\nhl.bind(\"SUPER + equal\", hl.dsp.exec_cmd(\"lituus --zoom in\"))\n";
+        assert_eq!(page_at(text, 1), None);
+        assert_eq!(page_at(text, 3).as_deref(), Some("Shortcuts"));
+        assert_eq!(page_at(text, 4).as_deref(), Some("Shortcuts"));
+        assert_eq!(page_at(text, 6).as_deref(), Some("Accessibility"));
+        assert_eq!(page_at(text, 60).as_deref(), Some("Accessibility"));
     }
 
     #[test]
