@@ -9,8 +9,18 @@ use crate::view;
 /// How many networks the popup lists; the tray menu puts the rest under "More networks".
 pub const NETWORKS: usize = 5;
 
+/// The popup's overview and pages, as `lituus --quick PAGE` names them and its window has them.
+pub const PAGES: [&str; 6] = ["overview", "wifi", "vpn", "bluetooth", "sound", "microphone"];
+
+/// `name` as one of `PAGES` (the overview for anything else).
+pub fn page(name: &str) -> &'static str {
+    PAGES.iter().copied().find(|p| *p == name).unwrap_or("overview")
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Quick {
+    /// There's a Wi-Fi card.
+    pub wifi_device: bool,
     /// There's a Wi-Fi card, and no hardware switch blocks it.
     pub wifi_available: bool,
     pub wifi_on: bool,
@@ -44,6 +54,9 @@ pub struct QuickVpn {
     /// Connected or connecting.
     pub on: bool,
     pub connected: bool,
+    /// When it was last connected (seconds since 1970; 0 if never): the overview's VPN tile
+    /// switches the one used last.
+    pub last_used: u64,
 }
 
 /// The popup's and the tray's rows; `airplane` is whether airplane mode is on (see `airplane.rs`),
@@ -101,6 +114,7 @@ pub fn build(snap: Option<&Snapshot>, airplane: bool, signing_in: &[String]) -> 
                 meta,
                 on: signing_in || matches!(state, Some(ActiveState::Activated | ActiveState::Activating)),
                 connected: state == Some(ActiveState::Activated),
+                last_used: c.timestamp,
             }
         })
         .collect();
@@ -124,7 +138,120 @@ pub fn build(snap: Option<&Snapshot>, airplane: bool, signing_in: &[String]) -> 
             None => "Wi-Fi: not connected".to_owned(),
         }
     };
-    Quick { wifi_available, wifi_on, status, networks, vpns, airplane, wired: wired(snap) }
+    Quick {
+        wifi_device: device.is_some(),
+        wifi_available,
+        wifi_on,
+        status,
+        networks,
+        vpns,
+        airplane,
+        wired: wired(snap),
+    }
+}
+
+/// A tile of the popup's overview (D-106): `page` is where its › leads, "" for none.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tile {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub line: String,
+    pub icon: &'static str,
+    pub on: bool,
+    pub page: &'static str,
+}
+
+/// The overview's tiles: Wi-Fi with a card, Bluetooth with an adapter, VPN with one set up, Night
+/// light with hyprsunset, the microphone with one, and Airplane mode. `bt` and `night` are what
+/// `bluetooth::quick` and `night::quick` give; `mic` the microphone's mute, if there is one.
+pub fn tiles(
+    q: &Quick,
+    bt: &(Option<bool>, Vec<crate::bluetooth::QuickDevice>),
+    night: &(bool, bool, String),
+    mic: Option<bool>,
+) -> Vec<Tile> {
+    let mut tiles = Vec::new();
+    if q.wifi_device {
+        let line = q.status.strip_prefix("Wi-Fi: ").unwrap_or(&q.status);
+        tiles.push(Tile {
+            id: "wifi",
+            name: "Wi-Fi",
+            line: capitalised(line),
+            icon: "wifi",
+            on: q.wifi_on,
+            page: "wifi",
+        });
+    }
+    if let Some(on) = bt.0 {
+        let connected: Vec<&str> = bt.1.iter().filter(|d| d.connected).map(|d| d.name.as_str()).collect();
+        let line = match connected.as_slice() {
+            _ if !on => "Off".to_owned(),
+            [] => "On".to_owned(),
+            [one] => (*one).to_owned(),
+            all => format!("{} connected", all.len()),
+        };
+        tiles.push(Tile { id: "bluetooth", name: "Bluetooth", line, icon: "bluetooth", on, page: "bluetooth" });
+    }
+    if !q.vpns.is_empty() {
+        let on: Vec<&QuickVpn> = q.vpns.iter().filter(|v| v.on).collect();
+        let line = match on.as_slice() {
+            [] => "Not connected".to_owned(),
+            [one] if !one.connected => one.meta.split(" · ").next().unwrap_or_default().to_owned(),
+            [one] => one.name.clone(),
+            all => format!("{} connected", all.len()),
+        };
+        tiles.push(Tile { id: "vpn", name: "VPN", line, icon: "vpn", on: !on.is_empty(), page: "vpn" });
+    }
+    let (installed, night_on, night_line) = night;
+    if *installed {
+        tiles.push(Tile {
+            id: "night",
+            name: "Night light",
+            line: night_line.clone(),
+            icon: "moon",
+            on: *night_on,
+            page: "",
+        });
+    }
+    if let Some(muted) = mic {
+        let line = if muted { "Muted" } else { "On" };
+        let icon = if muted { "mic-off" } else { "mic" };
+        tiles.push(Tile {
+            id: "microphone",
+            name: "Microphone",
+            line: line.into(),
+            icon,
+            on: !muted,
+            page: "microphone",
+        });
+    }
+    let line = if q.airplane { "On" } else { "Off" };
+    tiles.push(Tile {
+        id: "airplane",
+        name: "Airplane mode",
+        line: line.into(),
+        icon: "plane",
+        on: q.airplane,
+        page: "",
+    });
+    tiles
+}
+
+/// What the VPN tile switches: the VPNs that are on (to turn them off), or else the one used
+/// last (to connect it), by their row IDs.
+pub fn vpn_tile(q: &Quick) -> (Vec<String>, Option<String>) {
+    let on: Vec<String> = q.vpns.iter().filter(|v| v.on).map(|v| v.id.clone()).collect();
+    if !on.is_empty() {
+        return (on, None);
+    }
+    // The first listed when none was ever used: max_by_key keeps the last of equals.
+    let last = q.vpns.iter().rev().max_by_key(|v| v.last_used).map(|v| v.id.clone());
+    (Vec::new(), last)
+}
+
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
 /// Puts `networks` in the order `before` had them, new ones after. While the popup is open, a
@@ -198,6 +325,59 @@ mod tests {
         assert_eq!((off.meta.as_str(), off.on), ("VPN", false));
         let signing_in = vpn(&build(Some(&snap), false, &["u-uzh".into()]));
         assert_eq!((signing_in.meta.as_str(), signing_in.on, signing_in.connected), ("Signing in… · VPN", true, false));
+    }
+
+    #[test]
+    fn the_overviews_tiles() {
+        let q = build(Some(&home()), false, &[]);
+        let bt = (Some(true), Vec::new());
+        let night = (true, false, "Off".to_owned());
+        let t = tiles(&q, &bt, &night, Some(false));
+        let ids: Vec<&str> = t.iter().map(|t| t.id).collect();
+        assert_eq!(ids, ["wifi", "bluetooth", "night", "microphone", "airplane"], "no VPN set up: no VPN tile");
+        assert_eq!((t[0].line.as_str(), t[0].on, t[0].page), ("Lumen Home", true, "wifi"));
+        assert_eq!((t[1].line.as_str(), t[1].page), ("On", "bluetooth"));
+        assert_eq!((t[2].page, t[4].page), ("", ""), "Night light and Airplane mode have no page");
+        assert_eq!((t[3].line.as_str(), t[3].icon, t[3].on), ("On", "mic", true));
+        // No Bluetooth adapter, no microphone, no hyprsunset: those tiles aren't there.
+        let t = tiles(&q, &(None, Vec::new()), &(false, false, String::new()), None);
+        let ids: Vec<&str> = t.iter().map(|t| t.id).collect();
+        assert_eq!(ids, ["wifi", "airplane"]);
+        // Wi-Fi off says so.
+        let mut off = home();
+        off.wireless_enabled = false;
+        let t = tiles(&build(Some(&off), false, &[]), &bt, &night, Some(true));
+        assert_eq!((t[0].line.as_str(), t[0].on), ("Off", false));
+        assert_eq!((t[3].line.as_str(), t[3].icon), ("Muted", "mic-off"));
+    }
+
+    #[test]
+    fn the_vpn_tile_switches_the_one_used_last() {
+        let vpn = |id: &str, on: bool, last_used: u64| QuickVpn {
+            id: id.into(),
+            name: id.into(),
+            meta: "WireGuard".into(),
+            on,
+            connected: on,
+            last_used,
+        };
+        let mut q = Quick {
+            vpns: vec![vpn("conn:a", false, 10), vpn("conn:b", false, 30), vpn("conn:c", false, 20)],
+            ..Quick::default()
+        };
+        assert_eq!(vpn_tile(&q), (Vec::new(), Some("conn:b".to_owned())));
+        q.vpns[2].on = true;
+        assert_eq!(vpn_tile(&q), (vec!["conn:c".to_owned()], None));
+        // Never used: the first.
+        let q = Quick { vpns: vec![vpn("conn:a", false, 0), vpn("conn:b", false, 0)], ..Quick::default() };
+        assert_eq!(vpn_tile(&q).1.as_deref(), Some("conn:a"));
+        let t = tiles(
+            &Quick { vpns: vec![vpn("conn:a", true, 0)], ..Quick::default() },
+            &(None, Vec::new()),
+            &(false, false, String::new()),
+            None,
+        );
+        assert_eq!((t[0].id, t[0].line.as_str(), t[0].on), ("vpn", "conn:a", true));
     }
 
     #[test]

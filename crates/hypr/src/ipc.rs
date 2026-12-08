@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::binds::LiveBind;
 use crate::input::{Devices, Value, option_value};
-use crate::model::{Monitor, Version, Workspace};
+use crate::model::{Client, Monitor, Version, Workspace};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -72,6 +72,24 @@ impl Hyprland {
     /// All monitors, disabled ones too.
     pub fn monitors(&self) -> Result<Vec<Monitor>, Error> {
         self.json("monitors all")
+    }
+
+    /// The windows.
+    pub fn clients(&self) -> Result<Vec<Client>, Error> {
+        self.json("clients")
+    }
+
+    /// Moves the window `window` ("title:^(Lituus quick)$") by `dx`, `dy`: with a Lua config
+    /// through `hl.dsp.window.move`, before that with `movewindowpixel`.
+    pub fn move_window_by(&self, window: &str, dx: i32, dy: i32, lua: bool) -> Result<(), Error> {
+        if lua {
+            self.eval(&format!(
+                "hl.dispatch(hl.dsp.window.move({{ x = {dx}, y = {dy}, relative = true, window = {} }}))",
+                crate::binds::lua_string(window)
+            ))
+        } else {
+            ok(self.request(&format!("dispatch movewindowpixel {dx} {dy},{window}"))?)
+        }
     }
 
     pub fn workspaces(&self) -> Result<Vec<Workspace>, Error> {
@@ -246,5 +264,30 @@ mod tests {
         let seen = server.join().unwrap();
         assert_eq!(seen[0], r#"eval hl.dispatch(hl.dsp.exec_cmd("hyprsunset"))"#);
         assert_eq!(seen[1], "dispatch exec hyprsunset");
+    }
+
+    #[test]
+    fn the_quick_popup_is_found_and_moved() {
+        const CLIENTS: &str = r#"[{"address":"0x1","class":"kitty","title":"~","at":[10,50],"size":[800,600],"monitor":0},
+            {"address":"0x2","class":"ch.giosuel.Lituus","title":"Lituus quick","at":[2170,794],"size":[380,600],"monitor":1,"floating":true}]"#;
+        let (h, server) = fake(
+            |r| match r {
+                "j/clients" => CLIENTS.to_owned(),
+                r if r.starts_with("eval hl.dispatch(hl.dsp.window.move(") => "ok".to_owned(),
+                r if r.starts_with("dispatch movewindowpixel ") => "ok".to_owned(),
+                _ => "unknown request".to_owned(),
+            },
+            "",
+        );
+        let popup = h.clients().unwrap().into_iter().find(|c| c.title == "Lituus quick").unwrap();
+        assert_eq!((popup.at, popup.size, popup.monitor), ([2170, 794], [380, 600], 1));
+        h.move_window_by("title:^(Lituus quick)$", 0, -100, true).unwrap();
+        h.move_window_by("title:^(Lituus quick)$", 0, -100, false).unwrap();
+        let seen = server.join().unwrap();
+        assert_eq!(
+            seen[1],
+            r#"eval hl.dispatch(hl.dsp.window.move({ x = 0, y = -100, relative = true, window = "title:^(Lituus quick)$" }))"#
+        );
+        assert_eq!(seen[2], "dispatch movewindowpixel 0 -100,title:^(Lituus quick)$");
     }
 }

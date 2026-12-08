@@ -327,14 +327,19 @@ pub struct QuickDevice {
     /// "bt:" and its path.
     pub id: String,
     pub name: String,
-    /// "Connected · Headphones · battery 82 %", "Keyboard".
+    /// "Connected · 82 %", "Connecting…", "Game controller".
     pub meta: String,
     pub icon: &'static str,
     pub connected: bool,
+    /// Connecting or disconnecting.
+    pub busy: bool,
 }
 
+/// How many paired devices the popup's Bluetooth page lists.
+pub const QUICK_DEVICES: usize = 8;
+
 /// The quick popup's Bluetooth: whether it's on (`None` without an adapter, or without BlueZ),
-/// and the paired devices while it's on (three at most), connected first.
+/// and the paired devices while it's on (`QUICK_DEVICES` at most), connected first.
 pub fn quick(state: &State) -> (Option<bool>, Vec<QuickDevice>) {
     if state.not_running {
         return (None, Vec::new());
@@ -347,13 +352,15 @@ pub fn quick(state: &State) -> (Option<bool>, Vec<QuickDevice>) {
     devices.sort_by_key(|d| (!d.connected, d.alias.to_lowercase()));
     let devices = devices
         .into_iter()
-        .take(3)
+        .take(QUICK_DEVICES)
         .map(|d| {
-            let kind = capitalised(kind_label(d.kind()));
-            let meta = match (d.connected, d.battery) {
-                (true, Some(b)) => format!("Connected · {kind} · battery {b} %"),
-                (true, None) => format!("Connected · {kind}"),
-                (false, _) => kind,
+            let busy = state.busy.contains(&d.path);
+            let meta = match (busy, d.connected, d.battery) {
+                (true, true, _) => "Disconnecting…".to_owned(),
+                (true, false, _) => "Connecting…".to_owned(),
+                (false, true, Some(b)) => format!("Connected · {b} %"),
+                (false, true, None) => "Connected".to_owned(),
+                (false, false, _) => capitalised(kind_label(d.kind())),
             };
             QuickDevice {
                 id: format!("bt:{}", d.path),
@@ -361,6 +368,7 @@ pub fn quick(state: &State) -> (Option<bool>, Vec<QuickDevice>) {
                 meta,
                 icon: icon(d.kind()),
                 connected: d.connected,
+                busy,
             }
         })
         .collect();
@@ -1593,9 +1601,14 @@ mod tests {
         assert_eq!(on, Some(true));
         let names: Vec<(&str, bool)> = q.iter().map(|d| (d.name.as_str(), d.connected)).collect();
         assert_eq!(names, [("Sony WH-1000XM5", true), ("Pixel 8", false)]);
-        assert_eq!(q[0].meta, "Connected · Headphones · battery 82 %");
+        assert_eq!(q[0].meta, "Connected · 82 %");
         assert_eq!((q[1].meta.as_str(), q[1].icon), ("Phone", "phone"));
-        assert!(q[0].id.starts_with("bt:"));
+        assert!(q[0].id.starts_with("bt:") && !q[0].busy);
+        // Connecting: the row says so (and shows a spinner).
+        let mut connecting = state();
+        connecting.busy.insert(q[1].id.trim_start_matches("bt:").to_owned());
+        let (_, q2) = quick(&connecting);
+        assert!(q2[1].busy && q2[1].meta == "Connecting…", "{:?}", q2[1]);
         // Off: the switch, and no devices; no adapter: no Bluetooth at all.
         let mut off = state();
         off.snapshot.as_mut().unwrap().adapters[0].powered = false;

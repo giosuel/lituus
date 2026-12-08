@@ -496,30 +496,85 @@ fn s(text: impl AsRef<str>) -> SharedString {
     SharedString::from(text.as_ref())
 }
 
-/// The quick popup's Volume: the output in use's volume (1.0 is 100 %), whether it's muted, the
-/// highest the sliders go (as on the page), and the apps playing: `QUICK_APPS` at most, and how
-/// many more there are.
+/// The quick popup's volume and Sound page: the output in use's volume (1.0 is 100 %), whether
+/// it's muted, the highest the sliders go (as on the page), the line under it, the outputs, and
+/// the apps playing: `QUICK_APPS` at most, and how many more there are. Its Microphone too: the
+/// input in use's level and mute, and the inputs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Quick {
     pub volume: f32,
     pub muted: bool,
     pub max: f32,
+    /// "Speakers · 2 apps playing".
+    pub line: String,
+    pub outputs: Vec<QuickDevice>,
     pub apps: Vec<SoundApp>,
     pub more: usize,
+    /// The input in use's level and mute; `None` without one.
+    pub mic: Option<(f32, bool)>,
+    pub inputs: Vec<QuickDevice>,
 }
 
-/// The quick popup's Volume; `None` without an output.
+/// An output or an input to pick in the popup. `id`: its place in the outputs (or inputs), as
+/// "default-sink" and "default-source" take it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct QuickDevice {
+    pub id: String,
+    pub name: String,
+    pub meta: String,
+    pub icon: &'static str,
+    pub selected: bool,
+}
+
+/// The quick popup's sound; `None` without an output.
 pub fn quick(state: &State) -> Option<Quick> {
     let snap = state.snapshot.as_ref()?;
     let d = snap.default_sink()?;
     let order = quick_order(&snap.streams);
+    let playing = snap.streams.iter().filter(|st| !st.corked).count();
+    let line = match playing {
+        0 => format!("{} · nothing playing", d.description),
+        1 => format!("{} · 1 app playing", d.description),
+        n => format!("{} · {n} apps playing", d.description),
+    };
+    let devices = |list: &[lituus_sound::Device], used: Option<&lituus_sound::Device>, input: bool| {
+        list.iter()
+            .enumerate()
+            .map(|(i, x)| QuickDevice {
+                id: i.to_string(),
+                name: x.description.clone(),
+                meta: details(x),
+                icon: if input && icon(x.kind()) == "volume" { "mic" } else { icon(x.kind()) },
+                selected: used.is_some_and(|u| u.name == x.name),
+            })
+            .collect()
+    };
     Some(Quick {
         volume: d.volume.percent() as f32 / 100.0,
         muted: d.muted,
         max: if state.overamplify { 1.5 } else { 1.0 },
+        line,
+        outputs: devices(&snap.sinks, Some(d), false),
         apps: order.iter().take(QUICK_APPS).map(|st| app_row(state, snap, st)).collect(),
         more: order.len().saturating_sub(QUICK_APPS),
+        mic: snap.default_source().map(|m| (m.volume.percent() as f32 / 100.0, m.muted)),
+        inputs: devices(&snap.sources, snap.default_source(), true),
     })
+}
+
+/// The port in use, by its name ("Headphones").
+fn port_name(d: &lituus_sound::Device) -> Option<String> {
+    d.active_port.as_deref().and_then(|p| d.ports.iter().find(|x| x.name == p)).map(|p| p.description.clone())
+}
+
+/// The line under a device in its list: "Bluetooth · Headphones", "USB", "Headphones".
+fn details(d: &lituus_sound::Device) -> String {
+    match (port_name(d), bus(&d.bus)) {
+        (Some(p), "") => p,
+        (Some(p), b) => format!("{b} · {p}"),
+        (None, "") => kind_name(d.kind()).to_owned(),
+        (None, b) => b.to_owned(),
+    }
 }
 
 /// The apps in the popup's order: those playing before those paused, the newest first in each
@@ -622,9 +677,6 @@ pub fn view(state: &State) -> SoundView {
         (_, n) => sub.push_str(&format!(" · {n} recording")),
     }
     v.sub = s(sub);
-    let port_name = |d: &lituus_sound::Device| {
-        d.active_port.as_deref().and_then(|p| d.ports.iter().find(|x| x.name == p)).map(|p| p.description.clone())
-    };
     if let Some(d) = snap.default_sink() {
         v.hero = HeroInfo {
             icon: s(icon(d.kind())),
@@ -648,15 +700,7 @@ pub fn view(state: &State) -> SoundView {
             ..HeroInfo::default()
         };
     }
-    // The line under a device in its list: "Bluetooth · Headphones", "USB", "Headphones".
-    let details = |d: &lituus_sound::Device| {
-        s(match (port_name(d), bus(&d.bus)) {
-            (Some(p), "") => p,
-            (Some(p), b) => format!("{b} · {p}"),
-            (None, "") => kind_name(d.kind()).to_owned(),
-            (None, b) => b.to_owned(),
-        })
-    };
+    let details = |d: &lituus_sound::Device| s(details(d));
     let place = |devices: &[lituus_sound::Device], used: Option<&lituus_sound::Device>| {
         used.and_then(|u| devices.iter().position(|d| d.name == u.name)).map_or(-1, |i| i as i32)
     };
@@ -840,6 +884,32 @@ mod tests {
         state.overamplify = true;
         assert_eq!(quick(&state).map(|q| q.max), Some(1.5));
         assert_eq!(quick(&State::default()), None);
+    }
+
+    /// The popup's Sound page lists the outputs, the one in use picked, and says what's playing;
+    /// its Microphone page, the inputs and the level.
+    #[test]
+    fn the_quick_popup_lists_the_outputs_and_inputs() {
+        let state = State { snapshot: Some(snapshot()), ..State::default() };
+        let snap = state.snapshot.as_ref().unwrap();
+        let q = quick(&state).unwrap();
+        let used = snap.default_sink().unwrap();
+        assert_eq!(q.outputs.len(), snap.sinks.len());
+        let picked: Vec<&str> = q.outputs.iter().filter(|o| o.selected).map(|o| o.name.as_str()).collect();
+        assert_eq!(picked, [used.description.as_str()]);
+        assert_eq!(q.outputs[1].id, "1");
+        let playing = snap.streams.iter().filter(|s| !s.corked).count();
+        assert!(q.line.starts_with(&format!("{} · ", used.description)), "{}", q.line);
+        let what = match playing {
+            0 => "nothing playing".to_owned(),
+            1 => "1 app playing".to_owned(),
+            n => format!("{n} apps playing"),
+        };
+        assert!(q.line.ends_with(&what), "{}", q.line);
+        assert_eq!(q.inputs.len(), snap.sources.len());
+        assert_eq!(q.mic.is_some(), snap.default_source().is_some());
+        // An input's icon is a microphone unless it's a headset or the like.
+        assert!(q.inputs.iter().all(|i| i.icon != "volume"));
     }
 
     /// The popup shows three apps at most: those playing, newest first, then those paused; the

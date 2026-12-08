@@ -1,125 +1,449 @@
-// The quick popup: a small window from the tray icon (left-click), `lituus --quick` or a
-// keybind, with the nearest networks, the VPNs, the Bluetooth devices, the volume (with the apps
-// playing) and airplane mode, each under its heading. Its rows come from Rust (src/quick.rs, and main.rs for the rest).
+// The quick popup (D-106, D-107): a small window from the tray icon (left-click), `lituus --quick`
+// or a keybind. Its overview has a tile per area (a click switches it) and the volume; each tile's
+// › turns the popup into that area's page (Wi-Fi, VPN, Bluetooth, Microphone, and the volume's ›
+// Sound), and ‹, Esc or Alt+← comes back. Nothing opens and closes inside a page. Its rows come
+// from Rust (src/quick.rs, and main.rs for the rest).
 // Wayland doesn't let apps place windows, so a window rule floats it (see extras/hyprland.lua).
 import { Theme, Type, Size } from "theme.slint";
-import { Icon, SignalBars } from "icons.slint";
-import { Button, IconButton, Switch, CardTitle, Scroll, Focus, AppButton, Link } from "controls.slint";
+import { Icon, SignalBars, Spinner } from "icons.slint";
+import { Button, IconButton, Switch, Scroll, Focus, Focusable, AppButton, Link } from "controls.slint";
+import { TextField } from "dialogs.slint";
 import { Slider, SoundApp } from "sound.slint";
 
 /// A network, a VPN or a Bluetooth device. icon: "bars" (signal bars), or an icon name. active:
-/// connected or connecting, which its meta line says first. button: "Connect", "Disconnect" or
-/// "Cancel".
-export struct QuickRow { id: string, name: string, meta: string, icon: string, bars: int, active: bool, button: string }
+/// connected, which its meta line says first. busy: connecting or signing in (a spinner, and
+/// Cancel). failed: the last attempt failed, and meta says why. button: "Connect", "Disconnect"
+/// or "Cancel".
+export struct QuickRow { id: string, name: string, meta: string, icon: string, bars: int, active: bool, busy: bool, failed: bool, button: string }
+
+/// A tile of the overview. page: where its › leads ("wifi", "vpn", "bluetooth", "microphone"),
+/// or "" for a tile with nothing to choose from (Night light, Airplane mode).
+export struct QuickTile { id: string, name: string, line: string, icon: string, on: bool, page: string }
+
+/// An output or an input on the Sound and Microphone pages; a click makes it the one in use.
+export struct QuickOutput { id: string, name: string, meta: string, icon: string, selected: bool }
 
 // One quick action, the button, as the guide allows in lists people scan to act on. A click on
-// the row does the same, or opens Lituus on it once it's connected.
+// the row does the same, or opens Lituus on it once it's connected. A secured network asks for
+// its password in the row (`asking`), instead of Lituus's window opening for it.
 component Row inherits Rectangle {
     in property <QuickRow> entry;
+    in property <bool> asking;
+    in property <bool> wrong;
+    in-out property <string> password;
     callback button-clicked();
     callback opened();
-    height: 48px + Type.grow * 2;
-    border-radius: 8px;
-    background: touch.has-hover ? Theme.hover : transparent;
+    callback password-accepted();
+    callback password-cancelled();
+    height: layout.preferred-height;
+    border-radius: root.asking ? 10px : 8px;
+    border-width: root.asking ? 1px : 0;
+    border-color: Theme.border;
+    background: root.asking || touch.has-hover ? Theme.hover : transparent;
     accessible-role: list-item;
     accessible-label: entry.name + ", " + entry.meta;
     touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { if root.entry.active { root.opened(); } else { root.button-clicked(); } }
+        mouse-cursor: root.asking ? MouseCursor.default : MouseCursor.pointer;
+        clicked => {
+            if root.asking { return; }
+            if root.entry.active { root.opened(); } else { root.button-clicked(); }
+        }
     }
+    layout := VerticalLayout {
+        padding-bottom: root.asking ? 12px : 0;
+        HorizontalLayout {
+            height: 48px + Type.grow * 2;
+            padding-left: 10px;
+            padding-right: 10px;
+            spacing: 12px;
+            // Each drawn in one place, only one of them shown: no `if` per row.
+            Rectangle {
+                width: 20px;
+                SignalBars { bars: root.entry.bars; y: (parent.height - 14px) / 2; visible: root.entry.icon == "bars" && !root.entry.busy; }
+                Icon { name: root.entry.icon == "bars" || root.entry.busy ? "" : root.entry.icon; tint: root.entry.active ? Theme.accent : Theme.muted; size: 17px; }
+                Spinner { size: 16px; visible: root.entry.busy; }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 1px;
+                horizontal-stretch: 1;
+                Text { text: root.entry.name; color: Theme.text; font-size: Type.body; font-weight: 500; overflow: elide; }
+                Text {
+                    text: root.entry.meta;
+                    color: root.entry.failed ? Theme.danger : root.entry.active || root.entry.busy ? Theme.accent : Theme.muted;
+                    font-size: Type.note;
+                    overflow: elide;
+                }
+            }
+            if root.entry.button != "" && !root.asking: Button {
+                label: root.entry.button;
+                focus-key: "quick:" + root.entry.id;
+                button-height: Size.button-row;
+                horizontal-stretch: 0;
+                min-width: self.preferred-width;
+                max-width: self.preferred-width;
+                y: (parent.height - self.height) / 2;
+                clicked => { root.button-clicked(); }
+            }
+        }
+        if root.asking: VerticalLayout {
+            padding-left: 42px;
+            padding-right: 12px;
+            spacing: 8px;
+            Text { text: "Password"; color: Theme.muted; font-size: Type.note; }
+            TextField {
+                password: true;
+                label: "Password for " + root.entry.name;
+                autofocus: true;
+                invalid: root.wrong;
+                text <=> root.password;
+                accepted => { if root.password != "" { root.password-accepted(); } }
+            }
+            if root.wrong: Text { text: "The password is wrong. Try again."; color: Theme.danger; font-size: Type.note; wrap: word-wrap; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                padding-top: 2px;
+                Button { label: "Cancel"; button-height: Size.button-row + 2px; clicked => { root.password-cancelled(); } }
+                Button {
+                    label: "Connect";
+                    kind: "primary";
+                    enabled: root.password != "";
+                    button-height: Size.button-row + 2px;
+                    clicked => { root.password-accepted(); }
+                }
+            }
+        }
+    }
+}
+
+// A tile of the overview: the left part switches it, the › opens its page.
+component Tile inherits Rectangle {
+    in property <QuickTile> tile;
+    callback switched();
+    callback opened();
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: tile.on ? Theme.accent-soft-border : Theme.ctrl-border;
+    background: tile.on ? Theme.accent-soft-bg : Theme.ctrl-bg;
+    HorizontalLayout {
+        Focusable {
+            horizontal-stretch: 1;
+            border-radius: root.tile.page != "" ? 0 : 14px;
+            ring-gap: -2px;
+            focus-key: "quick-tile:" + root.tile.id;
+            accessible-role: switch;
+            accessible-label: root.tile.name;
+            accessible-checked: root.tile.on;
+            accessible-action-default => { root.switched(); }
+            activated => { root.switched(); }
+            HorizontalLayout {
+                padding-left: 9px;
+                padding-right: 6px;
+                spacing: 8px;
+                Rectangle {
+                    width: 30px;
+                    height: 30px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 15px;
+                    background: root.tile.on ? Theme.accent : Theme.border2;
+                    Icon { name: root.tile.icon; tint: root.tile.on ? Theme.on-accent : Theme.muted; size: 17px; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Text { text: root.tile.name; color: Theme.text; font-size: Type.body; font-weight: 600; overflow: elide; }
+                    Text { text: root.tile.line; color: root.tile.on ? Theme.accent : Theme.muted; font-size: Type.note; overflow: elide; }
+                }
+            }
+        }
+        // Drawn on every tile, shown only on those with a page: no `if` per tile.
+        Rectangle {
+            width: root.tile.page != "" ? 28px : 0px;
+            visible: root.tile.page != "";
+            Rectangle { x: 0; width: 1px; background: root.tile.on ? Theme.accent-soft-border : Theme.ctrl-border; }
+            Focusable {
+                enabled: root.tile.page != "";
+                border-radius: 13px;
+                ring-gap: -2px;
+                focus-key: "quick-more:" + root.tile.page;
+                background: self.has-hover ? Theme.hover : transparent;
+                accessible-role: button;
+                accessible-label: root.tile.name + " details";
+                accessible-action-default => { if root.tile.page != "" { root.opened(); } }
+                activated => { root.opened(); }
+                Icon { name: "chevron-right"; size: 15px; tint: parent.has-hover ? Theme.text : Theme.muted; }
+            }
+        }
+    }
+}
+
+// The top of a page: ‹, the page's title, and its switch or tools on the right.
+component PageHead inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> page;
+    callback back();
+    height: 36px;
+    spacing: 6px;
+    IconButton {
+        icon: "back";
+        label: "Back";
+        flat: true;
+        size: 28px;
+        focus-key: "quick-back:" + root.page;
+        y: (parent.height - self.height) / 2;
+        clicked => { root.back(); }
+    }
+    Text { text: root.text; color: Theme.text; font-size: Type.card-title; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+    @children
+}
+
+// The bottom of a page: Lituus's own page for it, and anything else (Pair a device…) before it.
+component PageFoot inherits VerticalLayout {
+    in property <string> text;
+    callback clicked();
+    spacing: 8px;
+    padding-top: 2px;
+    vertical-stretch: 0;
+    Rectangle { height: 1px; background: Theme.border; }
+    HorizontalLayout {
+        spacing: 8px;
+        @children
+        Button { label: root.text; button-height: Size.button-dialog; horizontal-stretch: 1; clicked => { root.clicked(); } }
+    }
+}
+
+// A group's name inside a page ("Connected", "Output"); not a section that opens and closes.
+component GroupLabel inherits Text {
+    color: Theme.muted;
+    font-size: Type.note;
+    font-weight: 600;
+    height: 26px;
+    vertical-alignment: bottom;
+    x: 10px;
+}
+
+// What a page has instead of its list: Wi-Fi off, nothing paired.
+component Empty inherits VerticalLayout {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> text;
+    in property <string> action;
+    callback acted();
+    padding-top: 26px;
+    padding-bottom: 22px;
+    spacing: 8px;
+    alignment: center;
+    HorizontalLayout {
+        alignment: center;
+        Rectangle {
+            width: 44px;
+            height: 44px;
+            border-radius: 22px;
+            background: Theme.border;
+            Icon { name: root.icon; size: 22px; tint: Theme.muted; }
+        }
+    }
+    Text { text: root.title; color: Theme.text; font-size: Type.body + 1px; font-weight: 600; horizontal-alignment: center; }
+    Text { text: root.text; color: Theme.muted; font-size: Type.note; horizontal-alignment: center; wrap: word-wrap; }
+    if root.action != "": HorizontalLayout {
+        alignment: center;
+        padding-top: 6px;
+        Button { label: root.action; kind: "primary"; button-height: Size.button-row + 4px; clicked => { root.acted(); } }
+    }
+}
+
+// An output or an input: a click makes it the one in use.
+component OutputRow inherits Focusable {
+    in property <QuickOutput> entry;
+    callback picked();
+    height: 42px + Type.grow * 2;
+    border-radius: 8px;
+    ring-gap: -2px;
+    focus-key: "quick-out:" + root.entry.id;
+    background: root.entry.selected ? Theme.accent-soft-bg : self.has-hover ? Theme.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.entry.name + ", " + root.entry.meta;
+    accessible-checkable: true;
+    accessible-checked: root.entry.selected;
+    accessible-action-default => { root.picked(); }
+    activated => { root.picked(); }
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
         spacing: 12px;
-        // Both drawn in one place, only one of them shown: no `if` per row.
-        Rectangle {
-            width: 20px;
-            SignalBars { bars: root.entry.bars; y: (parent.height - 14px) / 2; visible: root.entry.icon == "bars"; }
-            Icon { name: root.entry.icon == "bars" ? "" : root.entry.icon; tint: root.entry.active ? Theme.accent : Theme.muted; }
-        }
+        Icon { name: root.entry.icon; size: 17px; tint: root.entry.selected ? Theme.accent : Theme.muted; y: (parent.height - self.height) / 2; }
         VerticalLayout {
             alignment: center;
             spacing: 1px;
             horizontal-stretch: 1;
             Text { text: root.entry.name; color: Theme.text; font-size: Type.body; font-weight: 500; overflow: elide; }
-            Text { text: root.entry.meta; color: root.entry.active ? Theme.accent : Theme.muted; font-size: Type.label; overflow: elide; }
+            Text { text: root.entry.meta; color: Theme.muted; font-size: Type.note; overflow: elide; }
         }
-        if root.entry.button != "": Button {
-            label: root.entry.button;
-            focus-key: "quick:" + root.entry.id;
-            button-height: Size.button-row;
-            horizontal-stretch: 0;
-            min-width: self.preferred-width;
-            max-width: self.preferred-width;
+        Rectangle {
+            width: 16px;
+            height: 16px;
             y: (parent.height - self.height) / 2;
-            clicked => { root.button-clicked(); }
+            border-radius: 8px;
+            border-width: root.entry.selected ? 5px : 1.5px;
+            border-color: root.entry.selected ? Theme.accent : Theme.faint;
         }
     }
 }
 
-// A section's title, with its switch or tools on the right.
-component Heading inherits HorizontalLayout {
-    in property <string> text;
-    height: 34px;
+// A volume: its mute button, slider and number, and on the overview the › to Sound.
+component VolumeRow inherits HorizontalLayout {
+    in property <string> icon;
+    in property <string> muted-icon;
+    in property <string> name;
+    in property <float> value;
+    in property <bool> muted;
+    in property <float> maximum: 1;
+    in property <bool> more;
+    callback moved(float);
+    callback mute-clicked();
+    callback more-clicked();
+    padding-left: 2px;
+    padding-right: root.more ? 0 : 4px;
     spacing: 10px;
-    CardTitle { text: root.text; horizontal-stretch: 1; }
-    @children
+    height: 40px;
+    IconButton {
+        icon: root.muted ? root.muted-icon : root.icon;
+        label: root.muted ? "Unmute " + root.name : "Mute " + root.name;
+        flat: true;
+        y: (parent.height - self.height) / 2;
+        clicked => { root.mute-clicked(); }
+    }
+    Slider {
+        label: root.name;
+        value: root.value;
+        faded: root.muted;
+        maximum: root.maximum;
+        mark: root.maximum > 1 ? 1 : -1;
+        y: (parent.height - self.height) / 2;
+        horizontal-stretch: 1;
+        moved(v) => { root.moved(v); }
+    }
+    Text {
+        text: root.muted ? "Muted" : round(root.value * 100) + " %";
+        color: Theme.muted;
+        font-size: Type.note;
+        font-family: "JetBrains Mono";
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        width: 48px;
+    }
+    // Drawn always, shown on the overview's only: no `if`.
+    IconButton {
+        icon: "chevron-right";
+        label: "Sound details";
+        flat: true;
+        size: 28px;
+        icon-size: 15px;
+        focus-key: "quick-more:sound";
+        enabled: root.more;
+        visible: root.more;
+        width: root.more ? 28px : 0px;
+        y: (parent.height - self.height) / 2;
+        clicked => { root.more-clicked(); }
+    }
 }
 
-// A line in place of a section's rows ("Wi-Fi: off", "No paired devices").
-component Note inherits HorizontalLayout {
-    in property <string> text;
-    height: 34px;
-    padding-left: 10px;
-    Text { text: root.text; color: Theme.muted; font-size: Type.note; vertical-alignment: center; overflow: elide; }
+// A page, or the overview, in the popup's one place. The page shown slides in: a page from the
+// right, the overview (coming back) from the left. The one it replaces goes at once.
+component Slide inherits Rectangle {
+    in property <bool> shown;
+    in property <bool> from-left;
+    visible: root.shown;
+    states [
+        here when root.shown: {
+            x: 0;
+            opacity: 1;
+            in {
+                animate x, opacity { duration: 180ms; easing: ease-out; }
+            }
+        }
+        away when !root.shown: {
+            x: root.from-left ? -48px : 48px;
+            opacity: 0;
+        }
+    ]
 }
 
 export component QuickWindow inherits Window {
+    /// "overview", "wifi", "vpn", "bluetooth", "sound" or "microphone". Rust sets it as the popup
+    /// opens; ›, ‹ and the keys change it here, and say so (page-shown).
+    in-out property <string> page: "overview";
+    in property <[QuickTile]> tiles;
     in property <bool> wifi-available;
     in property <bool> wifi-on;
+    /// What the Wi-Fi page says instead of the networks: off, blocked, no device.
     in property <string> wifi-status;
     in property <[QuickRow]> networks;
     in property <[QuickRow]> vpns;
-    /// Bluetooth: there's an adapter (and BlueZ), it's on, and its paired devices.
-    in property <bool> bt-available;
+    /// Bluetooth: it's on, and its devices, connected and paired.
     in property <bool> bt-on;
-    in property <[QuickRow]> devices;
+    in property <[QuickRow]> devices-connected;
+    in property <[QuickRow]> devices-paired;
     /// The output in use: its volume (1.0 is 100 %), mute, and the slider's top.
     in property <bool> sound-available;
     in property <float> volume;
     in property <bool> muted;
     in property <float> volume-max: 1;
+    /// Under the overview's volume: "Speakers · 2 apps playing".
+    in property <string> sound-line;
+    in property <[QuickOutput]> outputs;
     /// The apps playing, three at most (playing first, newest first), and how many more there are.
     in property <[SoundApp]> apps;
     in property <int> apps-more;
-    in property <bool> airplane;
-    /// Night light (D-57): its row, above Airplane mode, while hyprsunset is installed.
-    in property <bool> night-available;
-    in property <bool> night;
-    in property <string> night-line;
-    callback night-switched();
+    /// The microphone in use: its level, mute, and the inputs to pick from.
+    in property <float> mic-volume;
+    in property <bool> mic-muted;
+    in property <[QuickOutput]> inputs;
+    /// The network whose password is asked in its row (its id), if any, and whether the last one
+    /// was wrong. The password typed is read back when it's accepted.
+    in property <string> password-row;
+    in property <bool> password-wrong;
+    in-out property <string> password;
+    /// A page was shown: Rust sets the popup's height, and scans on Wi-Fi's.
+    callback page-shown(string);
+    /// A tile's left part: "wifi", "bluetooth", "vpn", "night", "microphone", "airplane".
+    callback tile-switched(string);
     callback wifi-switched();
     callback rescan();
     /// A row's button, or a click on a row that isn't connected.
     callback row-button(string);
     /// A click on a connected row: Lituus opens on it.
     callback row-opened(string);
+    callback password-accepted(string);
+    callback password-cancelled();
     callback bt-switched();
+    callback pair-clicked();
     callback volume-moved(float);
     callback mute-clicked();
+    callback output-picked(string);
     callback app-volume-moved(string, float);
     callback app-mute-clicked(string);
-    /// "N more on the Sound page": Lituus opens on the apps.
+    /// "N more in Lituus": Lituus opens on the apps.
     callback apps-more-clicked();
-    callback airplane-switched();
+    callback mic-volume-moved(float);
+    callback mic-mute-clicked();
+    callback input-picked(string);
+    /// A page's footer: Lituus opens on its page ("wifi", "vpn", "bluetooth", "sound").
+    callback settings-page(string);
     callback open-main();
     callback open-settings();
     callback dismissed();
     in-out property <bool> pointer-was-in;
-    /// The height that shows everything without scrolling: Lituus opens the popup at it, or at the
-    /// screen's free height when that's less (see toggle_quick). Its size isn't fixed, so the
-    /// layout follows the window when it's resized.
-    out property <length> fit-height: body.preferred-height + lists.content-height;
+    /// The height that shows the page without scrolling: Lituus sets the popup to it, or to the
+    /// screen's free height when that's less (see toggle_quick and page-shown).
+    out property <length> fit-height: root.page == "wifi" ? wifi.preferred-height + wifi-list.content-height
+        : root.page == "vpn" ? vpn.preferred-height + vpn-list.content-height
+        : root.page == "bluetooth" ? bluetooth.preferred-height + bt-list.content-height
+        : root.page == "sound" ? sound.preferred-height + sound-list.content-height
+        : root.page == "microphone" ? microphone.preferred-height + mic-list.content-height
+        : overview.preferred-height;
 
     title: "Lituus quick";
     icon: @image-url("assets/logo-mark.svg");
@@ -128,6 +452,29 @@ export component QuickWindow inherits Window {
     background: Theme.surface;
     default-font-family: "Inter";
     default-font-size: Type.body;
+
+    /// To a page, from its › (or `lituus --quick wifi` while it's open): from the keyboard, its ‹
+    /// takes the focus.
+    public function open(page: string) {
+        root.page = page;
+        root.page-shown(page);
+        if Focus.keyboard {
+            Focus.back-key = "quick-back:" + page;
+            Focus.back-to = -1;
+        }
+    }
+
+    /// Back to the overview, the focus on the › it came from.
+    public function back() {
+        if root.page == "overview" { return; }
+        let from = root.page;
+        root.page = "overview";
+        root.page-shown("overview");
+        if Focus.keyboard {
+            Focus.back-key = "quick-more:" + from;
+            Focus.back-to = -1;
+        }
+    }
 
     // As in the main window (see there): when the control with the focus goes away, the
     // window takes it.
@@ -155,174 +502,294 @@ export component QuickWindow inherits Window {
         }
 
         keys := FocusScope {
+            // Esc closes what's open: the password in a row, then the page, then the popup.
             key-pressed(event) => {
                 if event.text == Key.Escape {
-                    root.dismissed();
+                    if root.password-row != "" {
+                        root.password-cancelled();
+                    } else if root.page != "overview" {
+                        root.back();
+                    } else {
+                        root.dismissed();
+                    }
+                    return accept;
+                }
+                if event.modifiers.alt && event.text == Key.LeftArrow && root.page != "overview" {
+                    root.back();
                     return accept;
                 }
                 reject
             }
-            body := VerticalLayout {
-                padding: 16px;
-                spacing: 8px;
-                Heading {
-                    text: "Wi-Fi";
-                    if root.wifi-on: IconButton { icon: "rescan"; label: "Rescan"; clicked => { root.rescan(); } }
-                    if root.wifi-available: Switch {
-                        on: root.wifi-on;
-                        label: "Wi-Fi";
-                        switch-width: 40px;
-                        y: (parent.height - self.height) / 2;
-                        toggled => { root.wifi-switched(); }
+
+            // Every page in one place, only the one shown visible (and taking clicks and Tab).
+            Rectangle {
+                clip: true;
+
+                overview-slide := Slide {
+                    shown: root.page == "overview";
+                    from-left: true;
+                    overview := VerticalLayout {
+                        padding: 16px;
+                        padding-top: 14px;
+                        spacing: 8px;
+                        Rectangle {
+                            property <length> tile-width: (self.width - 8px) / 2;
+                            property <length> tile-height: 58px + Type.grow * 2;
+                            height: ceil(root.tiles.length / 2) * (self.tile-height + 8px) - 8px;
+                            for t[i] in root.tiles: Tile {
+                                x: mod(i, 2) * (parent.tile-width + 8px);
+                                y: floor(i / 2) * (parent.tile-height + 8px);
+                                width: parent.tile-width;
+                                height: parent.tile-height;
+                                tile: t;
+                                switched => { root.tile-switched(t.id); }
+                                opened => { root.open(t.page); }
+                            }
+                        }
+                        if root.sound-available: VerticalLayout {
+                            padding-top: 4px;
+                            VolumeRow {
+                                icon: "volume";
+                                muted-icon: "volume-off";
+                                name: "Volume";
+                                value: root.volume;
+                                muted: root.muted;
+                                maximum: root.volume-max;
+                                more: true;
+                                moved(v) => { root.volume-moved(v); }
+                                mute-clicked => { root.mute-clicked(); }
+                                more-clicked => { root.open("sound"); }
+                            }
+                            Text { text: root.sound-line; color: Theme.muted; font-size: Type.note; overflow: elide; x: 44px; width: parent.width - 44px; }
+                        }
+                        Rectangle { height: 1px; background: Theme.border; }
+                        HorizontalLayout {
+                            padding-top: 2px;
+                            spacing: 8px;
+                            Button { label: "Open Lituus"; button-height: Size.button-dialog; horizontal-stretch: 1; clicked => { root.open-main(); } }
+                            IconButton { icon: "settings"; label: "Settings"; size: 36px; clicked => { root.open-settings(); } }
+                        }
                     }
                 }
-                // The lists scroll when there's more than the popup's height; the volume, airplane
-                // mode and the buttons stay at the bottom.
-                lists := Scroll {
-                    vertical-stretch: 1;
-                    spacing: 2px;
-                    bar-inset: -12px;
-                    if root.networks.length == 0: Note { text: root.wifi-status; }
-                    for n in root.networks: Row { entry: n; button-clicked => { root.row-button(n.id); } opened => { root.row-opened(n.id); } }
-                    if root.vpns.length > 0: Heading { text: "VPN"; padding-top: 10px; height: 44px; }
-                    for v in root.vpns: Row { entry: v; button-clicked => { root.row-button(v.id); } opened => { root.row-opened(v.id); } }
-                    if root.bt-available: Heading {
-                        text: "Bluetooth";
-                        padding-top: 10px;
-                        height: Size.row-one;
-                        VerticalLayout {
-                            alignment: center;
-                            Switch { on: root.bt-on; label: "Bluetooth"; switch-width: 40px; toggled => { root.bt-switched(); } }
+
+                Slide {
+                    shown: root.page == "wifi";
+                    wifi := VerticalLayout {
+                        padding: 16px;
+                        padding-top: 14px;
+                        spacing: 8px;
+                        PageHead {
+                            text: "Wi-Fi";
+                            page: "wifi";
+                            back => { root.back(); }
+                            if root.wifi-on: IconButton { icon: "rescan"; label: "Rescan"; size: 28px; y: (parent.height - self.height) / 2; clicked => { root.rescan(); } }
+                            if root.wifi-available: Switch {
+                                on: root.wifi-on;
+                                label: "Wi-Fi";
+                                switch-width: 40px;
+                                y: (parent.height - self.height) / 2;
+                                toggled => { root.wifi-switched(); }
+                            }
                         }
-                    }
-                    if root.bt-available && root.devices.length == 0: Note { text: root.bt-on ? "No paired devices" : "Off"; }
-                    for d in root.devices: Row { entry: d; button-clicked => { root.row-button(d.id); } opened => { root.row-opened(d.id); } }
-                }
-                Rectangle { height: 1px; background: Theme.border; }
-                if root.sound-available: VerticalLayout {
-                    spacing: 2px;
-                    Heading { text: "Volume"; }
-                    HorizontalLayout {
-                        padding-left: 2px;
-                        padding-right: 4px;
-                        spacing: 10px;
-                        height: 36px;
-                        IconButton {
-                            icon: root.muted ? "volume-off" : "volume";
-                            label: root.muted ? "Unmute" : "Mute";
-                            y: (parent.height - self.height) / 2;
-                            clicked => { root.mute-clicked(); }
-                        }
-                        Slider {
-                            label: "Volume";
-                            value: root.volume;
-                            faded: root.muted;
-                            maximum: root.volume-max;
-                            mark: root.volume-max > 1 ? 1 : -1;
-                            y: (parent.height - self.height) / 2;
-                            horizontal-stretch: 1;
-                            moved(v) => { root.volume-moved(v); }
-                        }
-                        Text {
-                            text: root.muted ? "Muted" : round(root.volume * 100) + " %";
-                            color: Theme.muted;
-                            font-size: Type.note;
-                            font-family: "JetBrains Mono";
-                            horizontal-alignment: right;
-                            vertical-alignment: center;
-                            width: 48px;
-                        }
-                    }
-                    // Each app under the output, as pavucontrol lists them: its icon mutes it, and its
-                    // slider and number line up with the output's. Moving an app to another output is
-                    // left to the Sound page.
-                    for a in root.apps: HorizontalLayout {
-                        padding-left: 2px;
-                        padding-right: 4px;
-                        spacing: 10px;
-                        height: Size.row-one;
-                        AppButton {
-                            picture: a.icon;
-                            has-picture: a.has-icon;
-                            crossed: a.muted;
-                            label: (a.muted ? "Unmute " : "Mute ") + a.name;
-                            y: (parent.height - self.height) / 2;
-                            clicked => { root.app-mute-clicked(a.id); }
-                        }
-                        VerticalLayout {
-                            alignment: center;
+                        wifi-list := Scroll {
+                            vertical-stretch: 1;
                             spacing: 2px;
-                            horizontal-stretch: 1;
-                            HorizontalLayout {
-                                Text { text: a.name; color: Theme.muted; font-size: Type.note; horizontal-stretch: 0; }
-                                Text { text: a.sub == "" ? "" : " · " + a.sub; color: Theme.faint; font-size: Type.note; overflow: elide; horizontal-stretch: 1; }
+                            bar-inset: -12px;
+                            if !root.wifi-on: Empty {
+                                icon: "wifi-off";
+                                title: root.wifi-available ? "Wi-Fi is off" : "No Wi-Fi";
+                                text: root.wifi-available ? "Turn it on to see the networks nearby." : root.wifi-status;
+                                action: root.wifi-available ? "Turn on Wi-Fi" : "";
+                                acted => { root.wifi-switched(); }
                             }
-                            HorizontalLayout {
+                            if root.wifi-on && root.networks.length == 0: Text {
+                                text: "Looking for networks…";
+                                color: Theme.muted;
+                                font-size: Type.note;
+                                height: 40px;
+                                vertical-alignment: center;
+                                x: 10px;
+                            }
+                            for n in root.networks: Row {
+                                entry: n;
+                                asking: root.password-row == n.id;
+                                wrong: root.password-wrong;
+                                password <=> root.password;
+                                button-clicked => { root.row-button(n.id); }
+                                opened => { root.row-opened(n.id); }
+                                password-accepted => { root.password-accepted(n.id); }
+                                password-cancelled => { root.password-cancelled(); }
+                            }
+                        }
+                        PageFoot { text: "Network settings"; clicked => { root.settings-page("wifi"); } }
+                    }
+                }
+
+                Slide {
+                    shown: root.page == "vpn";
+                    vpn := VerticalLayout {
+                        padding: 16px;
+                        padding-top: 14px;
+                        spacing: 8px;
+                        PageHead { text: "VPN"; page: "vpn"; back => { root.back(); } }
+                        vpn-list := Scroll {
+                            vertical-stretch: 1;
+                            spacing: 2px;
+                            bar-inset: -12px;
+                            for v in root.vpns: Row { entry: v; button-clicked => { root.row-button(v.id); } opened => { root.row-opened(v.id); } }
+                        }
+                        PageFoot { text: "VPN settings"; clicked => { root.settings-page("vpn"); } }
+                    }
+                }
+
+                Slide {
+                    shown: root.page == "bluetooth";
+                    bluetooth := VerticalLayout {
+                        padding: 16px;
+                        padding-top: 14px;
+                        spacing: 8px;
+                        PageHead {
+                            text: "Bluetooth";
+                            page: "bluetooth";
+                            back => { root.back(); }
+                            Switch { on: root.bt-on; label: "Bluetooth"; switch-width: 40px; y: (parent.height - self.height) / 2; toggled => { root.bt-switched(); } }
+                        }
+                        bt-list := Scroll {
+                            vertical-stretch: 1;
+                            spacing: 2px;
+                            bar-inset: -12px;
+                            if !root.bt-on || root.devices-connected.length + root.devices-paired.length == 0: Empty {
+                                icon: "bluetooth-off";
+                                title: root.bt-on ? "No devices paired yet" : "Bluetooth is off";
+                                text: root.bt-on ? "Pair a device to see it here." : "Turn it on to use your devices.";
+                                action: root.bt-on ? "" : "Turn on Bluetooth";
+                                acted => { root.bt-switched(); }
+                            }
+                            if root.bt-on && root.devices-connected.length > 0: GroupLabel { text: "Connected"; }
+                            for d in root.devices-connected: Row { entry: d; button-clicked => { root.row-button(d.id); } opened => { root.row-opened(d.id); } }
+                            if root.bt-on && root.devices-paired.length > 0: GroupLabel { text: "Paired"; }
+                            for d in root.devices-paired: Row { entry: d; button-clicked => { root.row-button(d.id); } opened => { root.row-opened(d.id); } }
+                        }
+                        PageFoot {
+                            text: "Bluetooth settings";
+                            clicked => { root.settings-page("bluetooth"); }
+                            Button { label: "Pair a device…"; button-height: Size.button-dialog; enabled: root.bt-on; clicked => { root.pair-clicked(); } }
+                        }
+                    }
+                }
+
+                Slide {
+                    shown: root.page == "sound";
+                    sound := VerticalLayout {
+                        padding: 16px;
+                        padding-top: 14px;
+                        spacing: 8px;
+                        PageHead { text: "Sound"; page: "sound"; back => { root.back(); } }
+                        sound-list := Scroll {
+                            vertical-stretch: 1;
+                            spacing: 2px;
+                            bar-inset: -12px;
+                            VolumeRow {
+                                icon: "volume";
+                                muted-icon: "volume-off";
+                                name: "Volume";
+                                value: root.volume;
+                                muted: root.muted;
+                                maximum: root.volume-max;
+                                moved(v) => { root.volume-moved(v); }
+                                mute-clicked => { root.mute-clicked(); }
+                            }
+                            GroupLabel { text: "Output"; }
+                            for o in root.outputs: OutputRow { entry: o; picked => { root.output-picked(o.id); } }
+                            if root.apps.length > 0: GroupLabel { text: "Apps"; }
+                            // Each app, as pavucontrol lists them: its icon mutes it, and its slider
+                            // and number line up with the output's. Moving an app to another output
+                            // is left to the Sound page.
+                            for a in root.apps: HorizontalLayout {
+                                padding-left: 2px;
+                                padding-right: 4px;
                                 spacing: 10px;
-                                Slider {
-                                    label: a.name + " volume";
-                                    value: a.volume;
-                                    faded: a.muted;
-                                    maximum: root.volume-max;
-                                    mark: root.volume-max > 1 ? 1 : -1;
-                                    horizontal-stretch: 1;
-                                    moved(v) => { root.app-volume-moved(a.id, v); }
+                                height: Size.row-one;
+                                AppButton {
+                                    picture: a.icon;
+                                    has-picture: a.has-icon;
+                                    crossed: a.muted;
+                                    label: (a.muted ? "Unmute " : "Mute ") + a.name;
+                                    y: (parent.height - self.height) / 2;
+                                    clicked => { root.app-mute-clicked(a.id); }
                                 }
-                                Text {
-                                    text: a.muted ? "Muted" : round(a.volume * 100) + " %";
-                                    color: Theme.muted;
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 2px;
+                                    horizontal-stretch: 1;
+                                    HorizontalLayout {
+                                        Text { text: a.name; color: Theme.muted; font-size: Type.note; horizontal-stretch: 0; }
+                                        Text { text: a.sub == "" ? "" : " · " + a.sub; color: Theme.faint; font-size: Type.note; overflow: elide; horizontal-stretch: 1; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        Slider {
+                                            label: a.name + " volume";
+                                            value: a.volume;
+                                            faded: a.muted;
+                                            maximum: root.volume-max;
+                                            mark: root.volume-max > 1 ? 1 : -1;
+                                            horizontal-stretch: 1;
+                                            moved(v) => { root.app-volume-moved(a.id, v); }
+                                        }
+                                        Text {
+                                            text: a.muted ? "Muted" : round(a.volume * 100) + " %";
+                                            color: Theme.muted;
+                                            font-size: Type.note;
+                                            font-family: "JetBrains Mono";
+                                            horizontal-alignment: right;
+                                            vertical-alignment: center;
+                                            width: 48px;
+                                        }
+                                    }
+                                }
+                            }
+                            if root.apps-more > 0: HorizontalLayout {
+                                alignment: start;
+                                padding-left: 44px;
+                                height: 26px;
+                                Link {
+                                    text: root.apps-more == 1 ? "1 more in Lituus" : root.apps-more + " more in Lituus";
                                     font-size: Type.note;
-                                    font-family: "JetBrains Mono";
-                                    horizontal-alignment: right;
-                                    vertical-alignment: center;
-                                    width: 48px;
+                                    y: (parent.height - self.height) / 2;
+                                    clicked => { root.apps-more-clicked(); }
                                 }
                             }
                         }
+                        PageFoot { text: "Sound settings"; clicked => { root.settings-page("sound"); } }
                     }
-                    if root.apps-more > 0: HorizontalLayout {
-                        alignment: start;
-                        padding-left: 44px;
-                        height: 26px;
-                        Link {
-                            text: root.apps-more == 1 ? "1 more on the Sound page" : root.apps-more + " more on the Sound page";
-                            font-size: Type.note;
-                            y: (parent.height - self.height) / 2;
-                            clicked => { root.apps-more-clicked(); }
+                }
+
+                Slide {
+                    shown: root.page == "microphone";
+                    microphone := VerticalLayout {
+                        padding: 16px;
+                        padding-top: 14px;
+                        spacing: 8px;
+                        PageHead { text: "Microphone"; page: "microphone"; back => { root.back(); } }
+                        mic-list := Scroll {
+                            vertical-stretch: 1;
+                            spacing: 2px;
+                            bar-inset: -12px;
+                            VolumeRow {
+                                icon: "mic";
+                                muted-icon: "mic-off";
+                                name: "the microphone";
+                                value: root.mic-volume;
+                                muted: root.mic-muted;
+                                moved(v) => { root.mic-volume-moved(v); }
+                                mute-clicked => { root.mic-mute-clicked(); }
+                            }
+                            GroupLabel { text: "Input"; }
+                            for o in root.inputs: OutputRow { entry: o; picked => { root.input-picked(o.id); } }
                         }
+                        PageFoot { text: "Sound settings"; clicked => { root.settings-page("sound"); } }
                     }
-                }
-                if root.night-available: HorizontalLayout {
-                    padding-left: 2px;
-                    height: Size.row-one;
-                    spacing: 10px;
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 1px;
-                        horizontal-stretch: 1;
-                        CardTitle { text: "Night light"; }
-                        Text { text: root.night-line; color: root.night ? Theme.accent : Theme.muted; font-size: Type.label; overflow: elide; }
-                    }
-                    Switch { on: root.night; label: "Night light"; switch-width: 40px; y: (parent.height - self.height) / 2; toggled => { root.night-switched(); } }
-                }
-                HorizontalLayout {
-                    padding-left: 2px;
-                    height: Size.row-one;
-                    spacing: 10px;
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 1px;
-                        horizontal-stretch: 1;
-                        CardTitle { text: "Airplane mode"; }
-                        Text { text: "Turns off Wi-Fi, Bluetooth and mobile broadband"; color: Theme.muted; font-size: Type.label; overflow: elide; }
-                    }
-                    Switch { on: root.airplane; label: "Airplane mode"; switch-width: 40px; y: (parent.height - self.height) / 2; toggled => { root.airplane-switched(); } }
-                }
-                HorizontalLayout {
-                    padding-top: 4px;
-                    spacing: 8px;
-                    Button { label: "Open Lituus"; button-height: Size.button-dialog; horizontal-stretch: 1; clicked => { root.open-main(); } }
-                    IconButton { icon: "settings"; label: "Settings"; size: 36px; clicked => { root.open-settings(); } }
                 }
             }
         }
