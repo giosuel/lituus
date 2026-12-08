@@ -412,6 +412,9 @@ export component QuickWindow inherits Window {
     in-out property <string> password;
     /// A page was shown: Rust sets the popup's height, and scans on Wi-Fi's.
     callback page-shown(string);
+    /// What the page shows grew or shrank (the password's row, a rescan's networks, a device
+    /// connecting): Rust sets the popup's height again.
+    callback fit-changed();
     /// A tile's left part: "wifi", "bluetooth", "vpn", "night", "microphone", "airplane".
     callback tile-switched(string);
     callback wifi-switched();
@@ -457,6 +460,9 @@ export component QuickWindow inherits Window {
     // The password's field goes with its question: the keys take the focus back.
     changed password-row => {
         if root.password-row == "" { keys.focus(); }
+    }
+    changed fit-height => {
+        root.fit-changed();
     }
     preferred-width: 380px;
     preferred-height: root.fit-height;

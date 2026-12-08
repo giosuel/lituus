@@ -291,6 +291,8 @@ thread_local! {
     static APP: RefCell<App> = RefCell::new(App::default());
     /// The quick popup, made the first time it's opened.
     static QUICK: RefCell<Option<QuickWindow>> = const { RefCell::new(None) };
+    /// Sets the popup's height once what its page shows stops changing (see `fit-changed`).
+    static QUICK_FIT: slint::Timer = slint::Timer::default();
     /// Settings' update commands and the palette's rows, each kept as one model: a new one at
     /// each render would build the rows again, throwing away a command being typed and stopping a
     /// slider being dragged.
@@ -756,7 +758,7 @@ static QUICK_ROOM_NOW: std::sync::Mutex<f32> = std::sync::Mutex::new(QUICK_ROOM)
 /// window that resizes itself).
 fn fit_quick(popup: &QuickWindow) {
     let room = *QUICK_ROOM_NOW.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let height = popup.get_fit_height().min(room).max(QUICK_LEAST);
+    let height = quick_height(popup.get_fit_height(), room);
     let old = popup.window().size().to_logical(popup.window().scale_factor()).height;
     if (height - old).abs() < 1.0 {
         return;
@@ -977,6 +979,18 @@ fn toggle_quick(window: &MainWindow, page: &'static str) {
                 }
             }
         });
+        popup.on_fit_changed(|| {
+            // A row that opens animates its height: one resize once it's open, not one a frame.
+            QUICK_FIT.with(|timer| {
+                timer.start(slint::TimerMode::SingleShot, Duration::from_millis(80), || {
+                    QUICK.with(|q| {
+                        if let Some(popup) = q.borrow().as_ref() {
+                            fit_quick(popup);
+                        }
+                    });
+                });
+            });
+        });
         popup.on_page_shown({
             let main = window.as_weak();
             move |page| {
@@ -1088,7 +1102,7 @@ fn toggle_quick(window: &MainWindow, page: &'static str) {
     // As tall as what it shows, so it scrolls only when the screen is too short for it. Measured
     // once shown, since Slint makes the rows of its lists as it shows it, and set before it
     // draws its first frame.
-    let height = popup.get_fit_height().min(room).max(QUICK_LEAST);
+    let height = quick_height(popup.get_fit_height(), room);
     set_quick_size(&popup, height);
     // A fresh list to pick from.
     update(&window.as_weak(), |app| {
@@ -1147,8 +1161,15 @@ const QUICK_WIDTH: f32 = 380.0;
 /// (anything but Hyprland): a 1080p screen at 125 %, less a bar.
 const QUICK_ROOM: f32 = 800.0;
 
-/// The least: the popup never gets shorter than this, whatever the screen says.
+/// The least room: the popup always has this much, whatever the screen says.
 const QUICK_LEAST: f32 = 300.0;
+
+/// The popup's height: its page's (`fit`), within the screen's free height (`room`). A short page
+/// gets its own height; QUICK_LEAST is a floor for the room only, or a page shorter than it (the
+/// Microphone page with one input) had an empty band above its footer.
+fn quick_height(fit: f32, room: f32) -> f32 {
+    fit.min(room.max(QUICK_LEAST))
+}
 
 /// The popup's window rule as Hyprland has it now: set again only when it changes, and after
 /// Hyprland reloads its config, which drops the rules set live.
@@ -6379,9 +6400,14 @@ mod tests {
     fn the_quick_popup_asks_for_a_password_in_the_row() {
         let (popup, events) = quick_popup();
         quick_open(&popup, "wifi");
+        let without = popup.get_fit_height();
         popup.set_password_row("wifi:b".into());
+        quick_settle();
         let field = quick_find(&popup, "Password for Aster Café", AccessibleRole::TextInput);
         assert!(field.computed_opacity() > 0.5);
+        // The page grows by the row's field and buttons, and the popup with it (fit-changed).
+        let with = popup.get_fit_height();
+        assert!(with > without + 60.0, "{without} -> {with}");
         // Nothing typed: Connect waits.
         quick_key(&popup, slint::platform::Key::Return);
         popup.set_password("hunter22".into());
@@ -6418,6 +6444,10 @@ mod tests {
         let settings = bottom(&quick_find(&popup, "Sound settings", AccessibleRole::Button));
         let more = bottom(&quick_find(&popup, "2 more in Lituus", AccessibleRole::Button));
         assert!(more < settings && settings <= sound, "{more}, {settings} in {sound}");
+        // Its page's height within the room: no band under a short page, a floor for the room.
+        assert_eq!(super::quick_height(240.0, 800.0), 240.0);
+        assert_eq!(super::quick_height(900.0, 800.0), 800.0);
+        assert_eq!(super::quick_height(900.0, 120.0), 300.0);
     }
 
     /// The views of a page are tabs, top right in its hero, and a card's views are tabs too; a
