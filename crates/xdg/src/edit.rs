@@ -2,6 +2,12 @@
 //! (~/.local/share/applications/<id>, which apps read first), made from the package's file the
 //! first time; the rest of the file (other keys, translations, comments) stays as it is.
 //! Restoring deletes the copy. Hiding is `NoDisplay=true` in the copy.
+//!
+//! A copy of a package's file names the fields its user changed (`X-Lituus-Changed`, D-113):
+//! when the package's file changes, those are put on its new version and everything else
+//! follows the package, and each can be reset on its own. A checksum (`X-Lituus-Saved`) says the
+//! copy is as Lituus saved it: one edited by hand since isn't put on the new version, as what it
+//! changes then can't be told from what the package changed.
 
 use std::path::{Path, PathBuf};
 
@@ -14,6 +20,40 @@ pub struct DesktopFile {
 }
 
 pub const ENTRY: &str = "Desktop Entry";
+
+/// The key of a copy that names the fields its user changed (and any other key of the main group
+/// that differs from the package's file).
+pub const CHANGED: &str = "X-Lituus-Changed";
+
+/// The key of a copy with a checksum of the rest of it, as Lituus saved it.
+pub const SAVED: &str = "X-Lituus-Saved";
+
+/// The fields the Apps page shows, and marks when they're changed: the file's keys, but for
+/// `Wayland` (Electron's flag in the commands, which is part of `Exec`) and `Actions` (the quick
+/// actions, as one).
+pub const FIELDS: [&str; 12] = [
+    "NoDisplay",
+    "Name",
+    "Comment",
+    "Icon",
+    "Exec",
+    "Wayland",
+    "PrefersNonDefaultGPU",
+    "Terminal",
+    "Categories",
+    "Keywords",
+    "Actions",
+    "StartupWMClass",
+];
+
+fn is_action_header(line: &str) -> bool {
+    line.trim().starts_with("[Desktop Action ")
+}
+
+/// A key's name without its locale: `Name` for `Name[de]`.
+fn base_key(key: &str) -> &str {
+    key.split('[').next().unwrap_or(key).trim()
+}
 
 impl DesktopFile {
     pub fn parse(text: &str) -> DesktopFile {
@@ -123,6 +163,266 @@ impl DesktopFile {
     pub fn set_bool(&mut self, key: &str, on: bool) {
         self.set(ENTRY, key, on.then_some("true"));
     }
+
+    /// Electron's Wayland flag in the command (`entry`) and in the quick actions' (`actions`).
+    pub fn set_wayland(&mut self, on: bool, entry: bool, actions: bool) {
+        if entry && let Some(exec) = self.get(ENTRY, "Exec") {
+            self.set(ENTRY, "Exec", Some(&with_wayland(&exec, on)));
+        }
+        if actions {
+            for group in self.actions() {
+                if let Some(exec) = self.get(&group, "Exec") {
+                    self.set(&group, "Exec", Some(&with_wayland(&exec, on)));
+                }
+            }
+        }
+    }
+
+    /// A key of the main group as `from` has it, its translations included; none when `from`
+    /// hasn't it. It stays where it was in this file.
+    pub fn copy_key(&mut self, from: &DesktopFile, key: &str) {
+        let text = |f: &DesktopFile| -> Vec<String> {
+            f.key_lines(ENTRY, key, true).into_iter().map(|i| f.lines[i].clone()).collect()
+        };
+        let lines = text(from);
+        if text(self) == lines {
+            return;
+        }
+        let at = self.key_lines(ENTRY, key, true);
+        let start = match at.first() {
+            Some(&i) => i,
+            None => {
+                if self.groups(ENTRY).is_empty() {
+                    self.lines.insert(0, format!("[{ENTRY}]"));
+                }
+                let (start, end) = *self.groups(ENTRY).last().expect("the group is there");
+                let mut at = end;
+                while at > start && self.lines[at - 1].trim().is_empty() {
+                    at -= 1;
+                }
+                at
+            }
+        };
+        // All are at or after `start`: taking them out doesn't move it.
+        for i in at.into_iter().rev() {
+            self.lines.remove(i);
+        }
+        for (n, line) in lines.into_iter().enumerate() {
+            self.lines.insert(start + n, line);
+        }
+    }
+
+    /// Each quick action's group as written, its header first (the blank lines after it left
+    /// out).
+    fn action_groups(&self) -> Vec<Vec<String>> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.lines.len() {
+            if !is_action_header(&self.lines[i]) {
+                i += 1;
+                continue;
+            }
+            let end = self.lines[i + 1..]
+                .iter()
+                .position(|l| l.trim().starts_with('['))
+                .map_or(self.lines.len(), |p| i + 1 + p);
+            let mut group = self.lines[i..end].to_vec();
+            while group.last().is_some_and(|l| l.trim().is_empty()) {
+                group.pop();
+            }
+            out.push(group);
+            i = end;
+        }
+        out
+    }
+
+    /// The quick actions as `from` has them: its `Actions` key and its actions' groups, at the
+    /// end of the file.
+    pub fn copy_actions(&mut self, from: &DesktopFile) {
+        let mut i = 0;
+        while i < self.lines.len() {
+            if is_action_header(&self.lines[i]) {
+                let end = self.lines[i + 1..]
+                    .iter()
+                    .position(|l| l.trim().starts_with('['))
+                    .map_or(self.lines.len(), |p| i + 1 + p);
+                self.lines.drain(i..end);
+            } else {
+                i += 1;
+            }
+        }
+        while self.lines.last().is_some_and(|l| l.trim().is_empty()) {
+            self.lines.pop();
+        }
+        self.copy_key(from, "Actions");
+        for group in from.action_groups() {
+            self.lines.push(String::new());
+            self.lines.extend(group);
+        }
+    }
+
+    /// The keys of the main group without their locales, once each, as written.
+    fn entry_keys(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for (start, end) in self.groups(ENTRY) {
+            for line in &self.lines[start..end] {
+                if let Some((k, _)) = line.split_once('=')
+                    && !k.trim().starts_with('#')
+                    && !out.iter().any(|o| o == base_key(k))
+                {
+                    out.push(base_key(k).to_owned());
+                }
+            }
+        }
+        out
+    }
+
+    /// A checksum of the file but `CHANGED` and `SAVED` (FNV-1a, which stays the same from one
+    /// Rust to the next, unlike the standard library's hasher).
+    fn checksum(&self) -> String {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let ours = |l: &str| l.split_once('=').is_some_and(|(k, _)| matches!(k.trim(), CHANGED | SAVED));
+        for line in self.lines.iter().filter(|l| !ours(l)) {
+            for b in line.trim().bytes().chain(*b"\n") {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        format!("{h:016x}")
+    }
+
+    /// Says the same as `other`: the same lines, blank ones and the spaces around them aside.
+    pub fn same(&self, other: &DesktopFile) -> bool {
+        let lines = |f: &DesktopFile| -> Vec<String> {
+            f.lines.iter().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect()
+        };
+        lines(self) == lines(other)
+    }
+
+    /// The quick actions as launchers show them, in the order `Actions` lists them: (id, name,
+    /// command without Electron's Wayland flag, which is a field of its own).
+    fn quick_actions(&self) -> Vec<(String, String, String)> {
+        let ids = self.get(ENTRY, "Actions").unwrap_or_default();
+        ids.split(';')
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .filter_map(|id| {
+                let group = format!("Desktop Action {id}");
+                if self.groups(&group).is_empty() {
+                    return None;
+                }
+                let exec = with_wayland(&self.get(&group, "Exec").unwrap_or_default(), false);
+                Some((id.to_owned(), self.get(&group, "Name").unwrap_or_default(), exec))
+            })
+            .collect()
+    }
+}
+
+/// Electron's Wayland flag is in the command.
+pub fn wayland(exec: &str) -> bool {
+    exec::words(exec).iter().any(|w| w.text == WAYLAND_FLAG)
+}
+
+/// The fields a copy says its user changed, when it's as Lituus saved it; none for one without
+/// them (made by another tool, or by Lituus before 0.5.2) or edited by hand since.
+pub fn marked(file: &DesktopFile) -> Option<Vec<String>> {
+    let value = file.get(ENTRY, CHANGED)?;
+    if file.get(ENTRY, SAVED)? != file.checksum() {
+        return None;
+    }
+    Some(value.split(';').map(str::trim).filter(|f| !f.is_empty()).map(str::to_owned).collect())
+}
+
+/// What a copy names as changed: its fields (`changed_fields`), then any other key of the main
+/// group that differs from the package's file (another tool's change, as `MimeType`), so that it's
+/// kept too when the copy follows the package.
+pub fn changed_keys(p: &DesktopFile, o: &DesktopFile) -> Vec<String> {
+    let mut out: Vec<String> = changed_fields(p, o).into_iter().map(|(k, _, _)| k).collect();
+    let lines = |f: &DesktopFile, key: &str| -> Vec<String> {
+        f.key_lines(ENTRY, key, true).into_iter().map(|i| f.lines[i].trim().to_owned()).collect()
+    };
+    let mut keys = p.entry_keys();
+    keys.extend(o.entry_keys());
+    for key in keys {
+        let ours = FIELDS.contains(&key.as_str()) || matches!(key.as_str(), "Actions" | CHANGED | SAVED);
+        if !ours && !out.contains(&key) && lines(p, &key) != lines(o, &key) {
+            out.push(key);
+        }
+    }
+    out
+}
+
+/// A copy older than its package's file: the package changed its file since.
+pub fn outdated(own: &Path, package: &Path) -> bool {
+    let modified = |p: &Path| p.metadata().and_then(|m| m.modified()).ok();
+    matches!((modified(package), modified(own)), (Some(p), Some(o)) if p > o)
+}
+
+/// The package's file with the fields the user changed (`fields`) as their copy has them.
+pub fn rebased(package: &DesktopFile, own: &DesktopFile, fields: &[String]) -> DesktopFile {
+    let has = |f: &str| fields.iter().any(|x| x == f);
+    let mut file = package.clone();
+    for key in fields.iter().filter(|k| !matches!(k.as_str(), "Wayland" | "Actions")) {
+        file.copy_key(own, key);
+    }
+    if has("Actions") {
+        file.copy_actions(own);
+    }
+    if has("Wayland") {
+        // Only the flag: the rest of the commands are the package's, or the user's own.
+        let on = wayland(&own.get(ENTRY, "Exec").unwrap_or_default());
+        file.set_wayland(on, !has("Exec"), !has("Actions"));
+    }
+    file
+}
+
+/// A field back to what the package's file says. The command keeps its Wayland flag, which is a
+/// field of its own; the Wayland switch changes only the flag, in every command.
+pub fn reset(file: &mut DesktopFile, package: &DesktopFile, field: &str) {
+    let on = wayland(&file.get(ENTRY, "Exec").unwrap_or_default());
+    let package_on = wayland(&package.get(ENTRY, "Exec").unwrap_or_default());
+    match field {
+        "Wayland" => file.set_wayland(package_on, true, true),
+        "Exec" => {
+            file.copy_key(package, "Exec");
+            if on != package_on {
+                file.set_wayland(on, true, false);
+            }
+        }
+        "Actions" => {
+            file.copy_actions(package);
+            if on != package_on {
+                file.set_wayland(on, false, true);
+            }
+        }
+        key => file.copy_key(package, key),
+    }
+}
+
+/// What a copy's quick actions change from the package's, in a few words ("Profile Manager taken
+/// out, Incognito added"); empty for nothing.
+pub fn actions_changed(package: &DesktopFile, own: &DesktopFile) -> String {
+    let (p, o) = (package.quick_actions(), own.quick_actions());
+    let mut out = Vec::new();
+    for (id, name, exec) in &p {
+        match o.iter().find(|(i, _, _)| i == id) {
+            None => out.push(format!("{name} taken out")),
+            Some((_, n, _)) if n != name => out.push(format!("{name} renamed {n}")),
+            Some((_, _, e)) if e != exec => out.push(format!("{name}'s command changed")),
+            _ => {}
+        }
+    }
+    for (id, name, _) in &o {
+        if !p.iter().any(|(i, _, _)| i == id) {
+            out.push(format!("{name} added"));
+        }
+    }
+    out.join(", ")
+}
+
+/// The package's quick actions by name, for what a Reset goes back to.
+pub fn action_names(file: &DesktopFile) -> Vec<String> {
+    file.quick_actions().into_iter().map(|(_, name, _)| name).collect()
 }
 
 /// "a;b;" as desktop files write lists.
@@ -150,24 +450,57 @@ pub fn own_file(dirs: &Dirs, id: &str, current: &Path) -> PathBuf {
 /// Changes an app (by id; `current` is the file it's read from now), in the user's own copy.
 /// A copy that ends up the same as the package's file is removed instead, so the app follows
 /// its package again; the file the app is read from is returned.
+///
+/// The copy names the fields that differ from the package's file (`CHANGED`). A copy the
+/// package's file changed under, which names them, is first put on the new file, so the change is
+/// made to that.
 pub fn change(dirs: &Dirs, id: &str, current: &Path, edit: impl FnOnce(&mut DesktopFile)) -> std::io::Result<PathBuf> {
     let own = own_file(dirs, id, current);
     let text = std::fs::read_to_string(if own.is_file() { &own } else { current })?;
     let mut file = DesktopFile::parse(&text);
-    edit(&mut file);
-    if let Some(package) = crate::desktop::package_file(dirs, id)
-        && std::fs::read_to_string(&package).is_ok_and(|p| DesktopFile::parse(&p) == file)
+    let package = crate::desktop::package_file(dirs, id)
+        .and_then(|path| Some((DesktopFile::parse(&std::fs::read_to_string(&path).ok()?), path)));
+    if let Some((p, path)) = &package
+        && own.is_file()
+        && outdated(&own, path)
+        && let Some(fields) = marked(&file)
     {
-        if own.is_file() {
-            std::fs::remove_file(&own)?;
+        file = rebased(p, &file, &fields);
+    }
+    edit(&mut file);
+    if let Some((p, path)) = &package {
+        let keys = changed_keys(p, &file);
+        file.set(ENTRY, CHANGED, Some(list(&keys).as_str()).filter(|l| !l.is_empty()));
+        let sum = (!keys.is_empty()).then(|| file.checksum());
+        file.set(ENTRY, SAVED, sum.as_deref());
+        if file.same(p) {
+            if own.is_file() {
+                std::fs::remove_file(&own)?;
+            }
+            return Ok(path.clone());
         }
-        return Ok(package);
     }
     if let Some(dir) = own.parent() {
         std::fs::create_dir_all(dir)?;
     }
     lituus_fs::write_atomic(&own, file.text())?;
     Ok(own)
+}
+
+/// Puts the user's changes on the package's new file, when the package changed it since the copy
+/// was saved and the copy names its fields (`marked`): true when it did. One that doesn't stays as
+/// it is: what it changes can't be told from what the package changed since.
+pub fn follow_package(dirs: &Dirs, id: &str, current: &Path) -> std::io::Result<bool> {
+    let own = own_file(dirs, id, current);
+    let Some(package) = crate::desktop::package_file(dirs, id) else { return Ok(false) };
+    if !own.is_file()
+        || !outdated(&own, &package)
+        || marked(&DesktopFile::parse(&std::fs::read_to_string(&own)?)).is_none()
+    {
+        return Ok(false);
+    }
+    change(dirs, id, current, |_| {})?;
+    Ok(true)
 }
 
 /// Back to the package's file: the user's copy goes (only when there is a package's file),
@@ -180,38 +513,35 @@ pub fn restore(dirs: &Dirs, id: &str) -> std::io::Result<()> {
     std::fs::remove_file(own)
 }
 
-/// What a copy changes from the package's file: (key, the package's value, the copy's), for the
-/// keys the page shows, quick actions counted as one.
-pub fn differences(package: &str, own: &str) -> Vec<(String, String, String)> {
-    let (p, o) = (DesktopFile::parse(package), DesktopFile::parse(own));
+/// What a copy changes from the package's file, field by field (`FIELDS`, in their order): (field,
+/// the package's value, the copy's). The command counts as changed when it differs by more than
+/// the Wayland flag, which is `Wayland` ("true" or ""); the quick actions are one field, their
+/// values the actions' names.
+pub fn changed_fields(p: &DesktopFile, o: &DesktopFile) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
-    for key in [
-        "Name",
-        "Comment",
-        "Icon",
-        "Exec",
-        "Terminal",
-        "Categories",
-        "Keywords",
-        "StartupWMClass",
-        "NoDisplay",
-        "PrefersNonDefaultGPU",
-    ] {
-        let (a, b) = (p.get(ENTRY, key).unwrap_or_default(), o.get(ENTRY, key).unwrap_or_default());
-        if a != b {
-            out.push((key.to_owned(), a, b));
+    let (pe, oe) = (p.get(ENTRY, "Exec").unwrap_or_default(), o.get(ENTRY, "Exec").unwrap_or_default());
+    for field in FIELDS {
+        let (a, b) = match field {
+            "Wayland" => {
+                (if wayland(&pe) { "true" } else { "" }.to_owned(), if wayland(&oe) { "true" } else { "" }.to_owned())
+            }
+            "Exec" if with_wayland(&pe, false) == with_wayland(&oe, false) => continue,
+            "Actions" if p.quick_actions() == o.quick_actions() => continue,
+            "Actions" => (action_names(p).join(", "), action_names(o).join(", ")),
+            key => (p.get(ENTRY, key).unwrap_or_default(), o.get(ENTRY, key).unwrap_or_default()),
+        };
+        // A switch that's off says so or doesn't say it at all.
+        let off = |v: &str| if v == "false" { String::new() } else { v.to_owned() };
+        if matches!(field, "Exec" | "Actions") || off(&a) != off(&b) {
+            out.push((field.to_owned(), a, b));
         }
     }
-    let actions = |f: &DesktopFile| -> Vec<String> {
-        f.lines.iter().filter(|l| l.trim().starts_with("[Desktop Action")).map(|l| l.trim().to_owned()).collect()
-    };
-    let execs = |f: &DesktopFile| -> Vec<Option<String>> {
-        actions(f).iter().map(|h| f.get(h.trim_start_matches('[').trim_end_matches(']'), "Exec")).collect()
-    };
-    if actions(&p) != actions(&o) || execs(&p) != execs(&o) {
-        out.push(("Actions".to_owned(), actions(&p).len().to_string(), actions(&o).len().to_string()));
-    }
     out
+}
+
+/// `changed_fields` of two files' text.
+pub fn differences(package: &str, own: &str) -> Vec<(String, String, String)> {
+    changed_fields(&DesktopFile::parse(package), &DesktopFile::parse(own))
 }
 
 /// Where the program is among a command's words: the first, or after `env` and its settings.
@@ -335,7 +665,7 @@ mod tests {
         assert_eq!(f.get(ENTRY, "Name[de]").as_deref(), Some("Firefox"));
         let d = differences(FIREFOX, &f.text());
         let keys: Vec<&str> = d.iter().map(|(k, _, _)| k.as_str()).collect();
-        assert_eq!(keys, ["Icon", "Exec", "NoDisplay", "Actions"]);
+        assert_eq!(keys, ["NoDisplay", "Icon", "Exec", "Actions"]);
         assert_eq!(list(&["Office".into(), "Development".into()]), "Office;Development;");
     }
 
@@ -366,6 +696,161 @@ mod tests {
         restore(&dirs, "firefox.desktop").unwrap();
         assert!(!own.exists());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    const OBSIDIAN: &str = "[Desktop Entry]\nType=Application\nName=Obsidian\nName[de]=Obsidian\nComment=Knowledge base\nExec=obsidian %U\nIcon=obsidian\nCategories=Office;\nActions=vault;\n\n[Desktop Action vault]\nName=Open a vault\nExec=obsidian --vault %U\n";
+
+    /// Makes a file older, as if the package's file was updated after it.
+    fn older(path: &Path) {
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(then).unwrap();
+    }
+
+    /// A copy names the fields its user changed, so that when the package updates its file, those
+    /// are put on the new one and the rest follows the package (D-113).
+    #[test]
+    fn a_copy_names_its_changes_and_follows_the_package() {
+        let root = test_dir::with("edit-follow", &[("usr/share/applications/obsidian.desktop", OBSIDIAN)]);
+        let dirs = test_dir::dirs(&root);
+        let system = root.join("usr/share/applications/obsidian.desktop");
+        let id = "obsidian.desktop";
+        // Wayland on: a field of its own, not a change of the command.
+        let own = change(&dirs, id, &system, |f| f.set_wayland(true, true, true)).unwrap();
+        let copy = || DesktopFile::parse(&std::fs::read_to_string(&own).unwrap());
+        assert_eq!(marked(&copy()), Some(vec!["Wayland".to_owned()]));
+        change(&dirs, id, &own, |f| f.set(ENTRY, "Categories", Some("Office;Development;"))).unwrap();
+        assert_eq!(copy().get(ENTRY, CHANGED).as_deref(), Some("Wayland;Categories;"));
+        // Nothing to follow while the copy is newer than the package's file.
+        assert!(!follow_package(&dirs, id, &own).unwrap());
+        // The package's new file: another command, a description, a window class.
+        std::fs::write(
+            &system,
+            OBSIDIAN
+                .replace("Exec=obsidian %U", "Exec=obsidian --no-sandbox %U\nStartupWMClass=obsidian")
+                .replace("Knowledge base", "Notes"),
+        )
+        .unwrap();
+        older(&own);
+        assert!(follow_package(&dirs, id, &own).unwrap());
+        let f = copy();
+        assert_eq!(f.get(ENTRY, "Exec").as_deref(), Some("obsidian --ozone-platform-hint=auto --no-sandbox %U"));
+        assert_eq!(
+            f.get("Desktop Action vault", "Exec").as_deref(),
+            Some("obsidian --ozone-platform-hint=auto --vault %U")
+        );
+        assert_eq!(f.get(ENTRY, "Categories").as_deref(), Some("Office;Development;"));
+        assert_eq!(f.get(ENTRY, "Comment").as_deref(), Some("Notes"));
+        assert_eq!(f.get(ENTRY, "StartupWMClass").as_deref(), Some("obsidian"));
+        assert_eq!(f.get(ENTRY, CHANGED).as_deref(), Some("Wayland;Categories;"));
+        assert!(!follow_package(&dirs, id, &own).unwrap(), "once");
+        // A change to a copy the package changed under is made to the new file.
+        std::fs::write(&system, std::fs::read_to_string(&system).unwrap().replace("Notes", "Your notes")).unwrap();
+        older(&own);
+        change(&dirs, id, &own, |f| f.set(ENTRY, "Name", Some("Vault"))).unwrap();
+        assert_eq!(copy().get(ENTRY, "Comment").as_deref(), Some("Your notes"));
+        assert_eq!(copy().get(ENTRY, CHANGED).as_deref(), Some("Name;Wayland;Categories;"));
+        // Reset, field by field: the name with its translations, then Wayland only takes out the
+        // flag, then the categories. Then the copy says what the package's file says, and goes.
+        let package = DesktopFile::parse(&std::fs::read_to_string(&system).unwrap());
+        change(&dirs, id, &own, |f| reset(f, &package, "Name")).unwrap();
+        assert_eq!(copy().get(ENTRY, "Name[de]").as_deref(), Some("Obsidian"));
+        change(&dirs, id, &own, |f| reset(f, &package, "Wayland")).unwrap();
+        assert_eq!(copy().get(ENTRY, "Exec").as_deref(), Some("obsidian --no-sandbox %U"));
+        assert_eq!(copy().get(ENTRY, CHANGED).as_deref(), Some("Categories;"));
+        assert_eq!(change(&dirs, id, &own, |f| reset(f, &package, "Categories")).unwrap(), system);
+        assert!(!own.exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A key the page doesn't show, changed by another tool, is kept too; a copy edited by hand
+    /// after Lituus saved it isn't put on the package's new file (what's whose can't be told).
+    #[test]
+    fn another_key_is_kept_and_a_hand_edit_stops_following() {
+        let root = test_dir::with("edit-hand", &[("usr/share/applications/obsidian.desktop", OBSIDIAN)]);
+        let dirs = test_dir::dirs(&root);
+        let system = root.join("usr/share/applications/obsidian.desktop");
+        let id = "obsidian.desktop";
+        let own = change(&dirs, id, &system, |f| {
+            f.set(ENTRY, "MimeType", Some("x-scheme-handler/obsidian;"));
+            f.set(ENTRY, "Name", Some("Vault"));
+        })
+        .unwrap();
+        let copy = || DesktopFile::parse(&std::fs::read_to_string(&own).unwrap());
+        assert_eq!(marked(&copy()), Some(vec!["Name".to_owned(), "MimeType".to_owned()]));
+        std::fs::write(&system, OBSIDIAN.replace("Knowledge base", "Notes")).unwrap();
+        older(&own);
+        assert!(follow_package(&dirs, id, &own).unwrap());
+        let f = copy();
+        assert_eq!(f.get(ENTRY, "MimeType").as_deref(), Some("x-scheme-handler/obsidian;"));
+        assert_eq!(
+            (f.get(ENTRY, "Name").as_deref(), f.get(ENTRY, "Comment").as_deref()),
+            (Some("Vault"), Some("Notes"))
+        );
+        // Edited by hand: no longer as Lituus saved it.
+        std::fs::write(
+            &own,
+            std::fs::read_to_string(&own).unwrap().replace("Exec=obsidian %U", "Exec=obsidian --x %U"),
+        )
+        .unwrap();
+        assert_eq!(marked(&copy()), None);
+        std::fs::write(&system, OBSIDIAN.replace("Knowledge base", "Your notes")).unwrap();
+        older(&own);
+        assert!(!follow_package(&dirs, id, &own).unwrap());
+        assert_eq!(copy().get(ENTRY, "Comment").as_deref(), Some("Notes"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A copy that doesn't name its changes (another tool's, or an older Lituus's) isn't put on the
+    /// package's new file: what it changes can't be told from what the package changed since.
+    #[test]
+    fn a_copy_without_names_stays_as_it_is() {
+        let root = test_dir::with(
+            "edit-unnamed",
+            &[
+                ("usr/share/applications/obsidian.desktop", OBSIDIAN),
+                (
+                    "home/.local/share/applications/obsidian.desktop",
+                    &OBSIDIAN.replace("Office;", "Office;Development;"),
+                ),
+            ],
+        );
+        let dirs = test_dir::dirs(&root);
+        let own = root.join("home/.local/share/applications/obsidian.desktop");
+        older(&own);
+        assert!(!follow_package(&dirs, "obsidian.desktop", &own).unwrap());
+        assert!(outdated(&own, &root.join("usr/share/applications/obsidian.desktop")));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The command and Wayland are two fields; the quick actions one, said in a few words.
+    #[test]
+    fn the_fields_a_copy_changes() {
+        let p = DesktopFile::parse(
+            "[Desktop Entry]\nName=Firefox\nExec=firefox %u\nActions=new;private;profile;\n\n[Desktop Action new]\nName=New Window\nExec=firefox --new-window %u\n\n[Desktop Action private]\nName=New Private Window\nExec=firefox --private-window %u\n\n[Desktop Action profile]\nName=Profile Manager\nExec=firefox -P\n",
+        );
+        let mut o = p.clone();
+        o.set_wayland(true, true, true);
+        let fields =
+            |o: &DesktopFile| -> Vec<String> { changed_fields(&p, o).into_iter().map(|(k, _, _)| k).collect() };
+        assert_eq!(fields(&o), ["Wayland"]);
+        o.set(ENTRY, "Exec", Some("env MOZ_USE_XINPUT2=1 firefox --ozone-platform-hint=auto %u"));
+        o.set(ENTRY, "Actions", Some("new;private;"));
+        assert_eq!(fields(&o), ["Exec", "Wayland", "Actions"]);
+        assert_eq!(actions_changed(&p, &o), "Profile Manager taken out");
+        o.set("Desktop Action new", "Exec", Some("firefox --new-window --kiosk %u"));
+        assert_eq!(actions_changed(&p, &o), "New Window's command changed, Profile Manager taken out");
+        // Reset, the actions: the package's three, with Wayland's flag, which is still on.
+        reset(&mut o, &p, "Actions");
+        assert_eq!(fields(&o), ["Exec", "Wayland"]);
+        assert_eq!(o.get("Desktop Action profile", "Exec").as_deref(), Some("firefox --ozone-platform-hint=auto -P"));
+        // The command: the package's, with the flag; then Wayland: without it, and the same.
+        reset(&mut o, &p, "Exec");
+        assert_eq!(fields(&o), ["Wayland"]);
+        reset(&mut o, &p, "Wayland");
+        assert!(o.same(&p), "{}", o.text());
+        // A switch that says false is off, as one that isn't there.
+        o.set(ENTRY, "Terminal", Some("false"));
+        assert!(fields(&o).is_empty());
     }
 
     #[test]

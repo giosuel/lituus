@@ -7,17 +7,18 @@ import { Theme, Type, Size } from "theme.slint";
 import { Icon } from "icons.slint";
 import { Button, IconButton, Switch, SectionLabel, Scroll, Focusable, Focus, Badge, Chip, Link, Notice, CardFooter } from "controls.slint";
 import { TextField, Modal, Segmented, CheckBox, Select , DialogTitle} from "dialogs.slint";
-import { Hero, HeroSubject, Card, ScrollCard, SettingRow, EmptyState } from "shell.slint";
+import { Hero, HeroSubject, Card, ScrollCard, SettingRow, EmptyState, Tooltip } from "shell.slint";
 import { AppChoice, AppTile } from "defaultapps.slint";
 
-/// An app in the list. badge: "Changed", "Can't start"… (tone "accent" or "warn"); faint: hidden.
+/// An app in the list. badge: "Edited", "Can't start"… (tone "accent" or "warn"); faint: hidden.
 /// stop: the list's one stop for Tab (the selected app, or the first when none is).
 export struct AppRow { id: string, name: string, sub: string, app: AppChoice, badge: string, badge-tone: string, selected: bool, stop: bool, checked: bool, faint: bool }
 export struct AppSection { title: string, rows: [AppRow] }
 export struct AppFilter { id: string, label: string, count: string, selected: bool, warn: bool }
 export struct AppAction { id: string, name: string, exec: string }
-/// What a copy changes from the package's file.
-export struct AppChange { label: string, old: string, new: string }
+/// A field the user changed (D-113): "Changed from" (prefix) what it was (value, in the command's
+/// font when mono), and what its Reset goes back to (back). No prefix: not changed.
+export struct AppWas { prefix: string, value: string, back: string, mono: bool }
 /// A button that fixes a problem.
 export struct AppFix { verb: string, label: string }
 /// A line of category chips: a long list wraps onto several.
@@ -60,7 +61,22 @@ export struct AppsView {
     electron: bool,
     wayland: bool,
     gpu: bool,
-    changes: [AppChange],
+    // What each field was before the user changed it.
+    was-shown: AppWas,
+    was-name: AppWas,
+    was-comment: AppWas,
+    was-icon: AppWas,
+    was-exec: AppWas,
+    was-wayland: AppWas,
+    was-gpu: AppWas,
+    was-terminal: AppWas,
+    was-categories: AppWas,
+    was-keywords: AppWas,
+    was-actions: AppWas,
+    was-wm-class: AppWas,
+    /// "3 changes. They stay when the app is updated.", beside Reset all changes; empty for an
+    /// app the user didn't change.
+    edits: string,
     can-restore: bool,
     /// An app added by the user (no package's file): Remove… deletes its file, after asking.
     can-remove: bool,
@@ -167,23 +183,88 @@ component AppItem inherits Focusable {
     }
 }
 
+/// The Reset under a changed field says what it goes back to while the pointer is on it. One
+/// tooltip for the page, drawn over the details card: one inside a field would be drawn under the
+/// fields after it.
+global ResetTip {
+    in-out property <string> text;
+    in-out property <length> x;
+    in-out property <length> y;
+}
+
+/// Reset: the undo arrow and its word, flat, as in Keyboard's rows.
+component ResetButton inherits Focusable {
+    in property <string> back;
+    callback clicked();
+    height: 26px;
+    width: row.preferred-width + 16px;
+    border-radius: 6px;
+    background: self.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: "Reset";
+    accessible-description: "Back to " + root.back;
+    accessible-action-default => { ResetTip.text = ""; root.clicked(); }
+    activated => { ResetTip.text = ""; root.clicked(); }
+    changed has-hover => {
+        if self.has-hover {
+            ResetTip.text = root.back;
+            ResetTip.x = self.absolute-position.x;
+            ResetTip.y = self.absolute-position.y + self.height + 6px;
+        } else if ResetTip.text == root.back {
+            ResetTip.text = "";
+        }
+    }
+    row := HorizontalLayout {
+        x: 8px;
+        spacing: 5px;
+        VerticalLayout { alignment: center; Icon { name: "undo"; size: 13px; tint: root.has-hover ? Theme.text : Theme.icon-soft; } }
+        Text { text: "Reset"; color: Theme.text; font-size: Type.note; vertical-alignment: center; }
+    }
+}
+
+/// "● Changed from obsidian %U  ↶ Reset": under a field the user changed (D-113), as Keyboard's
+/// settings say "Changed from 600 ms".
+component Changed inherits HorizontalLayout {
+    in property <AppWas> was;
+    callback reset();
+    spacing: 8px;
+    VerticalLayout { alignment: center; Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.accent; } }
+    HorizontalLayout {
+        spacing: 4px;
+        horizontal-stretch: 0;
+        Text { text: root.was.prefix; color: Theme.muted; font-size: Type.note; vertical-alignment: center; }
+        // Elided when long (a command): it gives way before Reset does.
+        Text { text: root.was.value; color: Theme.muted; font-size: Type.note; font-family: root.was.mono ? "JetBrains Mono" : ""; vertical-alignment: center; overflow: elide; min-width: 0; }
+    }
+    ResetButton { back: root.was.back; clicked => { root.reset(); } }
+    Rectangle { horizontal-stretch: 1; }
+}
+
 /// A row of the details: its name on the left, its control on the right; stacked (in a narrow
 /// window), its name above it, so the details fit beside the list (the owner, 2026-12-01, D-89).
+/// Under the control: what it was, when the user changed it (its name then brighter), and a line
+/// about it. Neither is an `if`: one that isn't there is 0 px tall (each `if` is code of its own).
 component Field inherits VerticalLayout {
     in property <string> label;
     in property <bool> first;
     in property <bool> stacked;
+    in property <AppWas> was;
+    in property <string> hint;
+    callback reset();
+    property <bool> changed: root.was.prefix != "";
     padding-top: 8px;
     padding-bottom: 8px;
     spacing: root.stacked ? 6px : 0;
-    Text { text: root.label; color: Theme.muted; font-size: Type.body; visible: root.stacked; height: root.stacked ? self.preferred-height : 0; }
+    Text { text: root.label; color: root.changed ? Theme.text : Theme.muted; font-size: Type.body; visible: root.stacked; height: root.stacked ? self.preferred-height : 0; }
     HorizontalLayout {
         spacing: root.stacked ? 0 : 14px;
-        Text { text: root.label; color: Theme.muted; font-size: Type.body; visible: !root.stacked; width: root.stacked ? 0 : 170px; vertical-alignment: top; y: 9px; }
+        Text { text: root.label; color: root.changed ? Theme.text : Theme.muted; font-size: Type.body; visible: !root.stacked; width: root.stacked ? 0 : 170px; vertical-alignment: top; y: 9px; }
         VerticalLayout {
             horizontal-stretch: 1;
-            spacing: 4px;
+            spacing: 0;
             @children
+            Changed { was: root.was; visible: root.changed; height: root.changed ? 32px : 0; reset => { root.reset(); } }
+            Text { text: root.hint; visible: root.hint != ""; height: root.hint != "" ? self.preferred-height + 4px : 0; vertical-alignment: bottom; color: Theme.faint; font-size: Type.note; wrap: word-wrap; }
         }
     }
 }
@@ -407,6 +488,8 @@ export component AppsPage inherits VerticalLayout {
                         Text { text: root.view.title; color: Theme.text; font-size: Type.subject; font-weight: 600; overflow: elide; }
                         Text { text: root.view.line; color: Theme.muted; font-size: Type.body; overflow: elide; }
                         Text { text: root.view.path; color: Theme.faint; font-size: Type.note; font-family: "JetBrains Mono"; overflow: elide; }
+                        // The icon has no field: what it was goes under the app's name.
+                        Changed { was: root.view.was-icon; visible: root.view.was-icon.prefix != ""; height: root.view.was-icon.prefix != "" ? 28px : 0; reset => { root.act("reset", "Icon"); } }
                     }
                     VerticalLayout {
                         alignment: start;
@@ -430,29 +513,6 @@ export component AppsPage inherits VerticalLayout {
                         clicked => { root.act("fix", root.view.problem.id + "\u{1f}" + f.verb); }
                     }
                 }
-                if root.view.has-app && root.view.changes.length > 0: Rectangle {
-                    border-radius: 10px;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    height: diff.preferred-height;
-                    diff := VerticalLayout {
-                        padding: 14px;
-                        spacing: 6px;
-                        HorizontalLayout {
-                            Text { text: root.view.changes.length == 1 ? "1 change from the package's file" : root.view.changes.length + " changes from the package's file"; color: Theme.text; font-size: Type.body; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
-                            if root.view.can-restore: Button { label: "Restore original"; button-height: Size.button-row; horizontal-stretch: 0; clicked => { root.act("restore", ""); } }
-                        }
-                        for c in root.view.changes: HorizontalLayout {
-                            spacing: 14px;
-                            Text { text: c.label; color: Theme.muted; font-size: Type.note; width: 120px * Type.scale; }
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                Text { text: c.old == "" ? "(none)" : c.old; color: Theme.danger; font-size: Type.note; font-family: "JetBrains Mono"; overflow: elide; }
-                                Text { text: c.new == "" ? "(none)" : c.new; color: Theme.accent; font-size: Type.note; font-family: "JetBrains Mono"; overflow: elide; }
-                            }
-                        }
-                    }
-                }
                 if root.view.has-app: Scroll {
                     vertical-stretch: 1;
                     VerticalLayout {
@@ -461,44 +521,64 @@ export component AppsPage inherits VerticalLayout {
                             stacked: root.narrow;
                             label: "Show in launchers";
                             first: true;
+                            was: root.view.was-shown;
+                            hint: root.view.shown-note;
+                            reset => { root.act("reset", "NoDisplay"); }
                             HorizontalLayout { alignment: start; Switch { on: root.view.shown; label: "Show in launchers"; toggled => { root.act("shown", ""); } } }
-                            Text { text: root.view.shown-note; color: Theme.faint; font-size: Type.note; wrap: word-wrap; }
                         }
                         Field {
                             stacked: root.narrow;
                             label: "Name";
+                            was: root.view.was-name;
+                            reset => { root.act("reset", "Name"); }
                             TextField { value: root.view.name; item: root.view.id; label: "Name"; committed => { root.act("name", self.text); } }
                         }
                         Field {
                             stacked: root.narrow;
                             label: "Description";
+                            was: root.view.was-comment;
+                            reset => { root.act("reset", "Comment"); }
                             TextField { value: root.view.comment; item: root.view.id; label: "Description"; committed => { root.act("comment", self.text); } }
                         }
                         Field {
                             stacked: root.narrow;
                             label: "Command";
+                            was: root.view.was-exec;
+                            hint: root.view.exec-note;
+                            reset => { root.act("reset", "Exec"); }
                             TextField { value: root.view.exec; item: root.view.id; label: "Command"; mono: true; committed => { root.act("exec", self.text); } }
-                            if root.view.exec-note != "": Text { text: root.view.exec-note; color: Theme.faint; font-size: Type.note; wrap: word-wrap; }
                         }
-                        if root.view.electron: Field {
+                        // Also when Wayland was turned on for an app Lituus no longer sees as
+                        // Electron's: it can be turned off and reset.
+                        if root.view.electron || root.view.was-wayland.prefix != "": Field {
+                            stacked: root.narrow;
                             label: "Runs on Wayland";
+                            was: root.view.was-wayland;
+                            hint: "An Electron app: on, it runs as a Wayland window instead of through Xwayland, so it's sharp on scaled monitors. Adds --ozone-platform-hint=auto to the command.";
+                            reset => { root.act("reset", "Wayland"); }
                             HorizontalLayout { alignment: start; Switch { on: root.view.wayland; label: "Runs on Wayland"; toggled => { root.act("wayland", ""); } } }
-                            Text { text: "An Electron app: on, it runs as a Wayland window instead of through Xwayland, so it's sharp on scaled monitors. Adds --ozone-platform-hint=auto."; color: Theme.faint; font-size: Type.note; wrap: word-wrap; }
                         }
                         Field {
                             stacked: root.narrow;
                             label: "Uses the dedicated GPU";
+                            was: root.view.was-gpu;
+                            hint: "For laptops with two graphics cards.";
+                            reset => { root.act("reset", "PrefersNonDefaultGPU"); }
                             HorizontalLayout { alignment: start; Switch { on: root.view.gpu; label: "Uses the dedicated GPU"; toggled => { root.act("gpu", ""); } } }
-                            Text { text: "For laptops with two graphics cards."; color: Theme.faint; font-size: Type.note; }
                         }
                         Field {
                             stacked: root.narrow;
                             label: "Open in a terminal";
+                            was: root.view.was-terminal;
+                            reset => { root.act("reset", "Terminal"); }
                             HorizontalLayout { alignment: start; Switch { on: root.view.terminal; label: "Open in a terminal"; toggled => { root.act("terminal", ""); } } }
                         }
                         Field {
                             stacked: root.narrow;
                             label: "Categories";
+                            was: root.view.was-categories;
+                            hint: "Where launchers with sections put it.";
+                            reset => { root.act("reset", "Categories"); }
                             // Lines of chips, + Add at the end of the last (none: on its own).
                             VerticalLayout {
                                 spacing: 6px;
@@ -527,27 +607,37 @@ export component AppsPage inherits VerticalLayout {
                                     }
                                 }
                             }
-                            Text { text: "Where launchers with sections put it."; color: Theme.faint; font-size: Type.note; }
                         }
                         Field {
                             stacked: root.narrow;
                             label: "Search words";
+                            was: root.view.was-keywords;
+                            reset => { root.act("reset", "Keywords"); }
                             TextField { value: root.view.keywords; item: root.view.id; label: "Search words"; committed => { root.act("keywords", self.text); } }
                         }
-                        if root.view.actions.length > 0: Field {
+                        // Also with none left, when the user's copy took them out: Reset brings
+                        // them back.
+                        if root.view.actions.length > 0 || root.view.was-actions.prefix != "": Field {
                             label: "Quick actions";
-                            for a in root.view.actions: HorizontalLayout {
-                                spacing: 10px;
-                                Text { text: a.name; color: Theme.text; font-size: Type.body; width: 170px * Type.scale; vertical-alignment: center; overflow: elide; }
-                                TextField { value: a.exec; item: root.view.id; label: a.name; mono: true; height: 32px; committed => { root.act("action-exec", a.id + "\u{1f}" + self.text); } }
+                            was: root.view.was-actions;
+                            hint: "What a launcher offers on the app's menu.";
+                            reset => { root.act("reset", "Actions"); }
+                            VerticalLayout {
+                                spacing: 4px;
+                                for a in root.view.actions: HorizontalLayout {
+                                    spacing: 10px;
+                                    Text { text: a.name; color: Theme.text; font-size: Type.body; width: 170px * Type.scale; vertical-alignment: center; overflow: elide; }
+                                    TextField { value: a.exec; item: root.view.id; label: a.name; mono: true; height: 32px; committed => { root.act("action-exec", a.id + "\u{1f}" + self.text); } }
+                                }
                             }
-                            Text { text: "What a launcher offers on the app's menu."; color: Theme.faint; font-size: Type.note; }
                         }
                         Field {
                             stacked: root.narrow;
                             label: "Window class";
+                            was: root.view.was-wm-class;
+                            hint: "Hyprland's window rules match this.";
+                            reset => { root.act("reset", "StartupWMClass"); }
                             TextField { value: root.view.wm-class; item: root.view.id; label: "Window class"; mono: true; placeholder: "As the app sets it"; committed => { root.act("wm-class", self.text); } }
-                            Text { text: "Hyprland's window rules match this."; color: Theme.faint; font-size: Type.note; }
                         }
                     }
                 }
@@ -558,7 +648,27 @@ export component AppsPage inherits VerticalLayout {
                     for p in root.view.other-problems: ProblemBox { problem: p; act(v, a) => { root.act(v, a); } }
                     Rectangle { vertical-stretch: 1; }
                 }
-                CardFooter { text: root.view.footer; }
+                if root.view.edits == "": CardFooter { text: root.view.footer; }
+                // What the user changed, and Reset all changes (D-113).
+                if root.view.edits != "": VerticalLayout {
+                    vertical-stretch: 0;
+                    spacing: 10px;
+                    Rectangle { height: 1px; background: Theme.border; }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout { alignment: center; Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.accent; } }
+                        Text { text: root.view.edits; color: Theme.muted; font-size: Type.note; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                        Button { label: "Reset all changes"; button-height: Size.button-row; horizontal-stretch: 0; clicked => { root.act("restore", ""); } }
+                    }
+                }
+            }
+            // What the Reset under the pointer goes back to.
+            Tooltip {
+                visible: ResetTip.text != "";
+                x: ResetTip.x - parent.absolute-position.x;
+                y: ResetTip.y - parent.absolute-position.y;
+                width: 340px;
+                text: "Back to " + ResetTip.text;
             }
         }
     }

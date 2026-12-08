@@ -70,7 +70,7 @@ alongside it, and it keeps its Hyprland settings in a file of its own, never in 
 </tr>
 <tr>
 <td><a href="website/src/assets/screenshots/wallpaper.png"><img src="website/src/assets/screenshots/wallpaper.png" alt="Wallpaper: the two monitors with their pictures, a folder of landscapes, and how the pictures are shown"></a></td>
-<td><a href="website/src/assets/screenshots/apps.png"><img src="website/src/assets/screenshots/apps.png" alt="Apps: the apps you changed, and btop's details with the changes from the package's file"></a></td>
+<td><a href="website/src/assets/screenshots/apps.png"><img src="website/src/assets/screenshots/apps.png" alt="Apps: the apps you edited, and btop's details with what you changed in it"></a></td>
 </tr>
 </table>
 

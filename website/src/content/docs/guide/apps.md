@@ -5,17 +5,30 @@ description: The apps your launcher shows, from their desktop files, edited as y
 
 The Apps page lists the apps your app launcher (rofi, wofi, fuzzel and the like) shows, from their
 desktop files, grouped by category. Search by name, command or file name, or show only the apps
-you **changed**, **hid** or **added**, or the ones with **problems**.
+you **edited**, **hid** or **added**, or the ones with **problems**.
 
-![The Apps page: the apps you changed, and btop's details with the changes from the package's file](../../../assets/screenshots/apps.png)
+![The Apps page: the apps you edited, and btop's details with what you changed in it](../../../assets/screenshots/apps.png)
 
 ## Your own copy
 
 Lituus never edits a system file. The first change to an app copies its desktop file to
 `~/.local/share/applications`, which apps read first, and every change after goes to that copy;
-the rest of the file (other keys, translations, comments) stays as it is. **Restore original**
-deletes the copy, and the system's file counts again. A copy that says the same as the system's
-file (one another tool left, or one changed back) isn't counted as changed.
+the rest of the file (other keys, translations, comments) stays as it is.
+
+Each field you changed says what it was ("Changed from obsidian %U"), with a **Reset** of its own;
+with the pointer on Reset, it says what the field goes back to. **Runs on Wayland** is a field of
+its own, though it's part of the command: its Reset takes out only its flag. **Reset all
+changes**, at the end of the app's details, deletes the copy, and the system's file counts again.
+The list marks the app **Edited**, and the **Edited** filter says what each one changes. A copy
+that says the same as the system's file (one another tool left, or one changed back) isn't counted
+as edited.
+
+When the package updates the app with a new version of its desktop file, Lituus puts your changes
+on it the next time the Apps page opens: what you changed stays, and everything else follows the
+package. For that, your copy names the fields you changed (`X-Lituus-Changed`) and keeps a
+checksum of the rest (`X-Lituus-Saved`). A copy that doesn't (one another tool or an older Lituus
+made, or one edited by hand since) can't be told apart from what the package changed, so it's
+listed in Problems instead.
 
 For each app you can change:
 
@@ -59,5 +72,5 @@ When the page opens, Lituus looks for problems, each with a fix:
 - **An app can't start**: its command isn't there any more. Remove it from the launcher, or, for an
   AppImage with a newer version in the same folder, use that one.
 - **An app has no icon**: your icon theme has none by its name. Choose another icon.
-- **A package changed its file** after you made your own copy. Lituus can put your changes on the
-  new file.
+- **A package changed its file** after your own copy was made, and the copy doesn't say which
+  changes are yours (see above). Lituus can put its values on the new file.

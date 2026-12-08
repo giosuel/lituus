@@ -1,9 +1,11 @@
 //! Desktop › Apps (D-38): the apps the launcher shows, from their desktop files, and how each
 //! starts. A change is saved at once to the user's own copy (lituus_xdg::edit), never to the
-//! system's file; Restore original deletes the copy. Hiding is NoDisplay=true. When the page
-//! opens, Lituus looks for problems: a command it can't find, an icon the theme doesn't have, a
-//! copy older than the package's file. The apps are read on a thread, and their icons drawn there
-//! too, so opening the page never waits for them.
+//! system's file. Hiding is NoDisplay=true. An edited app shows each field the user changed, what
+//! it was, and a Reset of its own; Reset all changes deletes the copy (D-113). When the package
+//! changes its file, the user's changes are put on the new one as the page opens. Lituus also
+//! looks for problems: a command it can't find, an icon the theme doesn't have, a copy older than
+//! the package's file that couldn't be put on it. The apps are read on a thread, and their icons
+//! drawn there too, so opening the page never waits for them.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -19,7 +21,7 @@ use lituus_xdg::exec;
 use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 
 use crate::{
-    APP, AppAction, AppChange, AppChoice, AppFilter, AppFix, AppProblem, AppRow, AppSection, AppsView, ChipLine,
+    APP, AppAction, AppChoice, AppFilter, AppFix, AppProblem, AppRow, AppSection, AppWas, AppsView, ChipLine,
     MainWindow, input, update,
 };
 
@@ -340,7 +342,17 @@ pub(crate) fn icon_theme(dirs: &Dirs) -> String {
 /// Reads the apps; their icons are drawn for the lists, those in `known` only when their file
 /// changed since.
 fn read(dirs: Dirs, scale: f32, known: &HashMap<PathBuf, Drawn>) -> Data {
-    let apps = desktop::all(&dirs);
+    let mut apps = desktop::all(&dirs);
+    // Copies whose package changed its file since: the user's changes, on the new one (D-113).
+    // One that can't be (another tool's, edited by hand) stays Outdated, with its fix.
+    let followed = apps
+        .iter()
+        .filter(|a| a.own && a.package.is_some())
+        .filter(|a| edit::follow_package(&dirs, &a.id, &a.path).unwrap_or(false))
+        .count();
+    if followed > 0 {
+        apps = desktop::all(&dirs);
+    }
     let theme = icon_theme(&dirs);
     let path = std::env::var("PATH").unwrap_or_default();
     let icons: HashMap<String, PathBuf> =
@@ -367,17 +379,17 @@ fn read(dirs: Dirs, scale: f32, known: &HashMap<PathBuf, Drawn>) -> Data {
     Data { dirs, apps, icons, theme, problems, electron, drawn, scale, differs }
 }
 
-/// The keys a copy of a package's file changes in it; none for an app that isn't such a copy, or
-/// one that can't be read.
+/// The fields a copy of a package's file changes in it (`edit::FIELDS`); none for an app that isn't
+/// such a copy, or one that can't be read.
 fn differences(a: &App) -> Option<Vec<String>> {
     if !a.own {
         return None;
     }
     let (p, o) = (std::fs::read_to_string(a.package.as_ref()?).ok()?, std::fs::read_to_string(&a.path).ok()?);
-    Some(edit::differences(&p, &o).into_iter().map(|(k, _, _)| k).collect())
+    Some(edit::changed_keys(&DesktopFile::parse(&p), &DesktopFile::parse(&o)))
 }
 
-/// A copy of a package's file that changes something in it: what "Changed" counts. A copy that
+/// A copy of a package's file that changes something in it: what "Edited" counts. A copy that
 /// says the same (left by another tool, or changed back) isn't one (T-167). A copy that couldn't
 /// be compared counts, as before.
 fn changed(differs: &HashMap<String, Vec<String>>, a: &App) -> bool {
@@ -721,15 +733,16 @@ pub fn act(weak: &slint::Weak<MainWindow>, state: &mut State, verb: &str, arg: &
         // The commands and categories come from the file too: an older list would put back
         // what it had before a change.
         "wayland" => change(weak, state, |f| {
-            let exec = f.get(ENTRY, "Exec").unwrap_or_default();
-            let on = !exec.contains(edit::WAYLAND_FLAG);
-            f.set(ENTRY, "Exec", Some(&edit::with_wayland(&exec, on)));
-            for group in f.actions() {
-                if let Some(exec) = f.get(&group, "Exec") {
-                    f.set(&group, "Exec", Some(&edit::with_wayland(&exec, on)));
-                }
-            }
+            let on = !edit::wayland(&f.get(ENTRY, "Exec").unwrap_or_default());
+            f.set_wayland(on, true, true);
         }),
+        // A field back to the package's (D-113): `arg` is one of edit::FIELDS.
+        "reset" => {
+            let Some(package) = selected_app(state).and_then(|a| a.package.clone()) else { return };
+            let Ok(text) = std::fs::read_to_string(&package) else { return };
+            let package = DesktopFile::parse(&text);
+            change(weak, state, |f| edit::reset(f, &package, arg));
+        }
         "category-add" if !arg.trim().is_empty() => change(weak, state, |f| {
             let mut cats = split_list(&f.get(ENTRY, "Categories").unwrap_or_default());
             for c in split_list(arg) {
@@ -755,7 +768,7 @@ pub fn act(weak: &slint::Weak<MainWindow>, state: &mut State, verb: &str, arg: &
         "restore" => {
             let (Some(d), Some(id)) = (&state.data, state.selected.clone()) else { return };
             if let Err(e) = edit::restore(&d.dirs, &id) {
-                state.message = format!("Couldn't restore it: {e}.");
+                state.message = format!("Couldn't reset its changes: {e}.");
             }
             reload(weak, state, &[id]);
         }
@@ -1319,13 +1332,76 @@ fn source(a: &App, differs: &HashMap<String, Vec<String>>) -> String {
     } else if a.own && a.package.is_none() {
         "Added by you".into()
     } else if changed(differs, a) {
-        "changed by you".into()
+        "from the system".into()
     } else if a.own {
         // A copy that says the same as the package's file (T-167).
         "your copy, unchanged".into()
     } else {
         "from the system".into()
     }
+}
+
+/// Under a field the user changed: what it was (the package's `was`), and what its Reset goes
+/// back to (D-113).
+fn was_view(field: &str, was: &str, package: &DesktopFile, own: &DesktopFile) -> AppWas {
+    let onoff = |on: bool| if on { "On" } else { "Off" }.to_owned();
+    let or_empty = |v: String| if v.is_empty() { "empty".to_owned() } else { v };
+    let value = match field {
+        // The switch is Show in launchers: NoDisplay=true was Off.
+        "NoDisplay" => onoff(was != "true"),
+        "Wayland" | "PrefersNonDefaultGPU" | "Terminal" => onoff(was == "true"),
+        "Categories" => {
+            let labels: Vec<String> = split_list(was).iter().map(|c| category_label(c)).collect();
+            if labels.is_empty() { "none".to_owned() } else { labels.join(", ") }
+        }
+        "Keywords" => or_empty(split_list(was).join("; ")),
+        "Actions" => {
+            let names = edit::action_names(package);
+            let back = match names.as_slice() {
+                [] => "none".to_owned(),
+                [one] => one.clone(),
+                [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+            };
+            return AppWas {
+                prefix: s("Changed:"),
+                value: s(edit::actions_changed(package, own)),
+                back: s(back),
+                mono: false,
+            };
+        }
+        _ => or_empty(was.to_owned()),
+    };
+    // "Back to off", "Back to /usr/lib/firefox/firefox %u".
+    let back = if matches!(value.as_str(), "On" | "Off") { value.to_lowercase() } else { value.clone() };
+    AppWas { prefix: s("Changed from"), value: s(value), back: s(back), mono: field == "Exec" }
+}
+
+/// The fields an edited app changes, for its row in Edited: "Command, runs on Wayland, categories".
+fn edited_fields(a: &App, fields: &[String]) -> String {
+    let words: Vec<&str> = fields
+        .iter()
+        .filter_map(|f| {
+            Some(match f.as_str() {
+                "NoDisplay" if a.no_display => "hidden",
+                "NoDisplay" => "shown",
+                "Name" => "name",
+                "Comment" => "description",
+                "Icon" => "icon",
+                "Exec" => "command",
+                "Wayland" => "runs on Wayland",
+                "PrefersNonDefaultGPU" => "dedicated GPU",
+                "Terminal" => "in a terminal",
+                "Categories" => "categories",
+                "Keywords" => "search words",
+                "Actions" => "quick actions",
+                "StartupWMClass" => "window class",
+                _ => return None,
+            })
+        })
+        .collect();
+    let text = words.join(", ");
+    let mut chars = text.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
 fn kind_of(a: &App) -> String {
@@ -1393,9 +1469,9 @@ pub fn view(state: &mut State) -> AppsView {
     let mut line = vec![format!("{hidden} hidden")];
     match (changed, added) {
         (0, 0) => {}
-        (c, 0) => line.push(format!("{c} changed by you")),
+        (c, 0) => line.push(format!("{c} edited by you")),
         (0, a) => line.push(format!("{a} added by you")),
-        (c, a) => line.push(format!("{c} changed and {a} added by you")),
+        (c, a) => line.push(format!("{c} edited and {a} added by you")),
     }
     v.hero_line = s(line.join(" · "));
     v.hero_problems = s(match problems.len() {
@@ -1411,7 +1487,7 @@ pub fn view(state: &mut State) -> AppsView {
     v.filters = model(
         [
             ("all", "All", apps.len()),
-            ("changed", "Changed", changed),
+            ("changed", "Edited", changed),
             ("hidden", "Hidden", hidden),
             ("added", "Added", added),
             ("problems", "Problems", problems.len()),
@@ -1428,7 +1504,7 @@ pub fn view(state: &mut State) -> AppsView {
     );
     let lists = rows(state);
     v.list_title = s(match filter.as_str() {
-        "changed" => "CHANGED BY YOU".to_owned(),
+        "changed" => "EDITED BY YOU".to_owned(),
         "hidden" => format!("HIDDEN · {hidden}"),
         "added" => "ADDED BY YOU".to_owned(),
         "problems" => format!("PROBLEMS · {}", problems.len()),
@@ -1450,7 +1526,7 @@ pub fn view(state: &mut State) -> AppsView {
             let (badge, tone) = match (&p, self::changed(&differs, &a)) {
                 (Some(Problem::NotFound { .. }), _) => ("Can't start", "warn"),
                 (Some(Problem::Outdated), _) => ("Outdated", "warn"),
-                (_, true) => ("Changed", "accent"),
+                (_, true) => ("Edited", "accent"),
                 _ if selecting => ("select", ""),
                 _ => ("", ""),
             };
@@ -1458,6 +1534,11 @@ pub fn view(state: &mut State) -> AppsView {
                 (Some(Problem::NotFound { .. }), "problems") => "Its program is gone".to_owned(),
                 (Some(Problem::Outdated), "problems") => "The package's file changed".to_owned(),
                 (Some(Problem::NoIcon), "problems") => "No icon".to_owned(),
+                // What the user changed ("Command, runs on Wayland, categories").
+                (_, "changed") => join(&[
+                    edited_fields(&a, differs.get(&a.id).map_or(&[][..], Vec::as_slice)),
+                    if a.flatpak.is_empty() { String::new() } else { "Flatpak".into() },
+                ]),
                 _ => join(&[kind_of(&a), source(&a, &differs)]),
             };
             out.push(AppRow {
@@ -1508,7 +1589,8 @@ pub fn view(state: &mut State) -> AppsView {
     v.has_app = true;
     v.id = s(&a.id);
     v.title = s(&a.name);
-    v.line = s(join(&[kind_of(&a), source(&a, &differs)]));
+    let edited = self::changed(&differs, &a);
+    v.line = s(join(&[kind_of(&a), source(&a, &differs), if edited { "edited by you".into() } else { String::new() }]));
     v.path = s(lituus_xdg::shorten_home(&a.path));
     v.shown = !a.no_display;
     v.shown_note = s(if !a.no_display {
@@ -1544,54 +1626,44 @@ pub fn view(state: &mut State) -> AppsView {
     v.actions =
         model(a.actions.iter().map(|(id, name, exec)| AppAction { id: s(id), name: s(name), exec: s(exec) }).collect());
     v.wm_class = s(&a.wm_class);
-    let labels = [
-        ("Name", "Name"),
-        ("Comment", "Description"),
-        ("Icon", "Icon"),
-        ("Exec", "Command"),
-        ("Terminal", "In a terminal"),
-        ("Categories", "Categories"),
-        ("Keywords", "Search words"),
-        ("StartupWMClass", "Window class"),
-        ("NoDisplay", "Hidden"),
-        ("PrefersNonDefaultGPU", "Dedicated GPU"),
-        ("Actions", "Quick actions"),
-    ];
     if let Some(pkg) = &a.package
         && let (Ok(p), Ok(o)) = (std::fs::read_to_string(pkg), std::fs::read_to_string(&a.path))
     {
-        v.changes = model(
-            edit::differences(&p, &o)
-                .into_iter()
-                .map(|(k, old, new)| {
-                    let label = labels.iter().find(|(key, _)| *key == k).map_or(k.clone(), |(_, l)| (*l).to_owned());
-                    let onoff = |v: String| match v.as_str() {
-                        "true" => "On".to_owned(),
-                        "" | "false" => "Off".to_owned(),
-                        _ => v,
-                    };
-                    let (old, new) = match k.as_str() {
-                        "Actions" => (format!("{old} actions"), format!("{new} actions")),
-                        "Terminal" | "NoDisplay" | "PrefersNonDefaultGPU" => (onoff(old), onoff(new)),
-                        _ => (old, new),
-                    };
-                    AppChange { label: s(label), old: s(old), new: s(new) }
-                })
-                .collect(),
-        );
+        let (p, o) = (DesktopFile::parse(&p), DesktopFile::parse(&o));
+        let fields = edit::changed_fields(&p, &o);
+        for (field, was, _) in &fields {
+            let w = was_view(field, was, &p, &o);
+            match field.as_str() {
+                "NoDisplay" => v.was_shown = w,
+                "Name" => v.was_name = w,
+                "Comment" => v.was_comment = w,
+                "Icon" => v.was_icon = w,
+                "Exec" => v.was_exec = w,
+                "Wayland" => v.was_wayland = w,
+                "PrefersNonDefaultGPU" => v.was_gpu = w,
+                "Terminal" => v.was_terminal = w,
+                "Categories" => v.was_categories = w,
+                "Keywords" => v.was_keywords = w,
+                "Actions" => v.was_actions = w,
+                "StartupWMClass" => v.was_wm_class = w,
+                _ => {}
+            }
+        }
         v.can_restore = true;
-        v.footer = s(if v.changes.row_count() == 0 {
-            format!(
+        v.edits = s(match fields.len() {
+            0 if edited => "Changes keys this page doesn't show.".to_owned(),
+            0 => String::new(),
+            1 => "1 change. It stays when the app is updated.".to_owned(),
+            n => format!("{n} changes. They stay when the app is updated."),
+        });
+        // A copy that says the same as the package's file (another tool's, T-167).
+        if !edited {
+            v.footer = s(format!(
                 "Your copy, {}, says the same as {}: it changes nothing.",
                 lituus_xdg::shorten_home(&a.path),
                 pkg.display()
-            )
-        } else {
-            format!(
-                "Your copy is read instead of {}. When the package changes its file, Lituus offers to put your changes on the new one.",
-                pkg.display()
-            )
-        });
+            ));
+        }
     } else if a.own {
         v.can_remove = true;
         v.footer = s(format!("Added by you: {}.", lituus_xdg::shorten_home(&a.path)));
@@ -1846,14 +1918,16 @@ mod tests {
         assert_eq!(v.hero_problems, "· 2 problems");
         act(&weak, &mut state, "select", "obsidian.desktop");
         let v = view(&mut state);
-        assert!(v.electron && !v.wayland && v.changes.row_count() == 0);
+        assert!(v.electron && !v.wayland && v.edits.is_empty());
         act(&weak, &mut state, "wayland", "");
         act(&weak, &mut state, "category-add", "Development");
         let v = view(&mut state);
         assert!(v.wayland && v.can_restore, "{:?}", v.exec);
         assert!(v.exec.contains("obsidian --ozone-platform-hint=auto %U"));
-        let changes: Vec<String> = v.changes.iter().map(|c| c.label.to_string()).collect();
-        assert_eq!(changes, ["Command", "Categories"]);
+        // Wayland is a field of its own, not a change of the command.
+        assert_eq!(v.was_exec.prefix, "");
+        assert_eq!((v.was_wayland.value.as_str(), v.was_categories.value.as_str()), ("Off", "Office"));
+        assert_eq!(v.edits, "2 changes. They stay when the app is updated.");
         assert_eq!(v.categories.row_count(), 2);
         // Hiding two at once, then all back.
         act(&weak, &mut state, "check", "avahi.desktop");
@@ -1907,8 +1981,8 @@ mod tests {
         // Shown anyway: now a change, and Changed.
         act(&weak, &mut state, "shown", "");
         let v = view(&mut state);
-        let changes: Vec<String> = v.changes.iter().map(|c| format!("{} {} {}", c.label, c.old, c.new)).collect();
-        assert_eq!(changes, ["Hidden On Off"]);
+        // Its package hides it: Show in launchers was Off.
+        assert_eq!((v.was_shown.prefix.as_str(), v.was_shown.value.as_str()), ("Changed from", "Off"));
         assert_eq!(v.filters.row_data(1).unwrap().count, "1");
         // Hidden again by you: the copy says what the package says, so it's its package's doing.
         act(&weak, &mut state, "shown", "");
@@ -2411,6 +2485,77 @@ mod tests {
         assert!(!own.exists());
         let v = view(&mut state);
         assert!(v.shown && !v.can_restore && v.hero_line == "0 hidden");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// An edited app as drawn (D-113, S-411, S-412): each field the user changed says what it was,
+    /// with a Reset of its own; Edited in the list; and when the package updates its file, the
+    /// changes are put on the new one as the page opens, so it isn't Outdated.
+    #[test]
+    fn an_edited_app_shows_each_change_resets_it_and_follows_its_package() {
+        let root = test_root("edited");
+        let package = "[Desktop Entry]\nType=Application\nName=Obsidian\nGenericName=Notes\nExec=electron obsidian %U\nCategories=Office;\nActions=vault;\n\n[Desktop Action vault]\nName=Open a vault\nExec=electron obsidian --vault %U\n";
+        write(&root, "usr/share/applications/obsidian.desktop", package);
+        let mut state = state_in(&root);
+        let weak = slint::Weak::default();
+        act(&weak, &mut state, "select", "obsidian.desktop");
+        act(&weak, &mut state, "exec", "env A=1 electron obsidian %U");
+        act(&weak, &mut state, "wayland", "");
+        act(&weak, &mut state, "category-add", "Development");
+        let v = view(&mut state);
+        assert_eq!(v.exec, "env A=1 electron --ozone-platform-hint=auto obsidian %U");
+        assert_eq!(
+            (v.was_exec.prefix.as_str(), v.was_exec.value.as_str(), v.was_exec.mono),
+            ("Changed from", "electron obsidian %U", true)
+        );
+        assert_eq!((v.was_wayland.value.as_str(), v.was_wayland.back.as_str()), ("Off", "off"));
+        assert_eq!(v.was_categories.value, "Office");
+        assert_eq!((v.was_name.prefix.as_str(), v.was_actions.prefix.as_str()), ("", ""));
+        assert_eq!(v.edits, "3 changes. They stay when the app is updated.");
+        assert_eq!(v.line, "Notes · from the system · edited by you");
+        assert!(v.hero_line.ends_with("1 edited by you"), "{}", v.hero_line);
+        // In the list: Edited, and under its filter what changed.
+        act(&weak, &mut state, "filter", "changed");
+        let v = view(&mut state);
+        assert_eq!((v.list_title.as_str(), v.filters.row_data(1).unwrap().label.as_str()), ("EDITED BY YOU", "Edited"));
+        let row = v.sections.row_data(0).unwrap().rows.row_data(0).unwrap();
+        assert_eq!((row.badge.as_str(), row.sub.as_str()), ("Edited", "Command, runs on Wayland, categories"));
+        // Reset, one field at a time: Wayland takes out only its flag.
+        act(&weak, &mut state, "reset", "Wayland");
+        let v = view(&mut state);
+        assert_eq!(
+            (v.exec.as_str(), v.wayland, v.was_wayland.prefix.as_str()),
+            ("env A=1 electron obsidian %U", false, "")
+        );
+        act(&weak, &mut state, "reset", "Exec");
+        assert_eq!(view(&mut state).exec, "electron obsidian %U");
+        let own = root.join("home/.local/share/applications/obsidian.desktop");
+        // A quick action's command: the field says so, and its Reset names what it goes back to.
+        act(&weak, &mut state, "action-exec", "vault\u{1f}electron obsidian --vault --safe %U");
+        let v = view(&mut state);
+        assert_eq!(
+            (v.was_actions.prefix.as_str(), v.was_actions.value.as_str()),
+            ("Changed:", "Open a vault's command changed")
+        );
+        assert_eq!(v.was_actions.back, "Open a vault");
+        act(&weak, &mut state, "reset", "Actions");
+        act(&weak, &mut state, "reset", "Categories");
+        assert!(!own.exists(), "nothing changed is left: the copy goes");
+        assert!(view(&mut state).edits.is_empty());
+        // The package updates its file after a change: the page puts the change on the new one.
+        act(&weak, &mut state, "category-add", "Development");
+        write(
+            &root,
+            "usr/share/applications/obsidian.desktop",
+            &package.replace("electron obsidian %U", "electron obsidian --new %U"),
+        );
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&own).unwrap().set_modified(then).unwrap();
+        let mut state = state_in(&root);
+        act(&weak, &mut state, "select", "obsidian.desktop");
+        let v = view(&mut state);
+        assert_eq!((v.exec.as_str(), v.hero_problems.as_str()), ("electron obsidian --new %U", ""));
+        assert_eq!(v.edits, "1 change. It stays when the app is updated.");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

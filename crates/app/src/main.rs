@@ -7050,13 +7050,13 @@ mod tests {
             ..Default::default()
         };
         window.set_apps(super::AppsView {
-            filters: super::model(vec![filter("all", "All", false), filter("changed", "Changed", true)]),
+            filters: super::model(vec![filter("all", "All", false), filter("changed", "Edited", true)]),
             category_lines: super::model(vec![super::ChipLine { items: super::model(vec!["Graphics".into()]) }]),
             ..an_app("blender", "Blender")
         });
         let chip = |label: &str| control(&window, label, AccessibleRole::Button);
         assert_eq!((chip("All").accessible_checkable(), chip("All").accessible_checked()), (Some(true), Some(false)));
-        assert_eq!(chip("Changed").accessible_checked(), Some(true));
+        assert_eq!(chip("Edited").accessible_checked(), Some(true));
         assert_eq!(chip("Graphics").accessible_checkable(), Some(false));
     }
 
