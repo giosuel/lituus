@@ -128,6 +128,7 @@ fn steps() -> Vec<SetupStep> {
         line: line.into(),
         done: loaded,
         chosen: !loaded && exists,
+        waits: false,
     }];
     if let Some(needed) = crate::power::idle_needs_takeover() {
         let backup = crate::power::idle_backup().file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -147,7 +148,40 @@ fn steps() -> Vec<SetupStep> {
             ..SetupStep::default()
         });
     }
-    steps
+    steps.push(login_step(&file));
+    with_waits(steps)
+}
+
+/// Start Lituus when you log in (M16, D-102): the line in Lituus's own file, on by default.
+fn login_step(file: &ConfigFile) -> SetupStep {
+    let config = lituus_hypr::read_binds(&file.dir, file.lua);
+    let theirs = file.started_in(&config);
+    let done = file.starts_at_login() || theirs.is_some();
+    let text = match (&theirs, file.starts_at_login()) {
+        (_, true) => "Lituus starts in the background when you log in. Turn it off in Settings › General.".to_owned(),
+        (Some(at), false) => {
+            format!("Your config starts Lituus: {}.", lines_named(&file.dir, std::slice::from_ref(at)))
+        }
+        (None, false) => "In the background, so the tray icon, the quick popup and the wallpaper slideshow are there from the start. One line in Lituus's own file; turn it off again in Settings › General.".to_owned(),
+    };
+    let own = shorten_home(&file.path().display().to_string(), &home());
+    SetupStep {
+        id: "login".into(),
+        title: "Start Lituus when you log in".into(),
+        text: text.into(),
+        comment: format!("{} {own}", if file.lua { "--" } else { "#" }).into(),
+        line: lituus_hypr::start_line(&lituus_hypr::background_command(command()), file.lua).into(),
+        done,
+        chosen: !done,
+        waits: false,
+    }
+}
+
+/// Start at login waits for Hyprland's load line: its line goes into Lituus's file, which is read
+/// only once Hyprland loads it.
+fn with_waits(steps: Vec<SetupStep>) -> Vec<SetupStep> {
+    let unloaded = steps.iter().any(|s| s.id == "hyprland" && !s.done && !s.chosen);
+    steps.into_iter().map(|s| if s.id == "login" { SetupStep { waits: unloaded && !s.done, ..s } } else { s }).collect()
 }
 
 fn show_steps(setup: &Setup<'_>, steps: Vec<SetupStep>) {
@@ -155,9 +189,9 @@ fn show_steps(setup: &Setup<'_>, steps: Vec<SetupStep>) {
     setup.set_steps(model(steps));
 }
 
-/// Some step is chosen and not done.
+/// Some step is chosen, not done, and not waiting for another.
 fn ready(steps: &[SetupStep]) -> bool {
-    steps.iter().any(|s| s.chosen && !s.done)
+    steps.iter().any(|s| s.chosen && !s.done && !s.waits)
 }
 
 fn open(weak: &slint::Weak<MainWindow>) {
@@ -181,9 +215,9 @@ fn toggle(weak: &slint::Weak<MainWindow>, id: &str) {
     let steps: Vec<SetupStep> = setup
         .get_steps()
         .iter()
-        .map(|s| if s.id == id && !s.done { SetupStep { chosen: !s.chosen, ..s } } else { s })
+        .map(|s| if s.id == id && !s.done && !s.waits { SetupStep { chosen: !s.chosen, ..s } } else { s })
         .collect();
-    show_steps(&setup, steps);
+    show_steps(&setup, with_waits(steps));
 }
 
 /// Set up: the chosen steps, Hyprland's first. What failed is said in the dialog, which stays open
@@ -192,7 +226,7 @@ fn confirm(weak: &slint::Weak<MainWindow>) {
     let Some(window) = weak.upgrade() else { return };
     let setup = window.global::<Setup>();
     let chosen: Vec<String> =
-        setup.get_steps().iter().filter(|s| s.chosen && !s.done).map(|s| s.id.to_string()).collect();
+        setup.get_steps().iter().filter(|s| s.chosen && !s.done && !s.waits).map(|s| s.id.to_string()).collect();
     setup.set_working(true);
     setup.set_error("".into());
     let weak = weak.clone();
@@ -200,6 +234,12 @@ fn confirm(weak: &slint::Weak<MainWindow>) {
         let mut errors = Vec::new();
         if chosen.iter().any(|c| c == "hyprland")
             && let Err(e) = add_load_line()
+        {
+            errors.push(e);
+        }
+        // After the load line: Lituus's file is read from then on.
+        if chosen.iter().any(|c| c == "login")
+            && let Err(e) = crate::login::set(true)
         {
             errors.push(e);
         }
@@ -219,6 +259,7 @@ fn confirm(weak: &slint::Weak<MainWindow>) {
             crate::input::refresh(&w);
             crate::displays::refresh(&w);
             crate::shortcuts::refresh(&w);
+            crate::login::refresh(&w);
             let w2 = w.clone();
             std::thread::spawn(move || {
                 let steps = steps();
@@ -361,6 +402,9 @@ fn part_to_lua(page: &str, text: &str, conf: &Path, lituus: &str) -> Option<Stri
         "Power" => crate::power::conf_to_lua(text, lituus),
         "Appearance" => crate::appearance::conf_to_lua(text),
         "Accessibility" => crate::accessibility::conf_to_lua(text, lituus),
+        // Start at login: it has no notice of its own (PARTS); a part Lituus can't carry over
+        // stays in lituus.conf like any other.
+        lituus_hypr::START_SECTION => lituus_hypr::start_conf_to_lua(text, lituus),
         _ => None,
     }
 }
@@ -436,12 +480,12 @@ pub(crate) fn lines_named(dir: &Path, at: &[(PathBuf, usize)]) -> String {
     }
 }
 
-fn home() -> String {
+pub(crate) fn home() -> String {
     std::env::var("HOME").unwrap_or_default()
 }
 
 /// "/home/me/.config/hypr/hyprland.lua" → "~/.config/hypr/hyprland.lua".
-fn shorten_home(path: &str, home: &str) -> String {
+pub(crate) fn shorten_home(path: &str, home: &str) -> String {
     let home = home.trim_end_matches('/');
     match path.strip_prefix(home) {
         Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => format!("~{rest}"),
@@ -557,6 +601,36 @@ bind = SUPER ALT, S, exec, lituus --screen-reader
             .collect();
         binds.sort();
         (settings, binds)
+    }
+
+    /// Start at login's part comes over to lituus.lua too, starting this Lituus.
+    #[test]
+    fn start_at_login_comes_over_to_lua() {
+        let d = dir("carry-login");
+        let conf = ConfigFile::new(&d, false);
+        conf.set_start_at_login("/old/Lituus.AppImage", true).unwrap();
+        let carried = carry_over_in(&d, "lituus").unwrap();
+        assert_eq!((carried.done.as_slice(), carried.kept.len()), (["General".to_owned()].as_slice(), 0));
+        let lua = ConfigFile::new(&d, true);
+        assert_eq!(lua.start_command().as_deref(), Some("lituus --background"));
+        assert!(!d.join("lituus.conf").exists());
+    }
+
+    /// Set up…'s Start at login waits for Hyprland's load line while that one is off, and not
+    /// once it's done.
+    #[test]
+    fn start_at_login_waits_for_the_load_line() {
+        let step =
+            |id: &str, done: bool, chosen: bool| SetupStep { id: id.into(), done, chosen, ..SetupStep::default() };
+        let waits = |hyprland: SetupStep| {
+            with_waits(vec![hyprland, step("login", false, true)]).iter().find(|s| s.id == "login").unwrap().waits
+        };
+        assert!(!waits(step("hyprland", false, true)));
+        assert!(waits(step("hyprland", false, false)));
+        assert!(!waits(step("hyprland", true, false)));
+        // Waiting, it isn't made: Set up has nothing to do.
+        let steps = with_waits(vec![step("hyprland", false, false), step("login", false, true)]);
+        assert!(!ready(&steps));
     }
 
     /// Moving to hyprland.lua (R2-4): every part of lituus.conf comes over to lituus.lua, written

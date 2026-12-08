@@ -285,7 +285,9 @@ pub fn items(app: &App) -> Vec<Item> {
 }
 
 fn settings(app: &App, items: &mut Vec<Item>) {
-    const SETTINGS: (&str, &str) = ("settings", "Settings");
+    // Settings is a dialog (D-102): its items open it at their section.
+    const APPEARANCE: (&str, &str) = ("settings/appearance", "Settings");
+    const GENERAL: (&str, &str) = ("settings/general", "Settings");
     if let Some(snap) = &app.snapshot
         && snap.wireless_hardware_enabled
     {
@@ -551,7 +553,7 @@ fn settings(app: &App, items: &mut Vec<Item>) {
                 "Colours from your wallpaper",
                 "Settings › Appearance · the accent only".into(),
                 "wallpaper colours colors matugen accent follow",
-                SETTINGS,
+                APPEARANCE,
             )
             .with(Control::Switch(app.follow_wallpaper), Setter::AppearanceToggle("follow"))
             .labelled("Follow wallpaper"),
@@ -568,7 +570,7 @@ fn settings(app: &App, items: &mut Vec<Item>) {
                 "Built-in theme",
                 "Settings › Appearance · for dark and light".into(),
                 "theme colour color accent teal blue lavender coral mono",
-                SETTINGS,
+                APPEARANCE,
             )
             .with(Control::Choice { options, index }, Setter::Appearance("theme")),
         );
@@ -581,7 +583,7 @@ fn settings(app: &App, items: &mut Vec<Item>) {
                 "Mode",
                 format!("Settings › Appearance · now {}", modes[index]),
                 "dark light night day theme scheme appearance",
-                SETTINGS,
+                APPEARANCE,
             )
             .with(
                 Control::Choice { options: modes.iter().map(|m| (*m).to_owned()).collect(), index },
@@ -596,29 +598,49 @@ fn settings(app: &App, items: &mut Vec<Item>) {
             "Hero gradient",
             "Settings › Appearance · the glow behind each page's picture".into(),
             "gradient glow hero background",
-            SETTINGS,
+            APPEARANCE,
         )
         .with(Control::Switch(app.gradient), Setter::AppearanceToggle("gradient")),
     );
+    // Start at login: a switch while it can be turned here; otherwise Settings says why.
+    let login = Item::setting(
+        "login",
+        "settings",
+        "Start at login",
+        "Settings › General · Lituus in the background when you log in".into(),
+        "start login startup autostart boot exec-once background",
+        GENERAL,
+    );
+    items.push(if crate::login::view(&app.login).enabled {
+        login.with(Control::Switch(app.login.on()), Setter::Option("login"))
+    } else {
+        login
+    });
     for (id, title, place, keywords, on) in [
-        ("tray", "Tray icon", "Settings · Lituus in the system tray", "tray icon waybar panel", app.settings.tray),
+        (
+            "tray",
+            "Tray icon",
+            "Settings › General · Lituus in the system tray",
+            "tray icon waybar panel",
+            app.settings.tray,
+        ),
         (
             "keep_running",
             "Close to tray",
-            "Settings · closing the window keeps the tray icon",
+            "Settings › General · closing the window keeps the tray icon",
             "close tray background keep running",
             app.settings.keep_running,
         ),
         (
             "notifications",
             "Notifications",
-            "Settings · connected, disconnected and failed",
+            "Settings › General · connected, disconnected and failed",
             "notifications notify alerts messages",
             app.settings.notifications,
         ),
     ] {
         items.push(
-            Item::setting(id, "settings", title, place.into(), keywords, SETTINGS)
+            Item::setting(id, "settings", title, place.into(), keywords, GENERAL)
                 .with(Control::Switch(on), Setter::Option(id)),
         );
     }

@@ -1,64 +1,15 @@
-// Lituus's own look, in the Settings page, following the "Appearance" mockups: the wallpaper's
-// colours (matugen) first, a built-in theme when they're off or missing, dark or light, and the
-// hero glow. The hero shows the window in miniature in the colours in use.
+// Lituus's own look, in Settings › Appearance, following the "Appearance" mockups: the
+// wallpaper's colours (matugen) first, a built-in theme when they're off or missing, dark or
+// light, and the hero glow.
 import { Theme, Type, Size } from "theme.slint";
 import { Switch, Focusable } from "controls.slint";
 import { Segmented } from "dialogs.slint";
-import { Hero, SettingRow } from "shell.slint";
+import { SettingRow } from "shell.slint";
 
 /// A built-in theme's swatch: a tiny window in its colours.
 export struct ThemeSwatch { name: string, bg: color, side: color, accent: color, selected: bool }
-/// One of the wallpaper's colours, shown in the hero.
-export struct ColourChip { label: string, value: color, hex: string }
 /// A colour file from config.toml. tone: the status's colour.
 export struct SourceRow { n: int, label: string, path: string, status: string, tone: string, swatches: [color] }
-
-/// The window in miniature, drawn in the colours in use.
-component MiniWindow inherits Rectangle {
-    width: 300px;
-    height: 168px;
-    border-radius: 14px;
-    border-width: 1px;
-    border-color: Theme.border2;
-    background: Theme.bg;
-    clip: true;
-    drop-shadow-blur: 24px;
-    drop-shadow-color: Theme.shadow-soft;
-    Rectangle {
-        x: 0;
-        width: 78px;
-        background: Theme.panel;
-        VerticalLayout {
-            padding: 12px;
-            padding-left: 8px;
-            padding-right: 8px;
-            spacing: 7px;
-            alignment: start;
-            Rectangle { height: 8px; width: 60%; border-radius: 4px; background: Theme.accent; }
-            for i in 6: Rectangle { height: 7px; border-radius: 3.5px; background: i == 2 ? Theme.accent-soft-bg : Theme.border2; }
-        }
-    }
-    Rectangle {
-        x: 88px;
-        y: 10px;
-        width: parent.width - 98px;
-        height: 80px;
-        border-radius: 9px;
-        border-width: 1px;
-        border-color: Theme.border;
-        background: Theme.surface;
-        clip: true;
-        if Theme.gradient: Rectangle {
-            width: parent.width * 1.6;
-            height: self.width;
-            x: parent.width * 0.7 - self.width / 2;
-            y: -self.height / 2;
-            background: @radial-gradient(circle, Theme.glow 0%, Theme.surface 70%);
-        }
-    }
-    Rectangle { x: 88px; y: 98px; width: (parent.width - 106px) / 2; height: 60px; border-radius: 8px; background: Theme.surface; }
-    Rectangle { x: 88px + (parent.width - 106px) / 2 + 8px; y: 98px; width: (parent.width - 106px) / 2; height: 60px; border-radius: 8px; background: Theme.surface; }
-}
 
 component Swatch inherits Focusable {
     in property <ThemeSwatch> swatch;
@@ -110,45 +61,6 @@ component Swatch inherits Focusable {
         font-size: Type.body;
         font-weight: root.swatch.selected ? 600 : 400;
     }
-}
-
-/// The Settings hero: the look in use and the window in miniature in its colours.
-export component SettingsHero inherits Hero {
-    /// The wallpaper's colours are what the window shows now.
-    in property <bool> wallpaper-in-use;
-    in property <string> name;
-    in property <string> name-text;
-    in property <[ColourChip]> chips;
-    title: "Settings";
-    // In a short window, as compact as the other heroes: the look's name and line, without the
-    // miniature window (it doesn't fit) or the colour chips (the colour files show them).
-    hero-height: root.compact ? 136px : 206px;
-    picture-width: root.compact ? 0 : preview.width + 24px;
-    VerticalLayout {
-        x: 24px;
-        width: parent.width - 48px - root.picture-width;
-        height: self.preferred-height;
-        y: parent.height - self.height - (root.compact ? 16px : 22px);
-        spacing: 5px;
-        Text { text: root.name; color: Theme.text; font-size: Type.subject; font-weight: 600; overflow: elide; }
-        Text { text: root.name-text; color: Theme.muted; font-size: Type.body; wrap: root.compact ? no-wrap : word-wrap; overflow: elide; }
-        if root.wallpaper-in-use && !root.compact: HorizontalLayout {
-            padding-top: 5px;
-            spacing: 8px;
-            alignment: start;
-            for chip in root.chips: Rectangle {
-                width: 22px;
-                height: 22px;
-                border-radius: 6px;
-                border-width: 1px;
-                border-color: Theme.border2;
-                background: chip.value;
-                accessible-role: text;
-                accessible-label: chip.label + " " + chip.hex;
-            }
-        }
-    }
-    preview := MiniWindow { x: parent.width - self.width - 24px; y: (parent.height - self.height) / 2; visible: !root.compact; }
 }
 
 /// The colour files from config.toml, with the colours each has.
