@@ -14,8 +14,8 @@ Bluetooth devices are connected, the keyboard layout):
 - **Desktop**: Appearance, Wallpaper, Night light, Apps and Default apps.
 - **System**: System, Date & language and Accessibility.
 
-Network and Input fold away with their chevron. **Settings**, for Lituus itself, and the
-**Airplane mode** switch are at the bottom. Pages that need Hyprland are greyed out while it isn't
+Network and Input fold away with their chevron. **Settings**, a dialog for Lituus itself, and
+the **Airplane mode** switch are at the bottom. Pages that need Hyprland are greyed out while it isn't
 running ([Hyprland](/guide/hyprland/#without-hyprland)).
 
 ## Ctrl K
@@ -111,7 +111,7 @@ as what it shows, and its lists scroll only when the screen is shorter than that
 the bottom of the screen, the popup grows upwards, so it stays by the bar.
 
 With a tray, closing the window keeps Lituus running there. Both can be turned off in
-[Settings](/guide/settings/).
+[Settings › General](/guide/settings/#general), which also starts Lituus at login.
 
 Waybar's own modules can open the popup on their page:
 
@@ -129,7 +129,7 @@ Waybar's own modules can open the popup on their page:
 
 While the window isn't showing, Lituus sends a desktop notification when a connection comes up,
 goes down or fails. It uses the standard notification service, which mako, swaync and dunst
-provide. Turn them off in Settings.
+provide. Turn them off in Settings › General.
 
 ## The command line
 

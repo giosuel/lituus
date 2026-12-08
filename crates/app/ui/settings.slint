@@ -1,0 +1,353 @@
+// Settings, as a dialog over the page you're on (D-102, S-351 and S-352): the sections on the
+// left, the one picked on the right, scrolling on its own. Changes apply as they're made, so
+// there's no Save; Esc or × closes it.
+
+import { Theme, Type } from "theme.slint";
+import { Modal, TextField } from "dialogs.slint";
+import { Focus, Focusable, IconButton, Switch, Button, Link, Notice, Scroll } from "controls.slint";
+import { SettingRow } from "shell.slint";
+import { Toggle } from "details.slint";
+import { Icon } from "icons.slint";
+import { AppearanceSettings, ColourFiles, ThemeSwatch, SourceRow } from "appearance.slint";
+
+/// A package manager's update command, for Settings › Updates.
+export struct UpdateCommand { key: string, name: string, source: string, command: string, default: string }
+
+/// Settings › General's Start at login: the switch, the line it writes and where, or where the
+/// user's own config starts Lituus.
+export struct StartAtLogin {
+    on: bool,
+    enabled: bool,
+    /// The line, as Lituus writes it ("exec-once = lituus --background"); empty when Lituus's
+    /// line has nothing to do with it (no Hyprland, or only the user's own line starts it).
+    line: string,
+    /// Under it: in which file it is, or why the switch can't be used.
+    note: string,
+    /// Hyprland doesn't load Lituus's file yet: Set up… is offered.
+    needs-setup: bool,
+}
+
+component SectionButton inherits Focusable {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> current;
+    callback step(int);
+    height: 40px;
+    border-radius: 10px;
+    ring-gap: -2px;
+    background: root.current ? Theme.accent-soft-bg : root.has-hover ? Theme.hover : transparent;
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-item-selected: root.current;
+    accessible-action-default => { if root.enabled { root.activated(); } }
+    key(event) => {
+        if event.text == Key.UpArrow { root.step(-1); return accept; }
+        if event.text == Key.DownArrow { root.step(1); return accept; }
+        reject
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 11px;
+        Icon { name: root.icon; tint: root.current ? Theme.accent : Theme.muted; size: 16px; y: (parent.height - 16px) / 2; }
+        Text { text: root.label; color: Theme.text; font-size: Type.body; font-weight: root.current ? 600 : 400; vertical-alignment: center; overflow: elide; }
+    }
+}
+
+/// One section's content: below the header, scrolling on its own. All five are there while the
+/// dialog is open, the one picked visible: `if` elements would each add to the generated code
+/// (T-221).
+component Section inherits Scroll {
+    in property <bool> shown;
+    visible: root.shown;
+    bar-inset: -16px;
+}
+
+export component SettingsDialog inherits Modal {
+    in-out property <string> section: "general";
+    in property <StartAtLogin> login;
+    in property <[Toggle]> options;
+    // Appearance: as on the Settings page before, without its hero.
+    in property <string> theme-text;
+    in property <bool> follow;
+    in property <bool> follow-available;
+    in property <bool> wallpaper-in-use;
+    in property <[ThemeSwatch]> swatches;
+    in property <string> theme-note;
+    in property <int> mode;
+    in property <bool> gradient;
+    in property <[SourceRow]> sources;
+    in property <[UpdateCommand]> update-commands;
+    in property <string> update-terminal;
+    in property <string> keyring-label;
+    in property <string> version;
+    in property <string> config-path;
+    in property <string> config-note-title;
+    in property <string> config-note;
+    callback setup-clicked();
+    callback option-toggled(string);
+    callback ap-act(string, int);
+    callback update-command(string, string);
+    callback change-terminal();
+    /// "config" opens config.toml, "guide" the website's guide.
+    callback open(string);
+    property <[{ id: string, label: string, icon: string, sub: string }]> sections: [
+        { id: "general", label: "General", icon: "gear", sub: "How Lituus starts and runs" },
+        { id: "appearance", label: "Appearance", icon: "palette", sub: root.theme-text },
+        { id: "updates", label: "Updates", icon: "rescan", sub: "What the Update buttons on System run" },
+        { id: "passwords", label: "Passwords", icon: "lock", sub: "Where passwords \"for me only\" are kept" },
+        { id: "about", label: "About", icon: "info", sub: "Lituus " + root.version },
+    ];
+    property <int> current: root.section == "appearance" ? 1 : root.section == "updates" ? 2 : root.section == "passwords" ? 3 : root.section == "about" ? 4 : 0;
+    label: "Settings";
+    description: root.sections[root.current].label;
+    card-width: min(1120px, root.width - 80px);
+    card-padding: 0;
+    card-spacing: 0;
+    HorizontalLayout {
+        // As tall as the window allows, whatever the section: the dialog doesn't jump when
+        // another section is picked.
+        height: min(760px, root.height - 80px);
+        // The sections.
+        Rectangle {
+            width: 220px;
+            VerticalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 20px;
+                padding-bottom: 20px;
+                spacing: 2px;
+                alignment: start;
+                Text {
+                    text: "Settings";
+                    color: Theme.text;
+                    font-size: Type.dialog-title;
+                    font-weight: 600;
+                    height: 44px;
+                    vertical-alignment: top;
+                    x: 12px;
+                    accessible-role: none;
+                }
+                for s[i] in root.sections: SectionButton {
+                    icon: s.icon;
+                    label: s.label;
+                    current: i == root.current;
+                    focus-key: "settings-section:" + s.id;
+                    selected-key: i == root.current ? "settings-section:" + s.id : "";
+                    autofocus: i == root.current;
+                    activated => { root.section = s.id; }
+                    step(d) => {
+                        if i + d >= 0 && i + d < root.sections.length {
+                            Focus.key = "settings-section:" + root.sections[i + d].id;
+                            root.section = root.sections[i + d].id;
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle { width: 1px; background: Theme.border; }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            padding-left: 28px;
+            padding-right: 28px;
+            padding-top: 22px;
+            padding-bottom: 4px;
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 14px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text { text: root.sections[root.current].label; color: Theme.text; font-size: Type.subject; font-weight: 600; accessible-role: none; }
+                    Text { text: root.sections[root.current].sub; color: Theme.muted; font-size: Type.note; overflow: elide; }
+                }
+                VerticalLayout {
+                    alignment: start;
+                    IconButton { icon: "close"; label: "Close"; clicked => { root.dismissed(); } }
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                // General.
+                Section {
+                    shown: root.current == 0;
+                    VerticalLayout {
+                        alignment: start;
+                        padding-top: 4px;
+                        padding-bottom: 18px;
+                        SettingRow {
+                            label: "Start at login";
+                            description: "Lituus starts in the background when you log in, so the tray icon, the quick popup and the wallpaper slideshow are there from the start.";
+                            first: true;
+                            Switch { on: root.login.on; enabled: root.login.enabled; label: "Start at login"; focus-key: "option:login"; toggled => { root.option-toggled("login"); } }
+                        }
+                        VerticalLayout {
+                            padding-bottom: 12px;
+                            spacing: 6px;
+                            // Not when only the user's own config starts Lituus.
+                            if root.login.line != "": HorizontalLayout {
+                                alignment: start;
+                                Rectangle {
+                                    border-radius: 6px;
+                                    border-width: 1px;
+                                    border-color: Theme.ctrl-border;
+                                    background: Theme.input-bg;
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        padding-top: 4px;
+                                        padding-bottom: 4px;
+                                        Text { text: root.login.line; color: root.login.on && root.login.enabled ? Theme.accent : Theme.faint; font-size: Type.note; font-family: "JetBrains Mono"; }
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                alignment: start;
+                                Text { text: root.login.note; color: Theme.faint; font-size: Type.note; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                                Button {
+                                    label: "Set up…";
+                                    visible: root.login.needs-setup;
+                                    horizontal-stretch: 0;
+                                    height: root.login.needs-setup ? 28px : 0;
+                                    clicked => { root.setup-clicked(); }
+                                }
+                            }
+                        }
+                        for o[i] in root.options: SettingRow {
+                            label: o.label;
+                            description: o.sub;
+                            Switch { on: o.on; label: o.label; focus-key: "option:" + o.id; toggled => { root.option-toggled(o.id); } }
+                        }
+                    }
+                }
+                // Appearance: Lituus's own colours.
+                Section {
+                    shown: root.current == 1;
+                    VerticalLayout {
+                        alignment: start;
+                        padding-bottom: 18px;
+                        AppearanceSettings {
+                            follow: root.follow;
+                            follow-available: root.follow-available;
+                            wallpaper-in-use: root.wallpaper-in-use;
+                            swatches: root.swatches;
+                            note: root.theme-note;
+                            mode: root.mode;
+                            gradient: root.gradient;
+                            follow-toggled => { root.ap-act("follow", 0); }
+                            theme-chosen(i) => { root.ap-act("theme", i); }
+                            mode-chosen(i) => { root.ap-act("mode", i); }
+                            gradient-toggled => { root.ap-act("gradient", 0); }
+                        }
+                        SettingRow { label: "Colour files"; description: "Read in order; the first usable one wins"; }
+                        ColourFiles { sources: root.sources; config-path: root.config-path; }
+                    }
+                }
+                // Updates.
+                Section {
+                    shown: root.current == 2;
+                    VerticalLayout {
+                        alignment: start;
+                        padding-bottom: 18px;
+                        Text {
+                            text: "Update all runs them one after another, in your terminal.";
+                            color: Theme.muted;
+                            font-size: Type.body;
+                            wrap: word-wrap;
+                            min-height: 30px;
+                            vertical-alignment: center;
+                        }
+                        for c[i] in root.update-commands: SettingRow {
+                            label: c.name;
+                            description: c.source;
+                            differs: c.default != "" ? "Default: " + c.default : "";
+                            first: i == 0;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                TextField {
+                                    width: 300px;
+                                    mono: true;
+                                    label: c.name + " update command";
+                                    value: c.command;
+                                    committed => { root.update-command(c.key, self.text); }
+                                }
+                                // A Reset only where the command differs from its default.
+                                VerticalLayout {
+                                    alignment: center;
+                                    visible: c.default != "";
+                                    width: c.default != "" ? self.preferred-width : 0;
+                                    Button { label: "Reset"; horizontal-stretch: 0; clicked => { root.update-command(c.key, ""); } }
+                                }
+                            }
+                        }
+                        SettingRow {
+                            label: "Terminal";
+                            description: "The default terminal, as xdg-terminal-exec opens it";
+                            first: root.update-commands.length == 0;
+                            HorizontalLayout {
+                                spacing: 14px;
+                                Text { text: root.update-terminal; color: Theme.text; font-size: Type.body; vertical-alignment: center; }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Link { text: "Change in Default apps"; focus-key: "change-terminal"; clicked => { root.change-terminal(); } }
+                                }
+                            }
+                        }
+                        Text {
+                            text: "Others (DNF, APT, zypper, Snap…) show up here when they're installed.";
+                            color: Theme.faint;
+                            font-size: Type.note;
+                            wrap: word-wrap;
+                            min-height: 26px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                // Passwords: where they're kept, something to know rather than a setting.
+                Section {
+                    shown: root.current == 3;
+                    VerticalLayout {
+                        alignment: start;
+                        HorizontalLayout {
+                            padding-top: 10px;
+                            spacing: 8px;
+                            VerticalLayout { alignment: start; padding-top: 1px; Icon { name: "info"; tint: Theme.faint; size: 14px; } }
+                            Text { text: "Passwords \"for me only\": " + root.keyring-label + "."; color: Theme.muted; font-size: Type.body; wrap: word-wrap; horizontal-stretch: 1; }
+                        }
+                    }
+                }
+                // About.
+                Section {
+                    shown: root.current == 4;
+                    VerticalLayout {
+                        alignment: start;
+                        padding-bottom: 18px;
+                        // What Lituus couldn't use in config.toml. Always there, empty when
+                        // there's nothing to say.
+                        VerticalLayout {
+                            padding-top: root.config-note != "" ? 8px : 0;
+                            padding-bottom: root.config-note != "" ? 8px : 0;
+                            Notice { tone: "warn"; title: root.config-note-title; text: root.config-note; dismissible: false; visible: root.config-note != ""; height: root.config-note != "" ? self.preferred-height : 0; }
+                        }
+                        SettingRow {
+                            label: "Version";
+                            description: root.version;
+                            first: true;
+                        }
+                        SettingRow {
+                            label: "Settings file";
+                            description: root.config-path;
+                            Button { label: "Open"; horizontal-stretch: 0; clicked => { root.open("config"); } }
+                        }
+                        SettingRow {
+                            label: "Guide";
+                            description: "lituus.giosuel.io: every page, Hyprland and the keys";
+                            Button { label: "Open"; horizontal-stretch: 0; clicked => { root.open("guide"); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

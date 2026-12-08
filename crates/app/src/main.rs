@@ -25,6 +25,7 @@ mod hotspot;
 mod input;
 mod instance;
 mod keymap;
+mod login;
 mod nav;
 mod night;
 mod notify;
@@ -214,6 +215,10 @@ struct App {
     tray: Option<tray::Handle>,
     /// The tray is being started (on a thread: it waits up to 5 s for a tray host).
     tray_starting: bool,
+    /// Settings is open: a dialog over the page (D-102).
+    settings_open: bool,
+    /// Settings › General's Start at login, read when Settings opens.
+    login: login::Login,
     /// The theme's accent as last applied: the tray icon is painted in it.
     accent: Option<theme::Rgb>,
     quick: quick::Quick,
@@ -421,6 +426,8 @@ fn main() -> Result<(), slint::PlatformError> {
             power::read_files(power, &config);
             power::rewrite_stale_binds(power, &setup::file(), setup::command());
         });
+        login::rewrite_stale(&setup::file(), setup::command());
+        login::refresh(&window.as_weak());
         APP.with(|app| {
             let night = &mut app.borrow_mut().night;
             night::read(night, &config.night_light);
@@ -1397,8 +1404,14 @@ fn connect_focus(window: &MainWindow) {
 fn connect_callbacks(window: &MainWindow) {
     let weak = window.as_weak();
     window.on_navigate(move |id| {
+        if let Some(section) = settings_section(&id) {
+            open_settings(&weak, section);
+            return;
+        }
         update(&weak, |app| {
             let before = app.ui.page;
+            // Going to a page leaves Settings (from Ctrl K over it, say).
+            app.settings_open = false;
             go(app, &id);
             // The message was about what was done there; it doesn't follow to the next page.
             if before != app.ui.page {
@@ -1428,13 +1441,6 @@ fn connect_callbacks(window: &MainWindow) {
         }
         if APP.with(|app| app.borrow().ui.page == view::Page::Apps) {
             apps::open(&weak);
-        }
-        // Settings lists the package managers' commands: find them once.
-        if APP.with(|app| {
-            let app = app.borrow();
-            app.ui.page == view::Page::Settings && app.system.updates.found.is_none()
-        }) {
-            system::check(&weak);
         }
         // The folder's pictures may have changed, and the program.
         if APP.with(|app| app.borrow().ui.page == view::Page::Wallpaper) {
@@ -1531,6 +1537,10 @@ fn connect_callbacks(window: &MainWindow) {
     editing::connect(window);
     let weak = window.as_weak();
     window.on_option_toggled(move |id| {
+        if id == "login" {
+            login::toggle(&weak);
+            return;
+        }
         update(&weak, |app| {
             let s = &mut app.settings;
             let (table, key, on) = match id.as_str() {
@@ -1547,6 +1557,21 @@ fn connect_callbacks(window: &MainWindow) {
                 app.message = Some((format!("Couldn't save the setting: {error}."), "danger"));
             }
         })
+    });
+    let weak = window.as_weak();
+    window.on_settings_closed(move || update(&weak, |app| app.settings_open = false));
+    window.on_settings_link(|what| match what.as_str() {
+        // config.toml, or its folder before anything was saved.
+        "config" => {
+            let path = config::path();
+            let target = if path.exists() {
+                path.clone()
+            } else {
+                path.parent().map(std::path::Path::to_path_buf).unwrap_or(path)
+            };
+            open_externally(target.as_os_str());
+        }
+        _ => open_externally(GUIDE.as_ref()),
     });
     let weak = window.as_weak();
     window.on_files_act(move |verb| {
@@ -1988,6 +2013,51 @@ fn connect_callbacks(window: &MainWindow) {
 }
 
 /// Goes to a page (a sidebar item's id); Network and Input open their sub-page used last.
+/// Settings' sections, as navigation ids name them: "settings/updates".
+const SETTINGS_SECTIONS: [&str; 5] = ["general", "appearance", "updates", "passwords", "about"];
+
+/// The section a navigation id opens Settings at: "settings" (General) or "settings/updates".
+/// `None` for a page.
+fn settings_section(id: &str) -> Option<&'static str> {
+    let rest = id.strip_prefix("settings")?;
+    if rest.is_empty() {
+        return Some("general");
+    }
+    let section = rest.strip_prefix('/')?;
+    SETTINGS_SECTIONS.iter().copied().find(|s| *s == section)
+}
+
+/// Opens Settings over the page, at `section` (D-102).
+fn open_settings(weak: &slint::Weak<MainWindow>, section: &str) {
+    if let Some(window) = weak.upgrade() {
+        window.set_settings_section(section.into());
+    }
+    update(weak, |app| app.settings_open = true);
+    login::refresh(weak);
+    // Updates lists the package managers' commands: found once.
+    if APP.with(|app| app.borrow().system.updates.found.is_none()) {
+        system::check(weak);
+    }
+}
+
+/// The website, which About opens.
+const GUIDE: &str = "https://lituus.giosuel.io/";
+
+/// Opens a file or a link with what the desktop picks for it (xdg-open, the OpenURI portal in a
+/// Flatpak), without waiting for it.
+fn open_externally(target: &std::ffi::OsStr) {
+    use std::process::{Command, Stdio};
+    match Command::new("xdg-open").arg(target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+    {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(error) => eprintln!("lituus: couldn't run xdg-open: {error}"),
+    }
+}
+
 fn go(app: &mut App, id: &str) {
     if !can_open(app, id) {
         return;
@@ -2254,35 +2324,20 @@ fn spawn_hyprland_watcher(weak: slint::Weak<MainWindow>) {
     });
 }
 
-/// Settings' Appearance section, and the look in use in its hero.
+/// Settings' Appearance section, and the colours in use under its title.
 fn render_appearance(window: &MainWindow, app: &App) {
     let in_use = app.palette.is_some();
     let dark = app.mode.dark(window.get_prefers_dark());
     window.set_ap_follow(app.follow_wallpaper);
     window.set_ap_follow_available(app.wallpaper.is_some());
     window.set_ap_wallpaper_in_use(in_use);
-    let (name, text) = if in_use {
-        (
-            "Wallpaper colours".to_owned(),
-            "Made by matugen from your wallpaper; the window recolours when it changes.".to_owned(),
-        )
+    let colours = if in_use {
+        "your wallpaper's, made by matugen".to_owned()
     } else {
-        let auto = if app.mode == config::Mode::Auto { ", as the desktop prefers" } else { "" };
-        (app.builtin.label().to_owned(), format!("Built-in theme · {}{auto}", if dark { "dark" } else { "light" }))
+        let auto = if app.mode == config::Mode::Auto { " as the desktop prefers" } else { "" };
+        format!("{}, {}{auto}", app.builtin.label(), if dark { "dark" } else { "light" })
     };
-    window.set_ap_name(name.into());
-    window.set_ap_name_text(text.into());
-    let chips = app.wallpaper.map(|p| {
-        [("Primary", p.accent), ("Container", p.accent_soft_border), ("Secondary", p.accent_soft_bg), ("Surface", p.bg)]
-            .into_iter()
-            .map(|(label, c)| ColourChip {
-                label: label.into(),
-                value: color(c),
-                hex: format!("#{:02x}{:02x}{:02x}", c.0, c.1, c.2).into(),
-            })
-            .collect()
-    });
-    window.set_ap_chips(model(chips.unwrap_or_default()));
+    window.set_ap_theme_text(format!("Lituus's own colours: {colours}").into());
     window.set_ap_swatches(model(
         config::Builtin::ALL
             .iter()
@@ -2809,11 +2864,12 @@ fn render_window(window: &MainWindow, app: &mut App, page: view::Page) -> Option
             apps::render(window, &mut app.apps);
             Vec::new()
         }
-        Page::Settings => {
-            render_settings(window, app);
-            Vec::new()
-        }
     };
+    // Settings, a dialog over the page (D-102).
+    window.set_settings_open(app.settings_open);
+    if app.settings_open {
+        render_settings(window, app);
+    }
     // The keys that work on this page now, after the page worked out its lists.
     let mut hints = vec![Hint::new("Ctrl K", "Find a setting"), Hint::new("F6", "Sidebar or page")];
     hints.extend(keys);
@@ -2860,6 +2916,7 @@ fn render_network(window: &MainWindow, app: &mut App, v: view::View) {
 
 /// Settings: the window's own options, the colours and the update commands.
 fn render_settings(window: &MainWindow, app: &App) {
+    window.set_login(login::view(&app.login));
     let tray_sub = match (app.settings.tray, app.tray.is_some()) {
         (true, false) => "Show Lituus in the system tray · no tray found: start a bar with one, such as Waybar",
         _ => "Show Lituus in the system tray",
@@ -2869,7 +2926,7 @@ fn render_settings(window: &MainWindow, app: &App) {
         view::toggle(
             "keep_running",
             "Close to tray",
-            "Closing the window keeps the tray icon running",
+            "Closing the window keeps Lituus running in the tray",
             app.settings.keep_running,
         ),
         view::toggle(
@@ -6501,7 +6558,8 @@ mod tests {
         assert!(views.absolute_position().y < volume.absolute_position().y);
         assert!(views.absolute_position().x > 1200.0 - 260.0, "{:?}", views.absolute_position());
 
-        window.set_page("settings".into());
+        window.set_settings_section("appearance".into());
+        window.set_settings_open(true);
         assert!(roles("Mode").contains(&AccessibleRole::RadioGroup));
     }
 
@@ -6602,41 +6660,58 @@ mod tests {
         assert!(hotspots() < shown, "{} {shown}", hotspots());
     }
 
-    /// Settings starts with the app's look, fits the smallest window, and puts the colour files
-    /// beside the rest when there's room.
+    /// Settings is a dialog over the page (D-102): its sections on the left, the one picked
+    /// beside them; it fits the smallest window, and is 1120 × 760 in the owner's.
     #[test]
-    fn settings_shows_the_appearance_section_first() {
-        i_slint_backend_testing::init_no_event_loop();
-        let window = MainWindow::new().unwrap();
-        window.set_page("settings".into());
+    fn settings_is_a_dialog_with_its_sections_on_the_left() {
+        let window = window();
         window.set_ap_follow_available(true);
         window.set_config_path("~/.config/lituus/config.toml".into());
-        window.window().set_size(LogicalSize::new(1040.0, 600.0));
-        window.show().unwrap();
+        window.set_settings_section("appearance".into());
+        window.set_settings_open(true);
         let at = |label: &str| {
             let e = ElementHandle::find_by_accessible_label(&window, label).next().expect(label);
             (e.absolute_position().x, e.absolute_position().y)
         };
-        let follow = at("Follow wallpaper");
-        let gradient = at("Hero gradient");
-        assert!(follow.1 < 520.0 && follow.1 < gradient.1, "{follow:?}");
-        // One column: the colour files under the look.
-        let files = at("Read in order; the first usable one wins");
-        assert!(files.1 > gradient.1, "{files:?}");
+        for (w, h) in [(1040.0, 600.0), (2000.0, 1070.0)] {
+            window.window().set_size(LogicalSize::new(w, h));
+            mock_elapsed_time(Duration::from_millis(50));
+            let (follow, gradient, files) =
+                (at("Follow wallpaper"), at("Hero gradient"), at("Read in order; the first usable one wins"));
+            // The section beside the list of sections, Follow wallpaper first, the colour files last.
+            assert!(at("Updates").0 < follow.0 && follow.1 < gradient.1 && gradient.1 < files.1, "{w}: {follow:?}");
+            assert!(follow.1 < h - 40.0, "{w}: {follow:?}");
+        }
+        let close = control(&window, "Close", AccessibleRole::Button);
+        // At the dialog's top right: 1120 px wide, in the middle of 2000.
+        assert!(
+            (close.absolute_position().x - (1000.0 + 560.0 - 28.0 - close.size().width)).abs() < 8.0,
+            "{:?}",
+            close.absolute_position()
+        );
 
-        window.window().set_size(LogicalSize::new(2000.0, 1070.0));
-        let files = at("Read in order; the first usable one wins");
-        let gradient = at("Hero gradient");
-        assert!(files.0 > gradient.0 && files.1 < gradient.1, "{files:?}");
+        // Another section: the list stays, the section changes.
+        control(&window, "Passwords", AccessibleRole::Tab).invoke_accessible_default_action();
+        assert_eq!(window.get_settings_section(), "passwords");
+        // Tab goes round the dialog's controls: the sections, Close, and the section shown, not the
+        // hidden ones'.
+        window.set_settings_section("general".into());
+        window.set_options(super::model(vec![
+            view::toggle("tray", "Tray icon", "", true),
+            view::toggle("keep_running", "Close to tray", "", true),
+            view::toggle("notifications", "Notifications", "", true),
+        ]));
+        let stops = tab_to(&window, "General");
+        let round = tab_to(&window, "General");
+        assert!(round <= 11, "{stops} then {round} stops: the hidden sections' controls take the focus");
     }
 
     /// The Mode control is as wide as its options, at the end of its row like the switches.
     #[test]
     fn the_mode_control_is_as_wide_as_its_options() {
-        i_slint_backend_testing::init_no_event_loop();
-        let window = MainWindow::new().unwrap();
-        window.set_page("settings".into());
-        window.show().unwrap();
+        let window = window();
+        window.set_settings_section("appearance".into());
+        window.set_settings_open(true);
         // The left and right edges of the elements with this label, together.
         let span = |label: &str| {
             ElementHandle::find_by_accessible_label(&window, label).fold((f32::MAX, f32::MIN), |(l, r), e| {
@@ -6645,6 +6720,7 @@ mod tests {
         };
         for (w, h) in [(1040.0, 600.0), (1200.0, 760.0), (2000.0, 1070.0)] {
             window.window().set_size(LogicalSize::new(w, h));
+            mock_elapsed_time(Duration::from_millis(50));
             let (auto, light, gradient) = (span("Auto"), span("Light"), span("Hero gradient"));
             assert!(light.1 - auto.0 < 240.0, "{w}: {auto:?} {light:?}");
             assert!((light.1 - gradient.1).abs() < 8.0, "{w}: {light:?} {gradient:?}");
@@ -6696,44 +6772,97 @@ mod tests {
         assert_eq!((apply.accessible_enabled(), apply.computed_opacity()), (Some(false), 1.0));
     }
 
-    /// Settings: the card reaches the bottom of the page, "Follow wallpaper" is turned off (not only
-    /// faded) while there are no wallpaper colours, the passwords line isn't a setting row, and a
-    /// short window gets the compact hero.
+    /// Settings: "Follow wallpaper" is turned off (not only faded) while there are no wallpaper
+    /// colours, the passwords line isn't a setting row, and Esc closes the dialog.
     #[test]
-    fn settings_has_a_compact_hero_and_a_card_down_to_the_bottom() {
+    fn settings_follow_needs_wallpaper_colours_and_esc_closes() {
         let window = window();
         let acted = Rc::new(RefCell::new(Vec::new()));
         let a = acted.clone();
         window.on_ap_act(move |verb, _| a.borrow_mut().push(verb.to_string()));
-        window.set_page("settings".into());
-        window.set_ap_name("Teal".into());
+        let closed = Rc::new(RefCell::new(0));
+        let c = closed.clone();
+        window.on_settings_closed(move || *c.borrow_mut() += 1);
         window.set_keyring_label("Kept in KWallet".into());
         window.set_ap_follow_available(false);
-        window.window().set_size(LogicalSize::new(2000.0, 1070.0));
-        let card = ElementHandle::find_by_element_id(&window, "MainWindow::settings-card").next().expect("the card");
-        // Above the key hints (30 px) and the page's padding.
-        let bottom = card.absolute_position().y + card.size().height;
-        assert!(bottom > 1000.0, "{bottom}");
+        window.set_settings_section("appearance".into());
+        window.set_settings_open(true);
         let follow = control(&window, "Follow wallpaper", AccessibleRole::Switch);
         assert_eq!(follow.accessible_enabled(), Some(false));
         follow.invoke_accessible_default_action();
         assert!(acted.borrow().is_empty(), "{:?}", acted.borrow());
+        window.set_settings_section("passwords".into());
         assert!(
             ElementHandle::find_by_accessible_label(&window, "Passwords \"for me only\": Kept in KWallet.")
                 .next()
                 .is_some()
         );
+        press(&window, Key::Escape);
+        assert_eq!(*closed.borrow(), 1);
+    }
 
-        let name_bottom = || {
-            let name = control(&window, "Teal", AccessibleRole::Text);
-            name.absolute_position().y + name.size().height
-        };
-        // The page's padding (18 px) and the hero: 206 px, or 136 px below 720 px.
-        assert!(name_bottom() > 18.0 + 136.0, "{}", name_bottom());
-        window.window().set_size(LogicalSize::new(1040.0, 600.0));
-        // The window notes its new height on its next turn.
+    /// Clicks reach the controls of the section shown: its switches, Mode's options, the
+    /// theme swatches, About's buttons, and the dialog's Close (T-233).
+    #[test]
+    fn settings_controls_take_clicks() {
+        let window = window();
+        window.window().set_size(LogicalSize::new(2000.0, 1070.0));
+        let got = Rc::new(RefCell::new(Vec::new()));
+        let g = got.clone();
+        window.on_option_toggled(move |id| g.borrow_mut().push(format!("option {id}")));
+        let g = got.clone();
+        window.on_ap_act(move |verb, i| g.borrow_mut().push(format!("{verb} {i}")));
+        let g = got.clone();
+        window.on_settings_link(move |what| g.borrow_mut().push(format!("open {what}")));
+        let g = got.clone();
+        window.on_settings_closed(move || g.borrow_mut().push("closed".into()));
+        window.set_options(super::model(vec![view::toggle("notifications", "Notifications", "", true)]));
+        window.set_login(super::StartAtLogin { on: true, enabled: true, ..Default::default() });
+        window.set_ap_swatches(super::model(vec![
+            super::ThemeSwatch { name: "Teal".into(), ..Default::default() },
+            super::ThemeSwatch { name: "Blue".into(), ..Default::default() },
+        ]));
+        window.set_settings_section("general".into());
+        window.set_settings_open(true);
         mock_elapsed_time(Duration::from_millis(50));
-        assert!(name_bottom() <= 18.0 + 136.0, "{}", name_bottom());
+        let click = |label: &str, role: AccessibleRole| {
+            control(&window, label, role).mock_single_click(PointerEventButton::Left);
+            mock_elapsed_time(Duration::from_millis(50));
+        };
+        click("Notifications", AccessibleRole::Switch);
+        click("Start at login", AccessibleRole::Switch);
+        window.set_settings_section("appearance".into());
+        mock_elapsed_time(Duration::from_millis(50));
+        click("Blue", AccessibleRole::Button);
+        click("Hero gradient", AccessibleRole::Switch);
+        let light = ElementHandle::find_by_accessible_label(&window, "Light").last().expect("Light");
+        light.mock_single_click(PointerEventButton::Left);
+        mock_elapsed_time(Duration::from_millis(50));
+        window.set_settings_section("about".into());
+        mock_elapsed_time(Duration::from_millis(50));
+        let open = ElementHandle::find_by_accessible_label(&window, "Open")
+            .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
+            .count();
+        assert_eq!(open, 2, "About's two Open buttons");
+        ElementHandle::find_by_accessible_label(&window, "Open")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+            .unwrap()
+            .mock_single_click(PointerEventButton::Left);
+        mock_elapsed_time(Duration::from_millis(50));
+        click("Close", AccessibleRole::Button);
+        assert_eq!(
+            *got.borrow(),
+            ["option notifications", "option login", "theme 1", "gradient 0", "mode 2", "open config", "closed"]
+        );
+    }
+
+    #[test]
+    fn navigation_ids_open_settings_at_a_section() {
+        assert_eq!(super::settings_section("settings"), Some("general"));
+        assert_eq!(super::settings_section("settings/updates"), Some("updates"));
+        assert_eq!(super::settings_section("settings/nowhere"), None);
+        assert_eq!(super::settings_section("settingsx"), None);
+        assert_eq!(super::settings_section("wifi"), None);
     }
 
     /// Two providers both call their file client.ovpn (most do): each connection keeps its own
@@ -6906,7 +7035,7 @@ mod tests {
         window.window().set_size(LogicalSize::new(2000.0, 1400.0));
         super::APP.with(|app| {
             let mut app = app.borrow_mut();
-            app.ui.page = view::Page::Settings;
+            app.settings_open = true;
             app.system.updates.found = Some(vec![lituus_system::updates::Found {
                 manager: lituus_system::updates::Manager::Pacman,
                 program: "pacman".into(),
@@ -6914,6 +7043,7 @@ mod tests {
                 default_command: "sudo pacman -Syu".into(),
             }]);
         });
+        window.set_settings_section("updates".into());
         super::render(&window);
         let field = || text_field(&window, "pacman update command");
         assert_eq!(field().accessible_value().unwrap(), "sudo pacman -Syu");

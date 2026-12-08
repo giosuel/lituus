@@ -100,18 +100,18 @@ install -Dm755 target/release/lituus ~/.local/bin/lituus
 
 ## Hyprland
 
-Lituus is a normal window with the class `ch.giosuel.Lituus`. Start it in the background at login,
-give it a keybind, and load its own file at the very end of your config:
+Lituus is a normal window with the class `ch.giosuel.Lituus`. Give it a keybind, and load its own
+file at the very end of your config:
 
 ```lua
 -- ~/.config/hypr/hyprland.lua
-hl.on("hyprland.start", function() hl.exec_cmd("lituus --background") end)
 hl.bind("SUPER + N", hl.dsp.exec_cmd("lituus"))
 
 require("lituus")   -- at the very end: what Lituus's pages set for Hyprland
 ```
 
-**Set up…** on the pages that need that last line adds it for you, after asking. Lituus places
+**Set up…** on the pages that need that last line adds it for you, after asking, and starts
+Lituus in the background at login from its own file (**Start at login** in Settings). Lituus places
 the quick popup under the tray icon itself. The window rule that floats the window, and the same
 for `hyprland.conf` (with the popup's rules), are in [`extras/`](extras/) and on the website's
 [Hyprland](https://lituus.giosuel.io/guide/hyprland/) page.

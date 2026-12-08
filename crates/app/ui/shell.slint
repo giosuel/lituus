@@ -148,7 +148,6 @@ component NavButton inherits Rectangle {
 
 export component Sidebar inherits Rectangle {
     in property <[NavGroup]> groups;
-    in property <bool> settings-current;
     in property <bool> airplane;
     /// Incremented to move it to the list of pages (F6 from the page).
     in property <int> list-focus-requests;
@@ -269,7 +268,7 @@ export component Sidebar inherits Rectangle {
             Rectangle { height: 1px; background: page-list.overflows ? Theme.border : transparent; }
             // A Tab stop of its own, below the list.
             NavButton {
-                item: { id: "settings", label: "Settings", sub: "", icon: "settings", current: root.settings-current, stop: true, place: -1, parent: -1, off: "" };
+                item: { id: "settings", label: "Settings", sub: "", icon: "settings", current: false, stop: true, place: -1, parent: -1, off: "" };
                 clicked => { root.navigate("settings"); }
             }
             HorizontalLayout {
@@ -624,6 +623,8 @@ export struct SetupStep {
     line: string,
     done: bool,
     chosen: bool,
+    /// Needs another step that's off (Start at login, Hyprland's load line): greyed out.
+    waits: bool,
 }
 
 /// Set up… (D-44, and all of Lituus's setup in one go since K6): the changes Lituus makes once
@@ -699,7 +700,7 @@ export component SetupStepRow inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 if root.step.done: Badge { text: "Done"; }
-                if !root.step.done: Switch { label: root.step.title; on: root.step.chosen; toggled => { root.toggled(); } }
+                if !root.step.done: Switch { label: root.step.title; on: root.step.chosen && !root.step.waits; enabled: !root.step.waits; toggled => { root.toggled(); } }
             }
         }
         // The lines added to Hyprland's config, as they'll read.
@@ -717,7 +718,7 @@ export component SetupStepRow inherits Rectangle {
                 Text { text: root.step.comment; color: Theme.faint; font-size: Type.note; font-family: "JetBrains Mono"; wrap: word-wrap; }
                 HorizontalLayout {
                     spacing: 10px;
-                    Text { text: root.step.line; color: Theme.accent; font-size: Type.note; font-family: "JetBrains Mono"; wrap: word-wrap; horizontal-stretch: 1; }
+                    Text { text: root.step.line; color: root.step.waits ? Theme.faint : Theme.accent; font-size: Type.note; font-family: "JetBrains Mono"; wrap: word-wrap; horizontal-stretch: 1; }
                     // For a config Lituus can't add it to (elsewhere, or none yet): the line to
                     // put there by hand, with its comment.
                     Link {

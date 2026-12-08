@@ -78,4 +78,4 @@ When you join a network, Lituus asks where to keep its password:
 
 Passwords kept "for me only" are given to NetworkManager by Lituus when it connects, so start
 Lituus in the background at login ([Hyprland](/guide/hyprland/#why-start-it-in-the-background)).
-The Settings page says which keyring is in use.
+Settings › Passwords says which keyring is in use.

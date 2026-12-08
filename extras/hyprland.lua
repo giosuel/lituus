@@ -20,7 +20,8 @@ hl.window_rule({
 -- sets its own, which opens it under the tray icon, or in the corner by the bar from a key.
 
 -- Start in the background with Hyprland, so NetworkManager can ask for the passwords kept in
--- your keyring when it connects at login.
+-- your keyring when it connects at login. Or leave it out and turn on Start at login in Lituus's
+-- Settings, which writes it into Lituus's file.
 hl.on("hyprland.start", function()
     hl.exec_cmd("lituus --background")
 end)
