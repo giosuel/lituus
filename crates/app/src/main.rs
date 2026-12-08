@@ -761,10 +761,19 @@ fn fit_quick(popup: &QuickWindow) {
     if (height - old).abs() < 1.0 {
         return;
     }
-    popup.window().set_size(slint::LogicalSize::new(QUICK_WIDTH, height));
+    set_quick_size(popup, height);
     if popup.window().is_visible() {
         std::thread::spawn(move || keep_quick_bottom(old, height));
     }
+}
+
+/// The popup's size, in pixels from Slint's own scale factor: a logical size is turned into
+/// pixels with the window system's, which isn't Slint's when SLINT_SCALE_FACTOR sets it, and the
+/// popup then opened half as wide from its second time on (under Xvfb at 2).
+fn set_quick_size(popup: &QuickWindow, height: f32) {
+    let scale = popup.window().scale_factor();
+    let size = slint::LogicalSize::new(QUICK_WIDTH, height).to_physical(scale);
+    popup.window().set_size(size);
 }
 
 /// See `fit_quick`: moves the popup by what its height changed, when it sits on a bar at the
@@ -1080,7 +1089,7 @@ fn toggle_quick(window: &MainWindow, page: &'static str) {
     // once shown, since Slint makes the rows of its lists as it shows it, and set before it
     // draws its first frame.
     let height = popup.get_fit_height().min(room).max(QUICK_LEAST);
-    popup.window().set_size(slint::LogicalSize::new(QUICK_WIDTH, height));
+    set_quick_size(&popup, height);
     // A fresh list to pick from.
     update(&window.as_weak(), |app| {
         if let Some(command) = app.snapshot.as_ref().and_then(view::rescan) {
@@ -1154,12 +1163,7 @@ static QUICK_RULE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None
 fn place_quick() -> Option<f32> {
     let h = lituus_hypr::Hyprland::from_env().ok()?;
     let monitor = h.monitors().ok()?.into_iter().find(|m| m.focused)?;
-    let gap = match h.option("general:gaps_out") {
-        Ok(Some(lituus_hypr::Value::Text(t))) => lituus_hypr::gap_from_gaps_out(&t),
-        Ok(Some(lituus_hypr::Value::Number(n))) => lituus_hypr::gap_from_gaps_out(&n.to_string()),
-        _ => None,
-    };
-    let place = lituus_hypr::QuickPlace { reserved: monitor.reserved, gap: gap.unwrap_or(10) };
+    let place = lituus_hypr::QuickPlace { reserved: monitor.reserved, gap: quick_gap(&h) };
     if lituus_hypr::reads_lua(h.version().ok().as_ref(), &lituus_hypr::config_dir()) {
         let rule = place.lua_rule(&format!("^({})$", APP_ID.replace('.', "\\.")), &format!("^({QUICK_TITLE})$"));
         let mut set = QUICK_RULE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1169,6 +1173,16 @@ fn place_quick() -> Option<f32> {
     }
     let (_, height) = monitor.logical_size();
     (height > 0).then(|| place.free_height(height) as f32)
+}
+
+/// Hyprland's gap to the monitor's edges (its outer gaps), which the popup keeps too.
+fn quick_gap(h: &lituus_hypr::Hyprland) -> i32 {
+    let gap = match h.option("general:gaps_out") {
+        Ok(Some(lituus_hypr::Value::Text(t))) => lituus_hypr::gap_from_gaps_out(&t),
+        Ok(Some(lituus_hypr::Value::Number(n))) => lituus_hypr::gap_from_gaps_out(&n.to_string()),
+        _ => None,
+    };
+    gap.unwrap_or(10)
 }
 
 /// Another window took the focus: the quick popup closes, as a menu does when you click past
@@ -1309,13 +1323,14 @@ fn render_quick(app: &mut App, airplane: bool) {
         popup.set_mic_muted(muted);
         popup.set_password_row(asked.as_ref().map(|(row, _)| row.as_str()).unwrap_or_default().into());
         popup.set_password_wrong(asked.as_ref().is_some_and(|(_, wrong)| *wrong));
-        // A page that's gone (the last VPN removed, the microphone unplugged): the overview.
-        // After this render, since going back renders again.
+        // A page with nothing behind it any more (no sound server, the Bluetooth adapter gone)
+        // goes back to the overview, after this render, since going back renders again. VPN and
+        // Microphone say there's none instead, and Wi-Fi that there's no adapter.
         let page = popup.get_page();
         let gone = match page.as_str() {
-            "overview" => false,
             "sound" => sound.is_none(),
-            page => !quick::tiles(&q, &bt, &night, mic.map(|(_, muted)| muted)).iter().any(|t| t.page == page),
+            "bluetooth" => bt.0.is_none(),
+            _ => false,
         };
         if gone {
             let weak = popup.as_weak();
@@ -6204,6 +6219,10 @@ mod tests {
         popup.set_apps_more(2);
         let events = Rc::new(RefCell::new(Vec::<String>::new()));
         macro_rules! note {
+            ($on:ident, || $text:expr) => {{
+                let e = events.clone();
+                popup.$on(move || e.borrow_mut().push($text));
+            }};
             ($on:ident, |$($arg:ident),*| $text:expr) => {{
                 let e = events.clone();
                 popup.$on(move |$($arg),*| e.borrow_mut().push($text));

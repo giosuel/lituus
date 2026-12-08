@@ -579,8 +579,10 @@ pub fn status(state: &State) -> String {
 }
 
 /// The quick popup's row: shown, on, and its second line.
+/// Whether hyprsunset is installed, whether Night light is on, and the popup tile's line: what
+/// it does now ("Off until 16:36"), short enough for the tile.
 pub fn quick(state: &State) -> (bool, bool, String) {
-    let line = if state.enabled { format!("{} · {} K", now_line(state), state.temperature) } else { "Off".into() };
+    let line = if state.enabled { now_line(state) } else { "Off".into() };
     (state.installed, state.enabled, line)
 }
 
@@ -763,7 +765,7 @@ mod tests {
         assert!(text.contains("time = 00:00\n    temperature = 4000"), "{text}");
         assert!(is_on(&always));
         assert_eq!(now_line(&always), "On");
-        assert_eq!(quick(&always).2, "On · 4000 K");
+        assert_eq!(quick(&always).2, "On");
     }
 
     /// hyprsunset is started again only when the moment without it can't be seen; warm before

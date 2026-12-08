@@ -543,7 +543,7 @@ pub fn quick(state: &State) -> Option<Quick> {
             .map(|(i, x)| QuickDevice {
                 id: i.to_string(),
                 name: x.description.clone(),
-                meta: details(x),
+                meta: details(x, input),
                 icon: if input && icon(x.kind()) == "volume" { "mic" } else { icon(x.kind()) },
                 selected: used.is_some_and(|u| u.name == x.name),
             })
@@ -567,11 +567,13 @@ fn port_name(d: &lituus_sound::Device) -> Option<String> {
     d.active_port.as_deref().and_then(|p| d.ports.iter().find(|x| x.name == p)).map(|p| p.description.clone())
 }
 
-/// The line under a device in its list: "Bluetooth · Headphones", "USB", "Headphones".
-fn details(d: &lituus_sound::Device) -> String {
+/// The line under a device in its list: "Bluetooth · Headphones", "USB", "Headphones". `input`:
+/// it's an input, so one that says nothing of itself is a microphone rather than speakers.
+fn details(d: &lituus_sound::Device, input: bool) -> String {
     match (port_name(d), bus(&d.bus)) {
         (Some(p), "") => p,
         (Some(p), b) => format!("{b} · {p}"),
+        (None, "") if input && d.kind() == "speaker" => kind_name("microphone").to_owned(),
         (None, "") => kind_name(d.kind()).to_owned(),
         (None, b) => b.to_owned(),
     }
@@ -700,15 +702,16 @@ pub fn view(state: &State) -> SoundView {
             ..HeroInfo::default()
         };
     }
-    let details = |d: &lituus_sound::Device| s(details(d));
+    let output = |d: &lituus_sound::Device| s(details(d, false));
+    let input = |d: &lituus_sound::Device| s(details(d, true));
     let place = |devices: &[lituus_sound::Device], used: Option<&lituus_sound::Device>| {
         used.and_then(|u| devices.iter().position(|d| d.name == u.name)).map_or(-1, |i| i as i32)
     };
     v.outputs_names = model(snap.sinks.iter().map(|d| s(&d.description)).collect());
-    v.outputs_details = model(snap.sinks.iter().map(details).collect());
+    v.outputs_details = model(snap.sinks.iter().map(output).collect());
     v.output = place(&snap.sinks, snap.default_sink());
     v.inputs_names = model(snap.sources.iter().map(|d| s(&d.description)).collect());
-    v.inputs_details = model(snap.sources.iter().map(details).collect());
+    v.inputs_details = model(snap.sources.iter().map(input).collect());
     v.input = place(&snap.sources, snap.default_source());
     if let Some(d) = snap.default_source() {
         v.in_volume = d.volume.percent() as f32 / 100.0;
@@ -720,7 +723,7 @@ pub fn view(state: &State) -> SoundView {
     v.recordings_line = s(streams_line(&snap.recordings, "recording"));
     v.record_from = model(recording_from(snap).map(|d| s(&d.description)).collect());
     v.record_from_details =
-        model(snap.sources.iter().map(details).chain(snap.monitors.iter().map(|_| s("What it plays"))).collect());
+        model(snap.sources.iter().map(input).chain(snap.monitors.iter().map(|_| s("What it plays"))).collect());
     v.cards =
         model(
             snap.cards

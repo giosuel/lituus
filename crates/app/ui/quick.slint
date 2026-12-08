@@ -325,28 +325,32 @@ component VolumeRow inherits HorizontalLayout {
         horizontal-stretch: 1;
         moved(v) => { root.moved(v); }
     }
-    Text {
-        text: root.muted ? "Muted" : round(root.value * 100) + " %";
-        color: Theme.muted;
-        font-size: Type.note;
-        font-family: "JetBrains Mono";
-        horizontal-alignment: right;
-        vertical-alignment: center;
-        width: 48px;
-    }
-    // Drawn always, shown on the overview's only: no `if`.
-    IconButton {
-        icon: "chevron-right";
-        label: "Sound details";
-        flat: true;
-        size: 28px;
-        icon-size: 15px;
-        focus-key: "quick-more:sound";
-        enabled: root.more;
-        visible: root.more;
-        width: root.more ? 28px : 0px;
-        y: (parent.height - self.height) / 2;
-        clicked => { root.more-clicked(); }
+    // The › with no gap before it when it isn't shown, so the % lines up with the apps' below.
+    HorizontalLayout {
+        spacing: root.more ? 10px : 0px;
+        Text {
+            text: root.muted ? "Muted" : round(root.value * 100) + " %";
+            color: Theme.muted;
+            font-size: Type.note;
+            font-family: "JetBrains Mono";
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            width: 48px;
+        }
+        // Drawn always, shown on the overview's only: no `if`.
+        IconButton {
+            icon: "chevron-right";
+            label: "Sound details";
+            flat: true;
+            size: 28px;
+            icon-size: 15px;
+            focus-key: "quick-more:sound";
+            enabled: root.more;
+            visible: root.more;
+            width: root.more ? 28px : 0px;
+            y: (parent.height - self.height) / 2;
+            clicked => { root.more-clicked(); }
+        }
     }
 }
 
@@ -447,6 +451,13 @@ export component QuickWindow inherits Window {
 
     title: "Lituus quick";
     icon: @image-url("assets/logo-mark.svg");
+    // Esc, Alt+← and the like reach the popup's keys from the start, and after a click (which
+    // doesn't move the focus).
+    forward-focus: keys;
+    // The password's field goes with its question: the keys take the focus back.
+    changed password-row => {
+        if root.password-row == "" { keys.focus(); }
+    }
     preferred-width: 380px;
     preferred-height: root.fit-height;
     background: Theme.surface;
@@ -636,6 +647,13 @@ export component QuickWindow inherits Window {
                             vertical-stretch: 1;
                             spacing: 2px;
                             bar-inset: -12px;
+                            if root.vpns.length == 0: Empty {
+                                icon: "vpn";
+                                title: "No VPNs yet";
+                                text: "Add one in Lituus to connect to it from here.";
+                                action: "Add a VPN…";
+                                acted => { root.settings-page("vpn"); }
+                            }
                             for v in root.vpns: Row { entry: v; button-clicked => { root.row-button(v.id); } opened => { root.row-opened(v.id); } }
                         }
                         PageFoot { text: "VPN settings"; clicked => { root.settings-page("vpn"); } }
@@ -776,17 +794,25 @@ export component QuickWindow inherits Window {
                             vertical-stretch: 1;
                             spacing: 2px;
                             bar-inset: -12px;
-                            VolumeRow {
-                                icon: "mic";
-                                muted-icon: "mic-off";
-                                name: "the microphone";
-                                value: root.mic-volume;
-                                muted: root.mic-muted;
-                                moved(v) => { root.mic-volume-moved(v); }
-                                mute-clicked => { root.mic-mute-clicked(); }
+                            if root.inputs.length == 0: Empty {
+                                icon: "mic-off";
+                                title: "No microphone";
+                                text: "Plug one in to use it here.";
                             }
-                            GroupLabel { text: "Input"; }
-                            for o in root.inputs: OutputRow { entry: o; picked => { root.input-picked(o.id); } }
+                            if root.inputs.length > 0: VerticalLayout {
+                                spacing: 2px;
+                                VolumeRow {
+                                    icon: "mic";
+                                    muted-icon: "mic-off";
+                                    name: "the microphone";
+                                    value: root.mic-volume;
+                                    muted: root.mic-muted;
+                                    moved(v) => { root.mic-volume-moved(v); }
+                                    mute-clicked => { root.mic-mute-clicked(); }
+                                }
+                                GroupLabel { text: "Input"; }
+                                for o in root.inputs: OutputRow { entry: o; picked => { root.input-picked(o.id); } }
+                            }
                         }
                         PageFoot { text: "Sound settings"; clicked => { root.settings-page("sound"); } }
                     }
