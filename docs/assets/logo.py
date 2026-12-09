@@ -7,7 +7,7 @@
 #   packaging/linux/icons/ch.giosuel.Lituus.svg   the app icon, full colour on a tile
 #   crates/app/ui/assets/logo-mark.svg            the window icon (the same)
 #   website/public/favicon.svg, website/src/assets/mark.svg   the website's (the same)
-#   crates/app/src/tray-logo.svg                  the tray icon: one colour, the spiral cut out
+#   crates/app/src/tray-logo.svg                  the tray icon: a badge, the spiral cut out
 #   crates/app/ui/logo.slint                      the sidebar's: drawn in the theme's colours
 import os
 
@@ -70,16 +70,16 @@ MARK_W, MARK_N, MARK_GAP, MARK_LINE = 114, 5, 5, 6
 
 
 def tray():
-    """One colour: the tiles in the accent, the spiral cut out of them. One tile fewer than the
-    sidebar's, since bars draw it at 22 px."""
-    tiles, arcs = split(MARK_W, MARK_N - 1)
-    g = MARK_GAP / 2
+    """The tray icon, a badge (D-110): a rounded square in one colour with the spiral cut out, square
+    and solid like the other icons in a bar, so it reads at 22 px on dark bars and light ones. Drawn
+    in the teal accent; the app paints it in the theme's accent (TRAY_COLOUR in tray.rs)."""
+    tiles, arcs = split(88, 5)
+    # 2 lower than the middle, as drawn in the drafts (S-359): the spiral's weight is at its bottom.
+    arcs = [((x0, y0 + 2), (x1, y1 + 2)) for (x0, y0), (x1, y1) in arcs]
     body = ('<mask id="m"><rect width="128" height="128" fill="#fff"/>'
-            f'<path d="{spiral(arcs)}" fill="none" stroke="#000" stroke-width="{MARK_LINE + 1}" stroke-linecap="round"/></mask>'
-            '<g mask="url(#m)" fill="#5cc8b0">')
-    for x, y, w, h in tiles:
-        body += f'<rect x="{x + g:.2f}" y="{y + g:.2f}" width="{w - 2 * g:.2f}" height="{h - 2 * g:.2f}" rx="{radius(w, h, 9):.2f}"/>'
-    return svg(body + "</g>")
+            f'<path d="{spiral(arcs)}" fill="none" stroke="#000" stroke-width="13" stroke-linecap="round"/></mask>'
+            '<rect x="4" y="4" width="120" height="120" rx="32" fill="#5cc8b0" mask="url(#m)"/>')
+    return svg(body)
 
 
 def slint():

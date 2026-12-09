@@ -1,3 +1,4 @@
 /target
 packaging/aur/*/.SRCINFO
 /.flatpak-builder
+__pycache__/

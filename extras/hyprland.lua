@@ -16,16 +16,8 @@ hl.window_rule({
     center = true,
 })
 
--- The quick popup (left-click on the tray icon, or `lituus --quick`): floating, on every
--- workspace, in the top right corner under the bar. For a bar at the bottom, or to open it at the
--- pointer instead: move = { "cursor_x-(window_w*0.5)", "cursor_y+12" }.
-hl.window_rule({
-    match = { class = lituus, title = "^(Lituus quick)$" },
-    float = true,
-    pin = true,
-    size = { 380, 600 },
-    move = { "monitor_w-window_w-12", "52" },
-})
+-- The quick popup (left-click on the tray icon, or `lituus --quick`) needs no rule here: Lituus
+-- sets its own, which opens it under the tray icon, or in the corner by the bar from a key.
 
 -- Start in the background with Hyprland, so NetworkManager can ask for the passwords kept in
 -- your keyring when it connects at login.

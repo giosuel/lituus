@@ -115,11 +115,16 @@ export component QuickWindow inherits Window {
     callback open-main();
     callback open-settings();
     callback dismissed();
+    in-out property <bool> pointer-was-in;
+    /// The height that shows everything without scrolling: Lituus opens the popup at it, or at the
+    /// screen's free height when that's less (see toggle_quick). Its size isn't fixed, so the
+    /// layout follows the window when it's resized.
+    out property <length> fit-height: body.preferred-height + lists.content-height;
 
     title: "Lituus quick";
     icon: @image-url("assets/logo-mark.svg");
-    width: 380px;
-    height: 600px;
+    preferred-width: 380px;
+    preferred-height: root.fit-height;
     background: Theme.surface;
     default-font-family: "Inter";
     default-font-size: Type.body;
@@ -139,175 +144,186 @@ export component QuickWindow inherits Window {
         }
     }
 
-    keys := FocusScope {
-        key-pressed(event) => {
-            if event.text == Key.Escape {
-                root.dismissed();
-                return accept;
+    // Whether the pointer has been over the popup since it opened: only then does another window
+    // taking the focus close it (see quick_focus_moved). The parent of everything, so it stays
+    // hovered over the rows' own TouchAreas.
+    TouchArea {
+        changed has-hover => {
+            if self.has-hover {
+                root.pointer-was-in = true;
             }
-            reject
         }
-        VerticalLayout {
-            padding: 16px;
-            spacing: 8px;
-            Heading {
-                text: "Wi-Fi";
-                if root.wifi-on: IconButton { icon: "rescan"; label: "Rescan"; clicked => { root.rescan(); } }
-                if root.wifi-available: Switch {
-                    on: root.wifi-on;
-                    label: "Wi-Fi";
-                    switch-width: 40px;
-                    y: (parent.height - self.height) / 2;
-                    toggled => { root.wifi-switched(); }
+
+        keys := FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.dismissed();
+                    return accept;
                 }
+                reject
             }
-            // The lists scroll when there's more than the popup's height; the volume, airplane
-            // mode and the buttons stay at the bottom.
-            Scroll {
-                vertical-stretch: 1;
-                spacing: 2px;
-                bar-inset: -12px;
-                if root.networks.length == 0: Note { text: root.wifi-status; }
-                for n in root.networks: Row { entry: n; button-clicked => { root.row-button(n.id); } opened => { root.row-opened(n.id); } }
-                if root.vpns.length > 0: Heading { text: "VPN"; padding-top: 10px; height: 44px; }
-                for v in root.vpns: Row { entry: v; button-clicked => { root.row-button(v.id); } opened => { root.row-opened(v.id); } }
-                if root.bt-available: Heading {
-                    text: "Bluetooth";
-                    padding-top: 10px;
-                    height: Size.row-one;
-                    VerticalLayout {
-                        alignment: center;
-                        Switch { on: root.bt-on; label: "Bluetooth"; switch-width: 40px; toggled => { root.bt-switched(); } }
+            body := VerticalLayout {
+                padding: 16px;
+                spacing: 8px;
+                Heading {
+                    text: "Wi-Fi";
+                    if root.wifi-on: IconButton { icon: "rescan"; label: "Rescan"; clicked => { root.rescan(); } }
+                    if root.wifi-available: Switch {
+                        on: root.wifi-on;
+                        label: "Wi-Fi";
+                        switch-width: 40px;
+                        y: (parent.height - self.height) / 2;
+                        toggled => { root.wifi-switched(); }
                     }
                 }
-                if root.bt-available && root.devices.length == 0: Note { text: root.bt-on ? "No paired devices" : "Off"; }
-                for d in root.devices: Row { entry: d; button-clicked => { root.row-button(d.id); } opened => { root.row-opened(d.id); } }
-            }
-            Rectangle { height: 1px; background: Theme.border; }
-            if root.sound-available: VerticalLayout {
-                spacing: 2px;
-                Heading { text: "Volume"; }
+                // The lists scroll when there's more than the popup's height; the volume, airplane
+                // mode and the buttons stay at the bottom.
+                lists := Scroll {
+                    vertical-stretch: 1;
+                    spacing: 2px;
+                    bar-inset: -12px;
+                    if root.networks.length == 0: Note { text: root.wifi-status; }
+                    for n in root.networks: Row { entry: n; button-clicked => { root.row-button(n.id); } opened => { root.row-opened(n.id); } }
+                    if root.vpns.length > 0: Heading { text: "VPN"; padding-top: 10px; height: 44px; }
+                    for v in root.vpns: Row { entry: v; button-clicked => { root.row-button(v.id); } opened => { root.row-opened(v.id); } }
+                    if root.bt-available: Heading {
+                        text: "Bluetooth";
+                        padding-top: 10px;
+                        height: Size.row-one;
+                        VerticalLayout {
+                            alignment: center;
+                            Switch { on: root.bt-on; label: "Bluetooth"; switch-width: 40px; toggled => { root.bt-switched(); } }
+                        }
+                    }
+                    if root.bt-available && root.devices.length == 0: Note { text: root.bt-on ? "No paired devices" : "Off"; }
+                    for d in root.devices: Row { entry: d; button-clicked => { root.row-button(d.id); } opened => { root.row-opened(d.id); } }
+                }
+                Rectangle { height: 1px; background: Theme.border; }
+                if root.sound-available: VerticalLayout {
+                    spacing: 2px;
+                    Heading { text: "Volume"; }
+                    HorizontalLayout {
+                        padding-left: 2px;
+                        padding-right: 4px;
+                        spacing: 10px;
+                        height: 36px;
+                        IconButton {
+                            icon: root.muted ? "volume-off" : "volume";
+                            label: root.muted ? "Unmute" : "Mute";
+                            y: (parent.height - self.height) / 2;
+                            clicked => { root.mute-clicked(); }
+                        }
+                        Slider {
+                            label: "Volume";
+                            value: root.volume;
+                            faded: root.muted;
+                            maximum: root.volume-max;
+                            mark: root.volume-max > 1 ? 1 : -1;
+                            y: (parent.height - self.height) / 2;
+                            horizontal-stretch: 1;
+                            moved(v) => { root.volume-moved(v); }
+                        }
+                        Text {
+                            text: root.muted ? "Muted" : round(root.volume * 100) + " %";
+                            color: Theme.muted;
+                            font-size: Type.note;
+                            font-family: "JetBrains Mono";
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                            width: 48px;
+                        }
+                    }
+                    // Each app under the output, as pavucontrol lists them: its icon mutes it, and its
+                    // slider and number line up with the output's. Moving an app to another output is
+                    // left to the Sound page.
+                    for a in root.apps: HorizontalLayout {
+                        padding-left: 2px;
+                        padding-right: 4px;
+                        spacing: 10px;
+                        height: Size.row-one;
+                        AppButton {
+                            picture: a.icon;
+                            has-picture: a.has-icon;
+                            crossed: a.muted;
+                            label: (a.muted ? "Unmute " : "Mute ") + a.name;
+                            y: (parent.height - self.height) / 2;
+                            clicked => { root.app-mute-clicked(a.id); }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            horizontal-stretch: 1;
+                            HorizontalLayout {
+                                Text { text: a.name; color: Theme.muted; font-size: Type.note; horizontal-stretch: 0; }
+                                Text { text: a.sub == "" ? "" : " · " + a.sub; color: Theme.faint; font-size: Type.note; overflow: elide; horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Slider {
+                                    label: a.name + " volume";
+                                    value: a.volume;
+                                    faded: a.muted;
+                                    maximum: root.volume-max;
+                                    mark: root.volume-max > 1 ? 1 : -1;
+                                    horizontal-stretch: 1;
+                                    moved(v) => { root.app-volume-moved(a.id, v); }
+                                }
+                                Text {
+                                    text: a.muted ? "Muted" : round(a.volume * 100) + " %";
+                                    color: Theme.muted;
+                                    font-size: Type.note;
+                                    font-family: "JetBrains Mono";
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                    width: 48px;
+                                }
+                            }
+                        }
+                    }
+                    if root.apps-more > 0: HorizontalLayout {
+                        alignment: start;
+                        padding-left: 44px;
+                        height: 26px;
+                        Link {
+                            text: root.apps-more == 1 ? "1 more on the Sound page" : root.apps-more + " more on the Sound page";
+                            font-size: Type.note;
+                            y: (parent.height - self.height) / 2;
+                            clicked => { root.apps-more-clicked(); }
+                        }
+                    }
+                }
+                if root.night-available: HorizontalLayout {
+                    padding-left: 2px;
+                    height: Size.row-one;
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 1px;
+                        horizontal-stretch: 1;
+                        CardTitle { text: "Night light"; }
+                        Text { text: root.night-line; color: root.night ? Theme.accent : Theme.muted; font-size: Type.label; overflow: elide; }
+                    }
+                    Switch { on: root.night; label: "Night light"; switch-width: 40px; y: (parent.height - self.height) / 2; toggled => { root.night-switched(); } }
+                }
                 HorizontalLayout {
                     padding-left: 2px;
-                    padding-right: 4px;
-                    spacing: 10px;
-                    height: 36px;
-                    IconButton {
-                        icon: root.muted ? "volume-off" : "volume";
-                        label: root.muted ? "Unmute" : "Mute";
-                        y: (parent.height - self.height) / 2;
-                        clicked => { root.mute-clicked(); }
-                    }
-                    Slider {
-                        label: "Volume";
-                        value: root.volume;
-                        faded: root.muted;
-                        maximum: root.volume-max;
-                        mark: root.volume-max > 1 ? 1 : -1;
-                        y: (parent.height - self.height) / 2;
-                        horizontal-stretch: 1;
-                        moved(v) => { root.volume-moved(v); }
-                    }
-                    Text {
-                        text: root.muted ? "Muted" : round(root.volume * 100) + " %";
-                        color: Theme.muted;
-                        font-size: Type.note;
-                        font-family: "JetBrains Mono";
-                        horizontal-alignment: right;
-                        vertical-alignment: center;
-                        width: 48px;
-                    }
-                }
-                // Each app under the output, as pavucontrol lists them: its icon mutes it, and its
-                // slider and number line up with the output's. Moving an app to another output is
-                // left to the Sound page.
-                for a in root.apps: HorizontalLayout {
-                    padding-left: 2px;
-                    padding-right: 4px;
-                    spacing: 10px;
                     height: Size.row-one;
-                    AppButton {
-                        picture: a.icon;
-                        has-picture: a.has-icon;
-                        crossed: a.muted;
-                        label: (a.muted ? "Unmute " : "Mute ") + a.name;
-                        y: (parent.height - self.height) / 2;
-                        clicked => { root.app-mute-clicked(a.id); }
-                    }
+                    spacing: 10px;
                     VerticalLayout {
                         alignment: center;
-                        spacing: 2px;
+                        spacing: 1px;
                         horizontal-stretch: 1;
-                        HorizontalLayout {
-                            Text { text: a.name; color: Theme.muted; font-size: Type.note; horizontal-stretch: 0; }
-                            Text { text: a.sub == "" ? "" : " · " + a.sub; color: Theme.faint; font-size: Type.note; overflow: elide; horizontal-stretch: 1; }
-                        }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Slider {
-                                label: a.name + " volume";
-                                value: a.volume;
-                                faded: a.muted;
-                                maximum: root.volume-max;
-                                mark: root.volume-max > 1 ? 1 : -1;
-                                horizontal-stretch: 1;
-                                moved(v) => { root.app-volume-moved(a.id, v); }
-                            }
-                            Text {
-                                text: a.muted ? "Muted" : round(a.volume * 100) + " %";
-                                color: Theme.muted;
-                                font-size: Type.note;
-                                font-family: "JetBrains Mono";
-                                horizontal-alignment: right;
-                                vertical-alignment: center;
-                                width: 48px;
-                            }
-                        }
+                        CardTitle { text: "Airplane mode"; }
+                        Text { text: "Turns off Wi-Fi, Bluetooth and mobile broadband"; color: Theme.muted; font-size: Type.label; overflow: elide; }
                     }
+                    Switch { on: root.airplane; label: "Airplane mode"; switch-width: 40px; y: (parent.height - self.height) / 2; toggled => { root.airplane-switched(); } }
                 }
-                if root.apps-more > 0: HorizontalLayout {
-                    alignment: start;
-                    padding-left: 44px;
-                    height: 26px;
-                    Link {
-                        text: root.apps-more == 1 ? "1 more on the Sound page" : root.apps-more + " more on the Sound page";
-                        font-size: Type.note;
-                        y: (parent.height - self.height) / 2;
-                        clicked => { root.apps-more-clicked(); }
-                    }
+                HorizontalLayout {
+                    padding-top: 4px;
+                    spacing: 8px;
+                    Button { label: "Open Lituus"; button-height: Size.button-dialog; horizontal-stretch: 1; clicked => { root.open-main(); } }
+                    IconButton { icon: "settings"; label: "Settings"; size: 36px; clicked => { root.open-settings(); } }
                 }
-            }
-            if root.night-available: HorizontalLayout {
-                padding-left: 2px;
-                height: Size.row-one;
-                spacing: 10px;
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 1px;
-                    horizontal-stretch: 1;
-                    CardTitle { text: "Night light"; }
-                    Text { text: root.night-line; color: root.night ? Theme.accent : Theme.muted; font-size: Type.label; overflow: elide; }
-                }
-                Switch { on: root.night; label: "Night light"; switch-width: 40px; y: (parent.height - self.height) / 2; toggled => { root.night-switched(); } }
-            }
-            HorizontalLayout {
-                padding-left: 2px;
-                height: Size.row-one;
-                spacing: 10px;
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 1px;
-                    horizontal-stretch: 1;
-                    CardTitle { text: "Airplane mode"; }
-                    Text { text: "Turns off Wi-Fi, Bluetooth and mobile broadband"; color: Theme.muted; font-size: Type.label; overflow: elide; }
-                }
-                Switch { on: root.airplane; label: "Airplane mode"; switch-width: 40px; y: (parent.height - self.height) / 2; toggled => { root.airplane-switched(); } }
-            }
-            HorizontalLayout {
-                padding-top: 4px;
-                spacing: 8px;
-                Button { label: "Open Lituus"; button-height: Size.button-dialog; horizontal-stretch: 1; clicked => { root.open-main(); } }
-                IconButton { icon: "settings"; label: "Settings"; size: 36px; clicked => { root.open-settings(); } }
             }
         }
     }

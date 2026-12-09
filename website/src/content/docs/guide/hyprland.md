@@ -80,15 +80,6 @@ hl.window_rule({
     center = true,
 })
 
--- The quick popup, in the top right corner under the bar.
-hl.window_rule({
-    match = { class = lituus, title = "^(Lituus quick)$" },
-    float = true,
-    pin = true,
-    size = { 380, 600 },
-    move = { "monitor_w-window_w-12", "52" },
-})
-
 hl.on("hyprland.start", function()
     hl.exec_cmd("lituus --background")
 end)
@@ -101,8 +92,9 @@ hl.bind("XF86WLAN", hl.dsp.exec_cmd("lituus --toggle-wifi"))
 require("lituus")
 ```
 
-For a bar at the bottom, or to open the popup at the pointer, use
-`move = { "cursor_x-(window_w*0.5)", "cursor_y+12" }` instead.
+The quick popup needs no rule: Lituus sets its own, which opens it under the tray icon you
+clicked, next to the bar, wherever the bar is. Opened with a key, it goes in the corner by the
+bar. It lines up with your windows' outer gap (`gaps_out`).
 
 ## hyprland.conf
 
@@ -113,7 +105,6 @@ windowrule = size 1200 760, match:class ^(ch\.giosuel\.Lituus)$, match:title ^(L
 windowrule = center on, match:class ^(ch\.giosuel\.Lituus)$, match:title ^(Lituus)$
 windowrule = float on, match:class ^(ch\.giosuel\.Lituus)$, match:title ^(Lituus quick)$
 windowrule = pin on, match:class ^(ch\.giosuel\.Lituus)$, match:title ^(Lituus quick)$
-windowrule = size 380 600, match:class ^(ch\.giosuel\.Lituus)$, match:title ^(Lituus quick)$
 windowrule = move (monitor_w-window_w-12) 52, match:class ^(ch\.giosuel\.Lituus)$, match:title ^(Lituus quick)$
 
 exec-once = lituus --background
@@ -124,6 +115,10 @@ bind = , XF86WLAN, exec, lituus --toggle-wifi
 # At the very end: what Lituus's pages set for Hyprland.
 source = ~/.config/hypr/lituus.conf
 ```
+
+Lituus can't set the quick popup's rule live with hyprland.conf, so the last three rules place
+it: in the top right corner under the bar. To open it at the pointer instead, use
+`move (cursor_x-(window_w*0.5)) (cursor_y+12)`.
 
 On Hyprland 0.48 to 0.52 the rules are written the other way round, for example
 `windowrule = float, class:^(ch\.giosuel\.Lituus)$, title:^(Lituus)$` (all of them are in `extras/hyprland.conf`); before 0.48 they're `windowrulev2`.
