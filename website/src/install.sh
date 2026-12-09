@@ -3,8 +3,8 @@
 #
 #   curl -fsSL https://lituus.giosuel.io/install.sh | sh
 #
-# The AppImage goes to ~/.local/bin/lituus, with a launcher entry and its icon in ~/.local/share.
-# Run it again to update. The website fills in the latest release's version when it's built
+# The AppImage goes to ~/.local/share/lituus/Lituus.AppImage, with ~/.local/bin/lituus a link to
+# it, and a launcher entry and its icon in ~/.local/share. Run it again to update. The website fills in the latest release's version when it's built
 # (src/pages/install.sh.js); the download is checked against the release's SHA256SUMS.
 #
 # Everything is in main, called on the last line, so a download cut short runs nothing.
@@ -29,6 +29,17 @@ short() {
   esac
 }
 
+# Whether a Lituus runs: one started from the AppImage keeps a process running the file (shown
+# as deleted once it's been replaced); its window's process is named lituus.
+running() {
+  for exe in /proc/[0-9]*/exe; do
+    case $(readlink "$exe" 2>/dev/null) in
+      "$1" | "$1 (deleted)") return 0 ;;
+    esac
+  done
+  command -v pgrep >/dev/null 2>&1 && pgrep -u "$(id -u)" -x lituus >/dev/null 2>&1
+}
+
 main() {
   [ "$(uname -s)" = Linux ] || fail "Lituus runs on Linux only."
   case $(uname -m) in
@@ -45,13 +56,19 @@ main() {
   data=${XDG_DATA_HOME:-$HOME/.local/share}
   appimage="Lituus-$version-$arch.AppImage"
   target="$bin/lituus"
+  # The AppImage in Lituus's own folder, and `lituus` on PATH a link to it: AppImageLauncher,
+  # where it's installed, asks on every start of an AppImage whether to move it to ~/Applications,
+  # except when it's started through a link.
+  folder="$data/lituus"
+  file="$folder/Lituus.AppImage"
 
-  mkdir -p "$bin" "$data/applications" "$data/icons"
+  mkdir -p "$bin" "$folder" "$data/applications" "$data/icons"
   # Downloaded next to the old one, so the swap below is a rename: overwriting the file of a
   # Lituus that's running fails, while a rename leaves it running from the old file.
-  part="$bin/.lituus-$version.part"
+  part="$folder/.Lituus-$version.AppImage.part"
+  link="$bin/.lituus.link"
   tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp" "$part"' EXIT
+  trap 'rm -rf "$tmp" "$part" "$link"' EXIT
   trap 'exit 130' INT TERM HUP
 
   say "Downloading Lituus $version for $arch…"
@@ -80,8 +97,13 @@ main() {
   sed "s|^Exec=lituus|Exec=$exec|" "$share/applications/$app_id.desktop" >"$tmp/$app_id.desktop"
 
   was_installed=false
-  [ -e "$target" ] && was_installed=true
-  mv -f "$part" "$target"
+  if [ -e "$file" ] || [ -e "$target" ]; then was_installed=true; fi
+  mv -f "$part" "$file"
+  if [ "$(readlink "$target" 2>/dev/null)" != "$file" ]; then
+    rm -f "$link"
+    ln -s "$file" "$link"
+    mv -f "$link" "$target"
+  fi
   mv -f "$tmp/$app_id.desktop" "$data/applications/$app_id.desktop"
   cp -R "$share/icons/hicolor" "$data/icons/"
   if command -v update-desktop-database >/dev/null 2>&1; then
@@ -119,7 +141,7 @@ main() {
     say "AppImages need FUSE to start: install your distribution's fuse3 package."
   fi
 
-  if $was_installed && command -v pgrep >/dev/null 2>&1 && pgrep -u "$(id -u)" -x lituus >/dev/null 2>&1; then
+  if $was_installed && running "$file"; then
     say ""
     say "Lituus is running: quit it from its tray icon and start it again to use $version."
   elif ! $was_installed; then
