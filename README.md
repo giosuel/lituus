@@ -79,10 +79,12 @@ where.
 
 ## Install
 
+- **Any distribution**: `curl -fsSL https://lituus.giosuel.io/install.sh | sh` installs the
+  latest AppImage for you alone, with `lituus` in `~/.local/bin` and in your app launcher. Run it
+  again to update.
 - **Arch Linux**: `paru -S lituus-bin` (prebuilt) or `paru -S lituus` (from source), from the AUR.
 - **Debian, Ubuntu, Fedora, openSUSE**: the `.deb` or `.rpm` from the
   [latest release](https://github.com/giosuel/lituus/releases).
-- **Any distribution**: the AppImage from the same release, put on your `PATH` as `lituus`.
 - **Flatpak**: the bundle from the same release, for Network, Bluetooth (without sending files),
   Sound and Printers only: the sandbox can't reach Hyprland or your files.
 

@@ -4,16 +4,22 @@ description: Install Lituus, give it a window rule and its keys on Hyprland, and
 ---
 
 import { CardGrid, LinkCard, Steps, TabItem, Tabs } from '@astrojs/starlight/components';
-import Install from '../../components/Install.astro';
+import InstallPackages from '../../components/InstallPackages.astro';
+import InstallScript from '../../components/InstallScript.astro';
 
 You need Linux on x86-64 or ARM64 with NetworkManager. Lituus is made for Hyprland; its network,
 Bluetooth, sound and printer pages work on any desktop.
 
 <Steps>
 
-1. **Install Lituus**, from its latest release, for x86-64 or ARM64:
+1. **Install Lituus.** This puts the latest release's AppImage in your home folder, with `lituus`
+   in `~/.local/bin` and in your app launcher, without root:
 
-   <Install />
+   <InstallScript />
+
+   Run it again to update. Or install your distribution's package instead:
+
+   <InstallPackages />
 
    Each page says when a program it needs is missing, such as BlueZ for Bluetooth or CUPS for
    Printers: [What each page needs](/install/#what-each-page-needs) lists them. The Flatpak, the

@@ -8,6 +8,7 @@ editUrl: false
 import { Card, CardGrid, Aside } from '@astrojs/starlight/components';
 import { Image } from 'astro:assets';
 import window from '../../assets/screenshots/network.png';
+import InstallScript from '../../components/InstallScript.astro';
 
 <div class="vc-landing">
 
@@ -15,6 +16,7 @@ import window from '../../assets/screenshots/network.png';
   <img class="vc-hero__mark" src="/favicon.svg" alt="" />
   <h1>Your desktop's settings,<br /><span class="vc-gradient">one window.</span></h1>
   <p class="vc-lead">Lituus is the settings app <strong>Hyprland</strong> doesn't come with: network, Bluetooth, displays, sound, input, power and printers, your apps' look, wallpaper and night light, apps and default apps, your system, date and language, and accessibility, in one native app written in Rust. It drives NetworkManager, BlueZ, PipeWire, CUPS, systemd and Hyprland, so their own tools keep working alongside it.</p>
+  <div class="vc-install"><InstallScript /></div>
   <div class="vc-badges">
     <a href="https://github.com/giosuel/lituus/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/giosuel/lituus/ci.yml?branch=main&label=CI" alt="CI status" /></a>
     <img src="https://img.shields.io/badge/Linux-x64%20%7C%20arm64-5cc8b0" alt="Linux, x64 and arm64" />

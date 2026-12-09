@@ -1,10 +1,11 @@
 ---
 title: Installing
-description: The install command for Arch, Debian and Ubuntu, Fedora, openSUSE and the AppImage; then the Flatpak, the tarball, building from source, and what each page needs.
+description: The install script for the AppImage, the packages for Arch, Debian and Ubuntu, Fedora and openSUSE, the Flatpak, the tarball, building from source, and what each page needs.
 ---
 
 import { Code } from '@astrojs/starlight/components';
-import Install from '../../components/Install.astro';
+import InstallPackages from '../../components/InstallPackages.astro';
+import InstallScript from '../../components/InstallScript.astro';
 import { latestVersion } from '../../../site.config.mjs';
 
 export const v = latestVersion();
@@ -12,7 +13,12 @@ export const flatpak = `curl -fLO https://github.com/giosuel/lituus/releases/dow
 flatpak install --user ./Lituus-${v}-linux-x64.flatpak
 flatpak run ch.giosuel.Lituus`;
 
-<Install />
+<InstallScript />
+
+This installs the latest release's [AppImage](#appimage) for you alone, without root, on any
+distribution. Or install your distribution's package instead:
+
+<InstallPackages />
 
 Every release has packages for x86-64 and ARM64 Linux on its
 [GitHub release page](https://github.com/giosuel/lituus/releases), and the commands above pick the
@@ -41,19 +47,35 @@ so `zypper` needs `--allow-unsigned-rpm`.
 
 ## AppImage
 
-Runs on most distributions without installing anything. The command puts it on your `PATH` as
-`lituus` (in `~/.local/bin`), as the keybinds and the bar examples on these pages run `lituus`. To
-update, run it again.
+The install script at the top of this page ([read it](/install.sh)) downloads the AppImage for
+your machine, checks it against the release's `SHA256SUMS`, and puts it in
+`~/.local/share/lituus/Lituus.AppImage`. `lituus` in `~/.local/bin` links to it, as the keybinds
+and the bar examples on these pages run `lituus`, and your app launcher gets Lituus's entry and
+icon. It says so when `~/.local/bin` isn't on your `PATH`, with the line that adds it.
 
-The binds Lituus writes to Hyprland itself (the lid, the zoom and screen-reader keys) call the
-AppImage wherever it is, and follow it when you move it: Lituus writes them again when it starts.
+To update, run it again, even while Lituus runs; then quit Lituus from its tray icon and start it
+again. Through the link, AppImageLauncher doesn't offer to move it to `~/Applications`.
+
+AppImages need FUSE to start: your distribution's `fuse3` package, which most desktops have. To
+remove it (`~/.local/share/lituus` also keeps the certificates of your VPNs, so only the AppImage
+goes):
+
+```sh
+rm ~/.local/bin/lituus ~/.local/share/lituus/Lituus.AppImage
+rm ~/.local/share/applications/ch.giosuel.Lituus.desktop
+rm ~/.local/share/icons/hicolor/scalable/apps/ch.giosuel.Lituus.svg
+```
+
+The AppImage also runs from wherever you download it, once it's executable (`chmod +x`). The binds
+Lituus writes to Hyprland itself (the lid, the zoom and screen-reader keys) call it wherever it is,
+and follow it when you move it: Lituus writes them again when it starts.
 
 ## Flatpak
 
 A bundle for x86-64. The freedesktop runtime it needs comes from Flathub, so add Flathub first if
 you haven't (`flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo`):
 
-<Code code={flatpak} lang="sh" title="Terminal" />
+<Code code={flatpak} lang="sh" title="Terminal" wrap hangingIndent={4} />
 
 In the sandbox, Lituus may talk to NetworkManager, BlueZ, PipeWire, CUPS (with Avahi and
 cups-pk-helper), your keyring, the notification daemon and the tray, and read your colour files;
