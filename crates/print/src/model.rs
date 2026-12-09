@@ -44,7 +44,12 @@ pub struct Printer {
     pub state: State,
     /// printer-state-reasons without "none".
     pub reasons: Vec<String>,
+    /// printer-state-message: "Paused" or the reason `cupsdisable -r` gave, or CUPS's own words
+    /// after a job failed ("The printer is not responding.").
     pub message: String,
+    /// When its state last changed (printer-state-change-time), in seconds since 1970; 0 when
+    /// unknown.
+    pub state_since: i64,
     pub accepting: bool,
     pub shared: bool,
     pub driver: Driver,
@@ -132,6 +137,9 @@ pub struct Job {
     pub pages: Option<u32>,
     /// When it was sent, in seconds since 1970.
     pub created: i64,
+    /// What the printer said while this job was being sent (job-printer-state-message): when the
+    /// job failed and CUPS stopped the printer, the printer's message too.
+    pub printer_message: String,
 }
 
 /// One of a printer's options: what it can do and what it does by default.

@@ -52,6 +52,7 @@ const PRINTER_ATTRS: &[&str] = &[
     "printer-state",
     "printer-state-reasons",
     "printer-state-message",
+    "printer-state-change-time",
     "printer-type",
     "printer-is-accepting-jobs",
     "printer-is-shared",
@@ -70,6 +71,7 @@ const JOB_ATTRS: &[&str] = &[
     "job-impressions-completed",
     "job-media-sheets-completed",
     "time-at-creation",
+    "job-printer-state-message",
 ];
 
 const OPTION_ATTRS: &[&str] = &[
@@ -148,6 +150,7 @@ pub(crate) fn printer_from(g: &Group) -> Option<Printer> {
         state: State::from_ipp(g.int("printer-state").unwrap_or(3)),
         reasons: g.texts("printer-state-reasons").into_iter().filter(|r| r != "none").collect(),
         message: g.text("printer-state-message").unwrap_or_default(),
+        state_since: g.int("printer-state-change-time").unwrap_or(0).max(0) as i64,
         accepting: g.bool("printer-is-accepting-jobs").unwrap_or(true),
         shared: g.bool("printer-is-shared").unwrap_or(false),
         queued: g.int("queued-job-count").unwrap_or(0).max(0) as u32,
@@ -169,6 +172,7 @@ pub(crate) fn job_from(g: &Group, me: &str) -> Option<Job> {
         pages_done: done.max(0) as u32,
         pages: g.int("job-impressions").filter(|n| *n > 0).map(|n| n as u32),
         created: g.int("time-at-creation").unwrap_or(0) as i64,
+        printer_message: g.text("job-printer-state-message").unwrap_or_default(),
     })
 }
 
@@ -425,6 +429,16 @@ impl Client {
             // stay temporary: unlisted, and deleted minutes later.
             .printer("printer-is-temporary", IppValue::Boolean(false));
         self.call("/admin/", &req, b"", ADD).await.map(drop)
+    }
+
+    /// Starts a paused printer again and lets it take jobs (admins only), as `cupsenable` and
+    /// `cupsaccept` do: Resume-Printer, then CUPS-Accept-Jobs. Jobs waiting in its queue print.
+    pub(crate) async fn resume(&self, name: &str) -> Result<(), Error> {
+        for op in [Operation::ResumePrinter, Operation::CupsAcceptJobs] {
+            let req = Request::new(op, Some(&printer_uri(name)), &self.user);
+            self.call("/admin/", &req, b"", READ).await?;
+        }
+        Ok(())
     }
 
     /// A printer's name for people (printer-info; admins only).
@@ -696,6 +710,28 @@ mod tests {
         assert_eq!(sent.status, Operation::CupsAddModifyPrinter as u16);
         let printer = sent.of(DelimiterTag::PrinterAttributes).next().expect("the printer's attributes");
         assert_eq!(printer.bool("printer-is-temporary"), Some(false));
+        let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+    }
+
+    /// Resume does what `cupsenable` and `cupsaccept` do, in that order, for that printer.
+    #[tokio::test]
+    async fn resume_enables_the_printer_and_lets_it_take_jobs() {
+        let (socket, seen) = recording_cupsd("resume", proto::tests::response(0, vec![])).await;
+        let c = Client::new(&socket, "anna");
+        c.resume("Brother_HL").await.unwrap();
+        let sent: Vec<proto::Answer> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                let at = r.windows(4).position(|w| w == b"\r\n\r\n").expect("a body");
+                proto::parse(&r[at + 4..]).unwrap()
+            })
+            .collect();
+        let ops: Vec<u16> = sent.iter().map(|a| a.status).collect();
+        assert_eq!(ops, [Operation::ResumePrinter as u16, Operation::CupsAcceptJobs as u16]);
+        let uri = sent[0].of(DelimiterTag::OperationAttributes).find_map(|g| g.text("printer-uri"));
+        assert_eq!(uri.as_deref(), Some(printer_uri("Brother_HL").as_str()));
         let _ = std::fs::remove_dir_all(socket.parent().unwrap());
     }
 

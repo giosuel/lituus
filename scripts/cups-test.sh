@@ -64,7 +64,8 @@ start_cups() {
 }
 
 # The printers the tests expect: Virtual (driverless, the default), Held (jobs wait), PDF (cups-pdf),
-# Spare (to remove).
+# Spare (to remove), Toner (paused with a reason and refusing jobs, to resume), Failing (a job that
+# can't be sent: nothing listens on port 9, so CUPS stops the printer after a second).
 reset_printers() {
   inside '
     for p in $(lpstat -e 2>/dev/null); do lpadmin -x "$p"; done
@@ -73,8 +74,14 @@ reset_printers() {
     cupsdisable Held
     lpadmin -p PDF -E -v cups-pdf:/ -m CUPS-PDF_opt.ppd -D "Print to PDF" 2>/dev/null
     lpadmin -p Spare -E -v ipp://localhost:8631/ipp/print -m everywhere
+    lpadmin -p Toner -E -v ipp://localhost:8631/ipp/print -m everywhere
+    # In this order: cupsreject without a reason sets the message to "Rejecting Jobs".
+    cupsreject Toner
+    cupsdisable -r "Swapping the toner" Toner
+    lpadmin -p Failing -E -v "socket://127.0.0.1:9/?contimeout=1" -o printer-error-policy=stop-printer 2>/dev/null
     lpadmin -d Virtual
     cancel -a -x 2>/dev/null || true
+    echo "Invoice" | lp -d Failing -t invoice.txt >/dev/null
   '
 }
 

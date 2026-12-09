@@ -202,6 +202,18 @@ async fn a_refused_add_asks_nothing_more() {
     }
 }
 
+/// Resume, through cups-pk-helper: enabled, then taking jobs (D-114).
+#[tokio::test]
+async fn resume_through_cups_pk_helper_enables_and_accepts() {
+    let Some(b) = bus(true).await else { return };
+    helper(&b).await.resume("Brother").await.unwrap();
+    for method in ["PrinterSetEnabled", "PrinterSetAcceptJobs"] {
+        let calls = b.calls(method).await;
+        let got: Vec<(String, Option<bool>)> = calls.iter().map(|a| (text(&a[0]), flag(&a[1]))).collect();
+        assert_eq!(got, [("Brother".to_string(), Some(true))], "{method}");
+    }
+}
+
 /// The other changes go to cups-pk-helper too: a name, another user's job.
 #[tokio::test]
 async fn the_helpers_way_names_printers_and_cancels_jobs() {

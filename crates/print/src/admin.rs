@@ -108,6 +108,14 @@ impl Admin {
         }
     }
 
+    /// Starts a paused printer again and lets it take jobs: what was waiting in its queue prints.
+    pub async fn resume(&self, name: &str) -> Result<(), Error> {
+        match &self.way {
+            Way::Socket => self.client.resume(name).await,
+            Way::Helper(pk) => pk.resume(name).await,
+        }
+    }
+
     /// A printer's name for people (printer-info).
     pub async fn set_info(&self, name: &str, info: &str) -> Result<(), Error> {
         match &self.way {

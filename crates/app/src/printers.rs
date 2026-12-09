@@ -124,6 +124,8 @@ pub enum Change {
     Options(String, Defaults),
     TestPage(String),
     Remove(String),
+    /// Starts a paused printer again and lets it take jobs (D-114).
+    Resume(String),
 }
 
 /// A change to the Add dialog, from the worker.
@@ -506,6 +508,7 @@ async fn run_change(client: &Client, admin: Option<&Admin>, change: &Change) -> 
         Change::Cancel { job, .. } => admin.cancel(*job).await,
         Change::Options(name, d) => admin.set_options(name, d).await,
         Change::Remove(name) => admin.remove(name).await,
+        Change::Resume(name) => admin.resume(name).await,
         Change::TestPage(_) => Ok(()),
     };
     result.map_err(|e| problem(&e, admin.access() == Access::PkHelper))
@@ -619,6 +622,7 @@ pub fn act(state: &mut State, verb: &str, value: i32, text: &str) {
             change(state, Change::Cancel { job: value, mine });
         }
         "test-page" => change(state, Change::TestPage(name)),
+        "resume" => change(state, Change::Resume(name)),
         "make-default" => {
             match Client::local().set_default(&name) {
                 Ok(()) => state.read.snapshot.default = Some(name),
@@ -842,20 +846,102 @@ fn real(state: &State) -> usize {
     state.read.snapshot.printers.iter().filter(|p| p.driver != Driver::Pdf).count()
 }
 
-/// The sidebar's status: how many printers; without CUPS, the words the other pages use for a
-/// program that isn't there: "missing" (Night light) or "Not running" (Sound). "off" is for
-/// switches only.
+/// The sidebar's status: how many printers, or "paused" (in amber, [`paused`]) while one is; without
+/// CUPS, the words the other pages use for a program that isn't there: "missing" (Night light) or
+/// "Not running" (Sound). "off" is for switches only.
 pub fn status(state: &State) -> String {
     if !state.loaded {
         String::new()
     } else if state.read.not_running {
         if state.read.installed { "Not running" } else { "missing" }.into()
+    } else if paused(state) {
+        "paused".into()
     } else {
         match real(state) {
             0 => String::new(),
             n => n.to_string(),
         }
     }
+}
+
+/// A printer is paused: the sidebar's status says so in amber.
+pub fn paused(state: &State) -> bool {
+    state.loaded
+        && !state.read.not_running
+        && state.read.snapshot.printers.iter().any(|p| p.state == PrinterState::Stopped)
+}
+
+/// CUPS's own words for a printer paused or refusing jobs by hand without a reason
+/// (printer-state-message after `cupsdisable`, `cupsreject`).
+const NO_REASON: [&str; 2] = ["Paused", "Rejecting Jobs"];
+
+/// The reason someone gave, or CUPS's message after a failed job: the printer's message unless
+/// it's one of CUPS's own words for "no reason".
+fn reason(p: &Printer) -> Option<&str> {
+    let m = p.message.trim();
+    (!m.is_empty() && !NO_REASON.iter().any(|w| m.eq_ignore_ascii_case(w))).then_some(m)
+}
+
+/// The job CUPS stopped the printer over: when a job can't be sent and the queue's error policy
+/// is stop-printer, the printer and the job, kept in the queue, have the same message (seen on
+/// CUPS 2.4: "The printer is not responding."). A printer paused by hand has no such job.
+fn failed_job<'a>(state: &'a State, p: &Printer) -> Option<&'a Job> {
+    let message = reason(p).filter(|_| p.state == PrinterState::Stopped)?;
+    state
+        .read
+        .snapshot
+        .jobs
+        .iter()
+        .find(|j| j.printer == p.name && !j.state.done() && j.printer_message.trim() == message)
+}
+
+/// The job is the one CUPS stopped its printer over.
+fn is_failed(state: &State, j: &Job) -> bool {
+    let printer = state.read.snapshot.printers.iter().find(|p| p.name == j.printer);
+    printer.and_then(|p| failed_job(state, p)).is_some_and(|f| f.id == j.id)
+}
+
+/// A sentence quoted whole: with its full stop.
+fn quoted(text: &str) -> String {
+    let stop = if text.ends_with(['.', '!', '?']) { "" } else { "." };
+    format!("“{text}{stop}”")
+}
+
+/// The notice over a paused printer's details, (title, text), or None when it prints (D-114,
+/// S-413, S-414): CUPS stopped it after a job failed, someone paused it (with or without a
+/// reason), or it refuses new jobs. Resume, beside it, undoes both.
+fn pause_notice(state: &State, p: &Printer) -> Option<(String, String)> {
+    let since = |what: &str| match p.state_since {
+        0 => what.to_owned(),
+        at => format!("{what} since {}", when(at, state.read.now, state.read.offset)),
+    };
+    if p.state == PrinterState::Stopped {
+        if let Some(job) = failed_job(state, p) {
+            let name = if job.name.is_empty() { format!("Job {}", job.id) } else { job.name.clone() };
+            let fix = if p.networked() { "is on and on the network" } else { "is on and connected" };
+            return Some((
+                "CUPS paused it after a job failed".into(),
+                format!(
+                    "{name} couldn't be sent: {} Resume once the printer {fix}; the job is tried again.",
+                    quoted(&p.message)
+                ),
+            ));
+        }
+        let who = match reason(p) {
+            Some(why) => format!("Someone paused it: {}", quoted(why)),
+            None => "Someone paused it, with cupsdisable or another printer app.".into(),
+        };
+        let refusing = if p.accepting { "" } else { " New jobs are refused too." };
+        return Some((since("Paused"), format!("{who} Jobs wait in the queue until it's resumed.{refusing}")));
+    }
+    if !p.accepting {
+        let who = match reason(p) {
+            Some(why) => format!("Someone set it to refuse new jobs: {}", quoted(why)),
+            None => "Someone set it to refuse new jobs, with cupsreject or another printer app.".into(),
+        };
+        return Some(("Not taking jobs".into(), format!("{who} Resume lets it take them again.")));
+    }
+    None
 }
 
 /// "2 printers and Print to PDF".
@@ -872,13 +958,15 @@ fn sub(state: &State) -> String {
 
 /// The printer's state in words, and its tone.
 fn state_words(state: &State, p: &Printer) -> (String, &'static str) {
+    // Paused first, though it may not answer either: Resume is what to do, and the notice says
+    // why it was paused (D-114).
+    if p.state == PrinterState::Stopped {
+        return ("Paused".into(), "warn");
+    }
     if state.read.missing.contains(&p.name) {
         return ("Not found on the network".into(), "warn");
     }
     let has = |r: &str| p.reasons.iter().any(|x| x.starts_with(r));
-    if p.state == PrinterState::Stopped {
-        return ("Paused".into(), "warn");
-    }
     if has("offline") {
         return ("Offline".into(), "warn");
     }
@@ -940,16 +1028,21 @@ fn when(at: i64, now: i64, offset: i64) -> String {
     format!("{day} {} {clock}", MONTHS[(month - 1) as usize])
 }
 
-/// "Printing · page 1 of 2 · 14:31", "Waiting · 12 pages · 14:32 · by anna" (D-66).
+/// "Printing · page 1 of 2 · 14:31", "Waiting · 12 pages · 14:32 · by anna" (D-66); the job
+/// CUPS stopped its printer over, "Couldn't be sent · 2 pages · 14:31" (D-114).
 fn job_meta(state: &State, j: &Job) -> String {
-    let words = match j.state {
-        JobState::Processing => "Printing",
-        JobState::Held => "Held",
-        JobState::Stopped => "Stopped",
-        JobState::Pending => "Waiting",
-        JobState::Canceled => "Cancelled",
-        JobState::Aborted => "Failed",
-        JobState::Completed => "Done",
+    let words = if is_failed(state, j) {
+        "Couldn't be sent"
+    } else {
+        match j.state {
+            JobState::Processing => "Printing",
+            JobState::Held => "Held",
+            JobState::Stopped => "Stopped",
+            JobState::Pending => "Waiting",
+            JobState::Canceled => "Cancelled",
+            JobState::Aborted => "Failed",
+            JobState::Completed => "Done",
+        }
     };
     let mut parts = vec![words.to_string()];
     match (j.state, j.pages) {
@@ -1128,7 +1221,7 @@ pub fn view(state: &State) -> PrintersView {
     let default = is_default(state, p);
     let (words, tone) = state_words(state, p);
     let queued: Vec<&Job> = read.snapshot.jobs.iter().filter(|j| j.printer == p.name && !j.state.done()).collect();
-    let mut meta = words.clone();
+    let mut meta = if failed_job(state, p).is_some() { "Paused after a job failed".to_owned() } else { words };
     if default {
         meta.push_str(" · your default printer");
     }
@@ -1164,6 +1257,7 @@ pub fn view(state: &State) -> PrintersView {
                 name: s(if j.name.is_empty() { format!("Job {}", j.id) } else { j.name.clone() }),
                 meta: s(job_meta(state, j)),
                 can_cancel: j.mine || v.can_change,
+                warn: is_failed(state, j),
             })
             .collect(),
     );
@@ -1186,6 +1280,10 @@ pub fn view(state: &State) -> PrintersView {
     v.address = s(address(&p.device_uri));
     v.driver = s(driver_text(p));
     v.can_test = p.driver != Driver::Raw;
+    if let Some((title, text)) = pause_notice(state, p) {
+        v.paused_title = s(title);
+        v.paused_text = s(text);
+    }
     v
 }
 
@@ -1243,6 +1341,7 @@ pub(crate) mod tests {
                     pages_done: 1,
                     pages: Some(2),
                     created: 1_795_659_060,
+                    ..Job::default()
                 },
                 Job {
                     id: 5,
@@ -1448,6 +1547,7 @@ pub(crate) mod tests {
         act(&mut state, "cancel", 5, "");
         act(&mut state, "add-open", 0, "");
         act(&mut state, "add-close", 0, "");
+        act(&mut state, "resume", 0, "");
         shown(&mut state, true);
         shown(&mut state, true);
         let got: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok()).map(|c| format!("{c:?}")).collect();
@@ -1458,10 +1558,107 @@ pub(crate) mod tests {
                 "Change(Cancel { job: 5, mine: false })",
                 "Look(1)",
                 "StopLooking",
+                "Change(Resume(\"Brother\"))",
                 "Shown(true)"
             ]
         );
         assert!(state.working);
+    }
+
+    /// A printer someone paused says so, and since when; with a reason, it quotes it; Resume is
+    /// beside it, for those who may change printers (D-114, S-413).
+    #[test]
+    fn a_paused_printer_says_why_and_has_resume() {
+        let mut state = sample();
+        assert_eq!((status(&state).as_str(), paused(&state)), ("2", false));
+        assert_eq!(view(&state).paused_title, "");
+        let brother = &mut state.read.snapshot.printers[0];
+        brother.state = PrinterState::Stopped;
+        brother.reasons = vec!["paused".into()];
+        brother.message = "Paused".into();
+        // 01:20 UTC, before the sample's jobs were sent.
+        brother.state_since = 1_795_659_060 - 51 * 60;
+        let v = view(&state);
+        assert_eq!(v.paused_title, "Paused since 01:20");
+        assert_eq!(
+            v.paused_text,
+            "Someone paused it, with cupsdisable or another printer app. Jobs wait in the queue until it's resumed."
+        );
+        assert!(v.can_change);
+        assert_eq!(
+            (v.hero.meta.as_str(), v.hero.tone.as_str()),
+            ("Paused · your default printer · 2 in the queue", "warn")
+        );
+        assert_eq!(v.printers.row_data(0).unwrap().meta, "Paused · your default");
+        assert_eq!(v.jobs.row_data(0).unwrap().meta, "Printing · page 1 of 2 · 02:11");
+        assert!(!v.jobs.row_data(0).unwrap().warn);
+        assert_eq!((status(&state).as_str(), paused(&state)), ("paused", true));
+
+        // With a reason (cupsdisable -r), and refusing jobs too (cupsreject).
+        let brother = &mut state.read.snapshot.printers[0];
+        brother.message = "Swapping the toner".into();
+        brother.accepting = false;
+        brother.state_since = 0;
+        let v = view(&state);
+        assert_eq!(v.paused_title, "Paused");
+        assert_eq!(
+            v.paused_text,
+            "Someone paused it: “Swapping the toner.” Jobs wait in the queue until it's resumed. New jobs are refused too."
+        );
+
+        // Not paused, but refusing jobs.
+        let brother = &mut state.read.snapshot.printers[0];
+        brother.state = PrinterState::Idle;
+        brother.reasons.clear();
+        brother.message = "Rejecting Jobs".into();
+        let v = view(&state);
+        assert_eq!(v.paused_title, "Not taking jobs");
+        assert_eq!(
+            v.paused_text,
+            "Someone set it to refuse new jobs, with cupsreject or another printer app. Resume lets it take them again."
+        );
+        assert_eq!(status(&state), "2", "the sidebar says paused only while one is");
+    }
+
+    /// When CUPS stops a printer because a job couldn't be sent, the notice quotes CUPS and names
+    /// the job, which says so in the queue (D-114, S-414); a job of another printer with the same
+    /// words isn't it.
+    #[test]
+    fn a_printer_cups_stopped_names_the_job_that_failed() {
+        let mut state = sample();
+        let message = "The printer is not responding.";
+        let brother = &mut state.read.snapshot.printers[0];
+        brother.state = PrinterState::Stopped;
+        brother.reasons = vec!["paused".into()];
+        brother.message = message.into();
+        state.read.snapshot.jobs[0].state = JobState::Pending;
+        state.read.snapshot.jobs[0].printer_message = message.into();
+        let v = view(&state);
+        assert_eq!(v.paused_title, "CUPS paused it after a job failed");
+        assert_eq!(
+            v.paused_text,
+            "invoice-2026-11.pdf couldn't be sent: “The printer is not responding.” Resume once the printer is on and on \
+             the network; the job is tried again."
+        );
+        assert_eq!(v.hero.meta, "Paused after a job failed · your default printer · 2 in the queue");
+        let (failed, waiting) = (v.jobs.row_data(0).unwrap(), v.jobs.row_data(1).unwrap());
+        assert_eq!((failed.meta.as_str(), failed.warn), ("Couldn't be sent · 2 pages · 02:11", true));
+        assert_eq!((waiting.meta.as_str(), waiting.warn), ("Waiting · 12 pages · 02:12 · by anna", false));
+
+        // Not answering on the network either: still Paused, in the list too.
+        state.read.missing.insert("Brother".into());
+        assert_eq!(view(&state).printers.row_data(0).unwrap().meta, "Paused · your default");
+        state.read.missing.remove("Brother");
+
+        // On USB: connected rather than on the network.
+        state.read.snapshot.printers[0].device_uri = "usb://Brother/HL-L2350DW".into();
+        assert!(view(&state).paused_text.contains("once the printer is on and connected;"));
+
+        // The job left the queue (cancelled): CUPS's message is quoted as a reason.
+        state.read.snapshot.jobs.remove(0);
+        let v = view(&state);
+        assert_eq!(v.paused_title, "Paused");
+        assert!(v.paused_text.starts_with("Someone paused it: “The printer is not responding.”"), "{}", v.paused_text);
     }
 
     /// What the worker finds for a dialog that was closed, or opened again since, is dropped; an

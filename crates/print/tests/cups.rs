@@ -3,7 +3,8 @@
 //! the user isn't one of CUPS's admins: then changes must be refused.
 //!
 //! The printers (scripts/cups-test.sh's reset_printers): Virtual (driverless, the system's
-//! default), Held (stopped, so jobs wait), PDF (cups-pdf), Spare (to remove).
+//! default), Held (stopped, so jobs wait), PDF (cups-pdf), Spare (to remove), Toner (paused with a
+//! reason and refusing jobs), Failing (its job can't be sent, so CUPS stops it).
 //!
 //! LITUUS_CUPS_EMPTY=1: cupsd has no printers at all (scripts/cups-test.sh's no_printers), and
 //! only the tests that say so run.
@@ -102,6 +103,55 @@ async fn a_test_page_waits_on_a_stopped_printer_and_can_be_cancelled() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(gone);
+}
+
+async fn printer(c: &Client, name: &str) -> lituus_print::Printer {
+    let all = c.printers().await.unwrap();
+    all.iter().find(|p| p.name == name).cloned().unwrap_or_else(|| panic!("no {name} in {all:?}"))
+}
+
+/// A printer someone paused with a reason (cupsdisable -r) and set to refuse jobs (cupsreject)
+/// says so, and since when; Resume, an admin's, starts it and lets it take jobs again (D-114).
+#[tokio::test]
+async fn a_paused_printer_says_why_and_resumes() {
+    let Some(c) = client() else { return };
+    let toner = printer(&c, "Toner").await;
+    assert_eq!(toner.state, State::Stopped, "{toner:?}");
+    assert!(toner.reasons.iter().any(|r| r == "paused"), "{toner:?}");
+    assert_eq!(toner.message, "Swapping the toner");
+    assert!(!toner.accepting);
+    assert!(toner.state_since > 1_700_000_000, "{toner:?}");
+    let got = socket(&c).resume("Toner").await;
+    let after = printer(&c, "Toner").await;
+    if admin() {
+        got.unwrap();
+        assert!(after.state != State::Stopped && after.accepting, "{after:?}");
+    } else {
+        assert!(matches!(got, Err(Error::NotAllowed(_))), "{got:?}");
+        assert_eq!((after.state, after.accepting), (State::Stopped, false));
+    }
+}
+
+/// When a job can't be sent and the queue's error policy is stop-printer, CUPS stops the printer
+/// with its own message, and the job, kept in the queue, has the same message: how Lituus tells
+/// "a job failed" from "someone paused it".
+#[tokio::test]
+async fn a_job_that_cant_be_sent_stops_the_printer_with_cupss_message() {
+    let Some(c) = client() else { return };
+    let mut failing = printer(&c, "Failing").await;
+    for _ in 0..100 {
+        if failing.state == State::Stopped {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        failing = printer(&c, "Failing").await;
+    }
+    assert_eq!(failing.state, State::Stopped, "{failing:?}");
+    assert!(failing.reasons.iter().any(|r| r == "paused"), "{failing:?}");
+    assert!(!failing.message.is_empty() && failing.message != "Paused", "{failing:?}");
+    let jobs = c.jobs().await.unwrap();
+    let job = jobs.iter().find(|j| j.printer == "Failing").unwrap_or_else(|| panic!("{jobs:?}"));
+    assert_eq!(job.printer_message, failing.message, "{job:?}");
 }
 
 #[tokio::test]

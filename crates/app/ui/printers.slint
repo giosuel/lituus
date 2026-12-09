@@ -12,7 +12,8 @@ import { Hero, HeroSubject, HeroInfo, Card, ScrollCard, SettingRow, EmptyState, 
 /// tone: "accent" (ready, printing) or "warn" (not found, paused, out of paper).
 export struct PrinterRow { id: string, name: string, meta: string, tone: string, selected: bool }
 /// can-cancel: the user's own job, or they may change printers.
-export struct JobRow { id: int, name: string, meta: string, can-cancel: bool }
+/// warn: the job CUPS stopped its printer over ("Couldn't be sent", D-114).
+export struct JobRow { id: int, name: string, meta: string, can-cancel: bool, warn: bool }
 
 /// A printer the Add dialog found. action: "add", "added" (a queue exists) or "install" (it needs a
 /// driver that isn't installed; note says which).
@@ -55,6 +56,10 @@ export struct PrintersView {
     address: string,
     driver: string,
     can-test: bool,
+    /// A paused printer, or one that refuses jobs: why, over its details, with Resume (D-114).
+    /// Empty while it prints.
+    paused-title: string,
+    paused-text: string,
     /// The Add dialog (S-187): what it found, whether it's still looking, Avahi "on", "off" or ""
     /// (not known yet), and an error from adding.
     add-open: bool,
@@ -181,11 +186,25 @@ component DetailsCard inherits ScrollCard {
                 clicked => { root.act("remove", 0, ""); }
             }
         }
+        if root.page.paused-title != "": VerticalLayout {
+            padding-top: 14px;
+            Notice {
+                tone: "warn";
+                title: root.page.paused-title;
+                text: root.page.paused-text;
+                action: "Resume";
+                primary: true;
+                dismissible: false;
+                action-enabled: root.page.can-change && !root.busy;
+                action-clicked => { root.act("resume", 0, ""); }
+            }
+        }
         Rectangle { height: 12px; }
         SectionLabel { text: "QUEUE"; }
         for j[i] in root.page.jobs: SettingRow {
             label: j.name;
             description: j.meta;
+            description-warn: j.warn;
             first: i == 0;
             Button {
                 label: "Cancel";

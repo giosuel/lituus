@@ -2408,6 +2408,7 @@ fn nav_entries(app: &App) -> Vec<nav::Entry> {
             status: String::new(),
             parent: None,
             off: "",
+            warn: false,
         },
         nav::Entry {
             id: "wifi",
@@ -2418,6 +2419,7 @@ fn nav_entries(app: &App) -> Vec<nav::Entry> {
             status: String::new(),
             parent: Some("network"),
             off: "",
+            warn: false,
         },
         nav::Entry {
             id: "wired",
@@ -2428,6 +2430,7 @@ fn nav_entries(app: &App) -> Vec<nav::Entry> {
             status: String::new(),
             parent: Some("network"),
             off: "",
+            warn: false,
         },
         nav::Entry {
             id: "vpn",
@@ -2438,6 +2441,7 @@ fn nav_entries(app: &App) -> Vec<nav::Entry> {
             status: String::new(),
             parent: Some("network"),
             off: "",
+            warn: false,
         },
         nav::Entry {
             id: "hotspot",
@@ -2448,6 +2452,7 @@ fn nav_entries(app: &App) -> Vec<nav::Entry> {
             status: String::new(),
             parent: Some("network"),
             off: "",
+            warn: false,
         },
         nav::Entry {
             id: "bluetooth",
@@ -2458,6 +2463,7 @@ fn nav_entries(app: &App) -> Vec<nav::Entry> {
             status: bluetooth::nav(&app.bt, false).sub.to_string(),
             parent: None,
             off: "",
+            warn: false,
         },
         nav::Entry {
             id: "displays",
@@ -2468,6 +2474,7 @@ fn nav_entries(app: &App) -> Vec<nav::Entry> {
             status: displays::status(&app.displays),
             parent: None,
             off: "",
+            warn: false,
         },
         nav::Entry {
             id: "sound",
@@ -2478,6 +2485,7 @@ fn nav_entries(app: &App) -> Vec<nav::Entry> {
             status: sound::status(&app.sound),
             parent: None,
             off: "",
+            warn: false,
         },
         nav::Entry {
             id: "input",
@@ -2488,6 +2496,7 @@ fn nav_entries(app: &App) -> Vec<nav::Entry> {
             status: keyboard.clone(),
             parent: None,
             off: "",
+            warn: false,
         },
         nav::Entry {
             id: "keyboard",
@@ -2499,6 +2508,7 @@ fn nav_entries(app: &App) -> Vec<nav::Entry> {
             status: keyboard,
             parent: Some("input"),
             off: "",
+            warn: false,
         },
         nav::Entry {
             id: "mouse",
@@ -2510,6 +2520,7 @@ fn nav_entries(app: &App) -> Vec<nav::Entry> {
             status: mouse,
             parent: Some("input"),
             off: "",
+            warn: false,
         },
         nav::Entry {
             id: "shortcuts",
@@ -2520,6 +2531,7 @@ fn nav_entries(app: &App) -> Vec<nav::Entry> {
             status: shortcuts::status(&app.shortcuts),
             parent: Some("input"),
             off: "",
+            warn: false,
         },
         nav::Entry {
             id: "power",
@@ -2531,6 +2543,7 @@ fn nav_entries(app: &App) -> Vec<nav::Entry> {
             status: power::status(&app.power),
             parent: None,
             off: "",
+            warn: false,
         },
         nav::Entry {
             id: "printers",
@@ -2542,6 +2555,7 @@ fn nav_entries(app: &App) -> Vec<nav::Entry> {
             status: printers::status(&app.printers),
             parent: None,
             off: "",
+            warn: printers::paused(&app.printers),
         },
         nav::Entry {
             id: "appearance",
@@ -2553,6 +2567,7 @@ fn nav_entries(app: &App) -> Vec<nav::Entry> {
             status: appearance::status(&app.appearance),
             parent: None,
             off: "",
+            warn: false,
         },
         nav::Entry {
             id: "wallpaper",
@@ -2563,6 +2578,7 @@ fn nav_entries(app: &App) -> Vec<nav::Entry> {
             status: wallpaper::status(&app.wallpapers),
             parent: None,
             off: "",
+            warn: false,
         },
         nav::Entry {
             id: "night-light",
@@ -2574,6 +2590,7 @@ fn nav_entries(app: &App) -> Vec<nav::Entry> {
             status: night::status(&app.night),
             parent: None,
             off: "",
+            warn: false,
         },
         nav::Entry {
             id: "apps",
@@ -2585,6 +2602,7 @@ fn nav_entries(app: &App) -> Vec<nav::Entry> {
             status: apps::status(&app.apps),
             parent: None,
             off: "",
+            warn: false,
         },
         nav::Entry {
             id: "default-apps",
@@ -2596,6 +2614,7 @@ fn nav_entries(app: &App) -> Vec<nav::Entry> {
             status: defaultapps::status(&app.default_apps),
             parent: None,
             off: "",
+            warn: false,
         },
         nav::Entry {
             id: "system",
@@ -2607,6 +2626,7 @@ fn nav_entries(app: &App) -> Vec<nav::Entry> {
             status: system::status(&app.system),
             parent: None,
             off: "",
+            warn: false,
         },
         nav::Entry {
             id: "date-language",
@@ -2618,6 +2638,7 @@ fn nav_entries(app: &App) -> Vec<nav::Entry> {
             status: datetime::status(&app.date),
             parent: None,
             off: "",
+            warn: false,
         },
         nav::Entry {
             id: "accessibility",
@@ -2629,6 +2650,7 @@ fn nav_entries(app: &App) -> Vec<nav::Entry> {
             status: accessibility::status(&app.access),
             parent: None,
             off: "",
+            warn: false,
         },
         // Lituus's own look is in Settings; "Appearance" is kept for the desktop's (GTK) later.
         nav::Entry {
@@ -2641,6 +2663,7 @@ fn nav_entries(app: &App) -> Vec<nav::Entry> {
             status: String::new(),
             parent: None,
             off: "",
+            warn: false,
         },
     ];
     // The pages that need Hyprland are turned off while it isn't running (the owner, 2026-11-07:
