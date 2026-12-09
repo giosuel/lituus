@@ -32,5 +32,6 @@ tab has it. This view shows only when there are cards to choose a profile for. A
 headset's choice between high quality and headset is also on the
 [Bluetooth](/guide/bluetooth/#audio) page.
 
-The quick popup has the output volume too, and under it the apps playing, three at most, each
-with its own volume and mute ([The window](/guide/window/#the-tray-icon-and-the-quick-popup)).
+The quick popup has the output volume too, and its Sound page the outputs and the apps playing,
+three at most, each with its own volume and mute. Its Microphone page has the input's level and
+the inputs ([The window](/guide/window/#the-tray-icon-and-the-quick-popup)).

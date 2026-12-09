@@ -162,6 +162,19 @@ impl Mode {
     }
 }
 
+/// A window, as `hyprctl -j clients` lists it: only what Lituus uses.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Client {
+    pub class: String,
+    pub title: String,
+    /// Its top left corner, in the layout (logical pixels).
+    pub at: [i32; 2],
+    pub size: [i32; 2],
+    /// The monitor's id.
+    pub monitor: i64,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Workspace {

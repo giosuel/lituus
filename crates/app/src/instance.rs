@@ -18,7 +18,8 @@ const IFACE: &str = "ch.giosuel.Lituus1";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
     Show,
-    Quick,
+    /// The quick popup, on its overview or a page (`lituus --quick wifi`): see `quick::PAGES`.
+    Quick(&'static str),
     ToggleWifi,
 }
 
@@ -26,13 +27,21 @@ impl Request {
     fn method(self) -> &'static str {
         match self {
             Self::Show => "Show",
-            Self::Quick => "Quick",
+            Self::Quick("wifi") => "QuickWifi",
+            Self::Quick("vpn") => "QuickVpn",
+            Self::Quick("bluetooth") => "QuickBluetooth",
+            Self::Quick("sound") => "QuickSound",
+            Self::Quick("microphone") => "QuickMicrophone",
+            Self::Quick(_) => "Quick",
             Self::ToggleWifi => "ToggleWifi",
         }
     }
 
     fn from_method(name: &str) -> Option<Self> {
-        [Self::Show, Self::Quick, Self::ToggleWifi].into_iter().find(|r| r.method() == name)
+        std::iter::once(Self::Show)
+            .chain(crate::quick::PAGES.iter().map(|&page| Self::Quick(page)))
+            .chain([Self::ToggleWifi])
+            .find(|r| r.method() == name)
     }
 }
 
@@ -188,9 +197,11 @@ mod tests {
         // Its stream of calls exists before the first one comes.
         tokio::task::yield_now().await;
         let second = bus.connect().await;
-        assert!(matches!(claim_on(&second, ID, Some(Request::Quick)).await, Claimed::Passed));
-        assert_eq!(handled.try_recv(), Ok(Request::Quick));
+        assert!(matches!(claim_on(&second, ID, Some(Request::Quick("overview"))).await, Claimed::Passed));
+        assert_eq!(handled.try_recv(), Ok(Request::Quick("overview")));
         // `lituus --toggle-wifi`.
+        assert!(call(&second, ID, Request::Quick("wifi")).await);
+        assert_eq!(handled.try_recv(), Ok(Request::Quick("wifi")));
         assert!(call(&second, ID, Request::ToggleWifi).await);
         assert_eq!(handled.try_recv(), Ok(Request::ToggleWifi));
         // A second `lituus --background` just leaves.

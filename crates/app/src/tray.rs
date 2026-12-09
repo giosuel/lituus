@@ -364,6 +364,7 @@ mod tests {
             meta: String::new(),
             on: true,
             connected: true,
+            last_used: 0,
         });
         assert_eq!(tool_tip(&q).1, "Wired: connected\nVPN: Work\nAirplane mode");
     }

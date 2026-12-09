@@ -68,9 +68,12 @@ struct Cli {
     /// Hyprland). Starting `lituus` again shows the window.
     #[arg(long)]
     background: bool,
-    /// Show the quick popup, or hide it if it's open (for a bar's on-click or a keybind).
-    #[arg(long, conflicts_with_all = ["background", "toggle_wifi"])]
-    quick: bool,
+    /// Show the quick popup, or hide it if it's open (for a bar's on-click or a keybind); with a
+    /// page, open it there: wifi, vpn, bluetooth, sound or microphone.
+    #[arg(long, value_name = "PAGE", num_args = 0..=1, default_missing_value = "overview",
+        value_parser = ["overview", "wifi", "vpn", "bluetooth", "sound", "microphone"],
+        conflicts_with_all = ["background", "toggle_wifi"])]
+    quick: Option<String>,
     /// Turn Wi-Fi on or off.
     #[arg(long, conflicts_with = "background")]
     toggle_wifi: bool,
@@ -138,6 +141,15 @@ enum Dialog {
     Hidden { device: String },
     /// NetworkManager asking through the secret agent.
     Prompt(secrets::Prompt),
+}
+
+/// A password the quick popup asks for in a network's row (D-107): for a new network (`target`),
+/// or NetworkManager asking again for the one it connects (`prompt`), the last one being wrong.
+struct QuickPassword {
+    row: String,
+    target: Option<view::JoinTarget>,
+    prompt: Option<secrets::Prompt>,
+    wrong: bool,
 }
 
 /// The UI thread's state: the latest snapshot, and what the user picked.
@@ -216,6 +228,13 @@ struct App {
     /// apps playing (see `sound::quick`), as last shown.
     quick_bt: (Option<bool>, Vec<bluetooth::QuickDevice>),
     quick_sound: Option<sound::Quick>,
+    /// The network whose password the popup asks for in its row, as last shown: (its row, wrong).
+    quick_asked: Option<(String, bool)>,
+    /// The password asked in the popup's row, while it is.
+    quick_password: Option<QuickPassword>,
+    /// The network the popup last connected: a password NetworkManager asks for it again (a
+    /// wrong one) is asked in its row too.
+    quick_joined: Option<String>,
     notifier: Option<notify::Notifier>,
     /// The Bluetooth page.
     bt: bluetooth::State,
@@ -277,6 +296,8 @@ thread_local! {
     static APP: RefCell<App> = RefCell::new(App::default());
     /// The quick popup, made the first time it's opened.
     static QUICK: RefCell<Option<QuickWindow>> = const { RefCell::new(None) };
+    /// Sets the popup's height once what its page shows stops changing (see `fit-changed`).
+    static QUICK_FIT: slint::Timer = slint::Timer::default();
     /// Settings' update commands and the palette's rows, each kept as one model: a new one at
     /// each render would build the rows again, throwing away a command being typed and stopping a
     /// slider being dragged.
@@ -311,9 +332,9 @@ fn main() -> Result<(), slint::PlatformError> {
     // Needs the platform, which creating the first window sets up; takes effect when it's shown.
     slint::set_xdg_app_id(APP_ID)?;
     let weak = window.as_weak();
-    let request = match (cli.background, cli.quick) {
+    let request = match (cli.background, cli.quick.as_deref()) {
         (true, _) => None,
-        (_, true) => Some(instance::Request::Quick),
+        (_, Some(page)) => Some(instance::Request::Quick(quick::page(page))),
         _ => Some(instance::Request::Show),
     };
     let claim = instance::claim(APP_ID, request, move |request| {
@@ -347,7 +368,7 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     });
     // Started from the bar for the popup: the window stays hidden, as in the background.
-    let background = cli.background || cli.quick;
+    let background = cli.background || cli.quick.is_some();
     let weak_on_close = window.as_weak();
     window.window().on_close_requested(move || {
         // Closing the window answers its questions with "cancel": nobody sees them any more.
@@ -462,8 +483,8 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     spawn_theme_watcher(window.as_weak());
     system::spawn_timer(&window.as_weak());
-    if cli.quick {
-        toggle_quick(&window);
+    if let Some(page) = cli.quick.as_deref() {
+        toggle_quick(&window, quick::page(page));
     } else if !background {
         window.show()?;
         // The pages are built only for a window that shows.
@@ -513,7 +534,7 @@ fn quit_on_signals() {
 fn handle_request(window: &MainWindow, request: instance::Request) {
     match request {
         instance::Request::Show => show(window),
-        instance::Request::Quick => toggle_quick(window),
+        instance::Request::Quick(page) => toggle_quick(window, page),
         instance::Request::ToggleWifi => update(&window.as_weak(), |app| {
             if let Some(command) = app.snapshot.as_ref().map(view::wifi_switch) {
                 send(app, command);
@@ -637,7 +658,7 @@ fn apply_settings(window: &MainWindow, settings: Settings) {
 fn on_tray(window: &MainWindow, event: tray::Event) {
     let weak = window.as_weak();
     match event {
-        tray::Event::Activate => toggle_quick(window),
+        tray::Event::Activate => toggle_quick(window, "overview"),
         tray::Event::Connect(id) | tray::Event::Toggle(id) => {
             update(&weak, |app| quick_act(app, &id));
             // A password to type, or something to confirm: that's the window's job.
@@ -721,10 +742,68 @@ fn hide_quick() {
             let _ = q.hide();
         }
     });
+    // A password asked in a row goes with it. (Not from inside an `update`.)
+    APP.with(|app| {
+        if let Ok(mut app) = app.try_borrow_mut() {
+            drop_quick_password(&mut app);
+        }
+    });
 }
 
-/// Opens the quick popup, or closes it if it's open.
-fn toggle_quick(window: &MainWindow) {
+/// The password the popup asked for isn't given: NetworkManager hears so, if it was asking.
+fn drop_quick_password(app: &mut App) {
+    if let Some(QuickPassword { prompt: Some(prompt), .. }) = app.quick_password.take() {
+        let _ = prompt.reply.send(None);
+    }
+}
+
+/// The free height under the tray icon as the popup last opened: it never grows past it.
+static QUICK_ROOM_NOW: std::sync::Mutex<f32> = std::sync::Mutex::new(QUICK_ROOM);
+
+/// Sets the popup to the height of the page it shows, as far as the room allows. On Hyprland, a
+/// popup above a bar at the bottom keeps its bottom edge there (Hyprland keeps the top edge of a
+/// window that resizes itself).
+fn fit_quick(popup: &QuickWindow) {
+    let room = *QUICK_ROOM_NOW.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let height = quick_height(popup.get_fit_height(), room);
+    let old = popup.window().size().to_logical(popup.window().scale_factor()).height;
+    if (height - old).abs() < 1.0 {
+        return;
+    }
+    set_quick_size(popup, height);
+    if popup.window().is_visible() {
+        std::thread::spawn(move || keep_quick_bottom(old, height));
+    }
+}
+
+/// The popup's size, in pixels from Slint's own scale factor: a logical size is turned into
+/// pixels with the window system's, which isn't Slint's when SLINT_SCALE_FACTOR sets it, and the
+/// popup then opened half as wide from its second time on (under Xvfb at 2).
+fn set_quick_size(popup: &QuickWindow, height: f32) {
+    let scale = popup.window().scale_factor();
+    let size = slint::LogicalSize::new(QUICK_WIDTH, height).to_physical(scale);
+    popup.window().set_size(size);
+}
+
+/// See `fit_quick`: moves the popup by what its height changed, when it sits on a bar at the
+/// bottom.
+fn keep_quick_bottom(old: f32, new: f32) -> Option<()> {
+    let h = lituus_hypr::Hyprland::from_env().ok()?;
+    let popup = h.clients().ok()?.into_iter().find(|c| c.title == QUICK_TITLE && c.class == APP_ID)?;
+    let monitor = h.monitors().ok()?.into_iter().find(|m| m.id == popup.monitor)?;
+    let place = lituus_hypr::QuickPlace { reserved: monitor.reserved, gap: quick_gap(&h) };
+    let (_, height) = monitor.logical_size();
+    let dy = place.shift_after_resize(popup.at[1] - monitor.y, old.round() as i32, new.round() as i32, height);
+    if dy != 0 {
+        let lua = lituus_hypr::reads_lua(h.version().ok().as_ref(), &lituus_hypr::config_dir());
+        h.move_window_by(&format!("title:^({QUICK_TITLE})$"), 0, dy, lua).ok()?;
+    }
+    Some(())
+}
+
+/// Opens the quick popup on `page` ("overview", or a page as `lituus --quick wifi` names it), or
+/// closes it if it's open on that page; open on another, it goes there.
+fn toggle_quick(window: &MainWindow, page: &'static str) {
     let made = QUICK.with(|q| q.borrow().is_some());
     if !made {
         let Ok(popup) = QuickWindow::new() else { return };
@@ -770,10 +849,37 @@ fn toggle_quick(window: &MainWindow) {
                 } else if id.starts_with("wifi:")
                     && APP.with(|app| app.borrow().quick.networks.iter().any(|n| n.id == id.as_str() && n.active))
                 {
-                    // The connected network: Disconnect, as in its details.
+                    // The connected network: Disconnect, as in its details; Cancel while it
+                    // connects.
                     update(&main, |app| act_on(app, &id, "disconnect"));
                 } else if id.starts_with("wifi:") {
-                    on_tray(&window, tray::Event::Connect(id.into()));
+                    // A new secured network: its password, asked in its row (D-107). Anything
+                    // else connects as the tray's menu does (WPA Enterprise opens Lituus).
+                    let mut asked = false;
+                    update(&main, |app| {
+                        if let Some(Some(view::Intent::Join(target))) =
+                            app.snapshot.as_ref().map(|snap| view::intent(snap, &id, "connect"))
+                        {
+                            drop_quick_password(app);
+                            app.quick_password = Some(QuickPassword {
+                                row: id.to_string(),
+                                target: Some(target),
+                                prompt: None,
+                                wrong: false,
+                            });
+                            asked = true;
+                        }
+                    });
+                    if !asked {
+                        on_tray(&window, tray::Event::Connect(id.to_string()));
+                        update(&main, |app| app.quick_joined = Some(id.to_string()));
+                    } else {
+                        QUICK.with(|q| {
+                            if let Some(p) = q.borrow().as_ref() {
+                                p.set_password("".into());
+                            }
+                        });
+                    }
                 } else {
                     // A VPN: connect, disconnect, or cancel its sign-in.
                     on_tray(&window, tray::Event::Toggle(id.into()));
@@ -848,22 +954,131 @@ fn toggle_quick(window: &MainWindow) {
                 show(&window);
             }
         });
-        popup.on_airplane_switched({
+        popup.on_tile_switched({
             let main = window.as_weak();
-            move || {
-                if let Some(window) = main.upgrade() {
-                    let on = APP.with(|app| app.borrow().quick.airplane);
-                    on_tray(&window, tray::Event::SetAirplane(!on));
+            move |id| {
+                let Some(window) = main.upgrade() else { return };
+                match id.as_str() {
+                    "wifi" => {
+                        let on = APP.with(|app| app.borrow().quick.wifi_on);
+                        on_tray(&window, tray::Event::SetWifi(!on));
+                    }
+                    "bluetooth" => bluetooth::act(&window, "power", ""),
+                    // The VPNs that are on go off; with none on, the one used last connects.
+                    "vpn" => {
+                        let (off, connect) = APP.with(|app| quick::vpn_tile(&app.borrow().quick));
+                        for id in off.into_iter().chain(connect) {
+                            on_tray(&window, tray::Event::Toggle(id));
+                        }
+                    }
+                    "night" => {
+                        let w = main.clone();
+                        update(&main, |app| night::act(&w, &mut app.night, "switch", 0.0, ""));
+                    }
+                    "microphone" => update(&main, |app| {
+                        sound::act(&mut app.sound, "in-mute", "", 0.0);
+                    }),
+                    "airplane" => {
+                        let on = APP.with(|app| app.borrow().quick.airplane);
+                        on_tray(&window, tray::Event::SetAirplane(!on));
+                    }
+                    _ => {}
                 }
             }
         });
-        popup.on_night_switched({
+        popup.on_fit_changed(|| {
+            // A row that opens animates its height: one resize once it's open, not one a frame.
+            QUICK_FIT.with(|timer| {
+                timer.start(slint::TimerMode::SingleShot, Duration::from_millis(80), || {
+                    QUICK.with(|q| {
+                        if let Some(popup) = q.borrow().as_ref() {
+                            fit_quick(popup);
+                        }
+                    });
+                });
+            });
+        });
+        popup.on_page_shown({
             let main = window.as_weak();
-            move || {
-                let w = main.clone();
-                update(&main, |app| night::act(&w, &mut app.night, "switch", 0.0, ""));
+            move |page| {
+                update(&main, |app| {
+                    // The password asked in a row goes with the Wi-Fi page.
+                    drop_quick_password(app);
+                    if page == "wifi"
+                        && let Some(command) = app.snapshot.as_ref().and_then(view::rescan)
+                    {
+                        send(app, command);
+                    }
+                });
+                QUICK.with(|q| {
+                    if let Some(popup) = q.borrow().as_ref() {
+                        fit_quick(popup);
+                    }
+                });
             }
         });
+        popup.on_password_accepted({
+            let main = window.as_weak();
+            move |row| {
+                let password =
+                    QUICK.with(|q| q.borrow().as_ref().map(|p| p.get_password().to_string())).unwrap_or_default();
+                update(&main, |app| quick_password_entered(app, &row, password));
+                QUICK.with(|q| {
+                    if let Some(p) = q.borrow().as_ref() {
+                        p.set_password("".into());
+                    }
+                });
+            }
+        });
+        popup.on_password_cancelled({
+            let main = window.as_weak();
+            move || update(&main, drop_quick_password)
+        });
+        popup.on_output_picked({
+            let main = window.as_weak();
+            move |id| {
+                update(&main, |app| {
+                    sound::act(&mut app.sound, "default-sink", "", id.parse::<f32>().unwrap_or(-1.0));
+                })
+            }
+        });
+        popup.on_input_picked({
+            let main = window.as_weak();
+            move |id| {
+                update(&main, |app| {
+                    sound::act(&mut app.sound, "default-source", "", id.parse::<f32>().unwrap_or(-1.0));
+                })
+            }
+        });
+        popup.on_mic_volume_moved({
+            let main = window.as_weak();
+            move |v| {
+                update(&main, |app| {
+                    sound::act(&mut app.sound, "in-volume", "", v);
+                })
+            }
+        });
+        popup.on_mic_mute_clicked({
+            let main = window.as_weak();
+            move || {
+                update(&main, |app| {
+                    sound::act(&mut app.sound, "in-mute", "", 0.0);
+                })
+            }
+        });
+        // A page's footer, and Pair a device…: Lituus on that page (Bluetooth's looks for
+        // devices to pair as it opens).
+        let open_page = |main: slint::Weak<MainWindow>| {
+            move |page: slint::SharedString| {
+                let Some(window) = main.upgrade() else { return };
+                hide_quick();
+                window.invoke_navigate(page);
+                show(&window);
+            }
+        };
+        popup.on_settings_page(open_page(window.as_weak()));
+        let pair = open_page(window.as_weak());
+        popup.on_pair_clicked(move || pair("bluetooth".into()));
         popup.on_open_main(on(tray::Event::Open));
         popup.on_open_settings(on(tray::Event::Settings));
         popup.on_dismissed(hide_quick);
@@ -872,29 +1087,75 @@ fn toggle_quick(window: &MainWindow) {
         apply_theme(window);
         render(window);
     }
-    QUICK.with(|q| {
-        let q = q.borrow();
-        let Some(popup) = q.as_ref() else { return };
-        if popup.window().is_visible() {
-            let _ = popup.hide();
+    let Some(popup) = QUICK.with(|q| q.borrow().as_ref().map(|p| p.clone_strong())) else { return };
+    if popup.window().is_visible() {
+        if page != "overview" && popup.get_page() != page {
+            popup.invoke_open(page.into());
         } else {
-            // The window rule that puts it under the tray icon has to be there before it opens.
-            let room = place_quick().unwrap_or(QUICK_ROOM);
-            popup.set_pointer_was_in(false);
-            let _ = popup.show();
-            // As tall as what it shows, so it scrolls only when the screen is too short for it.
-            // Measured once shown, since Slint makes the rows of its lists as it shows it, and
-            // set before it draws its first frame.
-            let height = popup.get_fit_height().min(room).max(QUICK_LEAST);
-            popup.window().set_size(slint::LogicalSize::new(QUICK_WIDTH, height));
-            // A fresh list to pick from.
-            update(&window.as_weak(), |app| {
-                if let Some(command) = app.snapshot.as_ref().and_then(view::rescan) {
-                    send(app, command);
-                }
-            });
+            hide_quick();
+        }
+        return;
+    }
+    // The window rule that puts it under the tray icon has to be there before it opens.
+    let room = place_quick().unwrap_or(QUICK_ROOM);
+    *QUICK_ROOM_NOW.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = room;
+    update(&window.as_weak(), |app| {
+        drop_quick_password(app);
+        app.quick_joined = None;
+    });
+    popup.set_page(page.into());
+    popup.set_pointer_was_in(false);
+    let _ = popup.show();
+    // As tall as what it shows, so it scrolls only when the screen is too short for it. Measured
+    // once shown, since Slint makes the rows of its lists as it shows it, and set before it
+    // draws its first frame.
+    let height = quick_height(popup.get_fit_height(), room);
+    set_quick_size(&popup, height);
+    // A fresh list to pick from.
+    update(&window.as_weak(), |app| {
+        if let Some(command) = app.snapshot.as_ref().and_then(view::rescan) {
+            send(app, command);
         }
     });
+}
+
+/// The quick popup's password, typed in `row`: a new network joins with it (kept "for me only",
+/// as the password dialog does by default), or NetworkManager gets it for the one it asked for.
+fn quick_password_entered(app: &mut App, row: &str, password: String) {
+    let Some(asked) = app.quick_password.take() else { return };
+    if asked.row != row {
+        app.quick_password = Some(asked);
+        return;
+    }
+    if let Some(prompt) = asked.prompt {
+        let _ = prompt.reply.send(Some(password));
+    } else if let Some(target) = asked.target {
+        let join = lituus_nm::WifiJoin {
+            ssid: target.ssid.clone(),
+            uuid: secrets::new_uuid(),
+            security: Some((target.key_mgmt, password)),
+            storage: lituus_nm::Storage::Agent,
+            owner: secrets::username(),
+            autoconnect: true,
+            hidden: false,
+        };
+        app.attempt = Some((row.to_owned(), target.name.clone()));
+        app.ui.failed = None;
+        send(app, view::Command::Join { device: target.device, access_point: Some(target.access_point), join });
+    }
+    app.quick_joined = Some(row.to_owned());
+}
+
+/// The row whose password NetworkManager asks for again, if the popup connected it and is open:
+/// it's asked there, not in Lituus's window.
+fn quick_prompt_row(app: &App, prompt: &secrets::Prompt) -> Option<String> {
+    let row = app.quick_joined.as_ref()?;
+    if !QUICK.with(|q| q.borrow().as_ref().is_some_and(|p| p.window().is_visible())) {
+        return None;
+    }
+    let network = app.quick.networks.iter().find(|n| &n.id == row)?;
+    let ssid = app.snapshot.as_ref()?.connections.iter().find(|c| c.path == prompt.connection_path)?.wifi_ssid()?;
+    (String::from_utf8_lossy(ssid) == network.name).then(|| row.clone())
 }
 
 /// The quick popup's window title (quick.slint), which its window rule matches.
@@ -907,8 +1168,15 @@ const QUICK_WIDTH: f32 = 380.0;
 /// (anything but Hyprland): a 1080p screen at 125 %, less a bar.
 const QUICK_ROOM: f32 = 800.0;
 
-/// The least: the popup never gets shorter than this, whatever the screen says.
+/// The least room: the popup always has this much, whatever the screen says.
 const QUICK_LEAST: f32 = 300.0;
+
+/// The popup's height: its page's (`fit`), within the screen's free height (`room`). A short page
+/// gets its own height; QUICK_LEAST is a floor for the room only, or a page shorter than it (the
+/// Microphone page with one input) had an empty band above its footer.
+fn quick_height(fit: f32, room: f32) -> f32 {
+    fit.min(room.max(QUICK_LEAST))
+}
 
 /// The popup's window rule as Hyprland has it now: set again only when it changes, and after
 /// Hyprland reloads its config, which drops the rules set live.
@@ -923,12 +1191,7 @@ static QUICK_RULE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None
 fn place_quick() -> Option<f32> {
     let h = lituus_hypr::Hyprland::from_env().ok()?;
     let monitor = h.monitors().ok()?.into_iter().find(|m| m.focused)?;
-    let gap = match h.option("general:gaps_out") {
-        Ok(Some(lituus_hypr::Value::Text(t))) => lituus_hypr::gap_from_gaps_out(&t),
-        Ok(Some(lituus_hypr::Value::Number(n))) => lituus_hypr::gap_from_gaps_out(&n.to_string()),
-        _ => None,
-    };
-    let place = lituus_hypr::QuickPlace { reserved: monitor.reserved, gap: gap.unwrap_or(10) };
+    let place = lituus_hypr::QuickPlace { reserved: monitor.reserved, gap: quick_gap(&h) };
     if lituus_hypr::reads_lua(h.version().ok().as_ref(), &lituus_hypr::config_dir()) {
         let rule = place.lua_rule(&format!("^({})$", APP_ID.replace('.', "\\.")), &format!("^({QUICK_TITLE})$"));
         let mut set = QUICK_RULE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -938,6 +1201,16 @@ fn place_quick() -> Option<f32> {
     }
     let (_, height) = monitor.logical_size();
     (height > 0).then(|| place.free_height(height) as f32)
+}
+
+/// Hyprland's gap to the monitor's edges (its outer gaps), which the popup keeps too.
+fn quick_gap(h: &lituus_hypr::Hyprland) -> i32 {
+    let gap = match h.option("general:gaps_out") {
+        Ok(Some(lituus_hypr::Value::Text(t))) => lituus_hypr::gap_from_gaps_out(&t),
+        Ok(Some(lituus_hypr::Value::Number(n))) => lituus_hypr::gap_from_gaps_out(&n.to_string()),
+        _ => None,
+    };
+    gap.unwrap_or(10)
 }
 
 /// Another window took the focus: the quick popup closes, as a menu does when you click past
@@ -960,10 +1233,13 @@ fn render_quick(app: &mut App, airplane: bool) {
     let bt = bluetooth::quick(&app.bt);
     let sound = sound::quick(&app.sound);
     let night = night::quick(&app.night);
+    let asked = app.quick_password.as_ref().map(|p| (p.row.clone(), p.wrong));
+    let failed = app.ui.failed.clone();
     if q == app.quick
         && bt == app.quick_bt
         && sound == app.quick_sound
         && night == app.quick_night
+        && asked == app.quick_asked
         && !std::mem::take(&mut app.quick_new)
     {
         return;
@@ -976,21 +1252,41 @@ fn render_quick(app: &mut App, airplane: bool) {
         let Some(popup) = popup.upgrade() else { return };
         // The one quick action on a row: connect it, or disconnect it once it's on.
         let button = |active: bool| if active { "Disconnect" } else { "Connect" };
+        let mic = sound.as_ref().and_then(|s| s.mic);
+        popup.set_tiles(model(
+            quick::tiles(&q, &bt, &night, mic.map(|(_, muted)| muted))
+                .into_iter()
+                .map(|t| QuickTile {
+                    id: t.id.into(),
+                    name: t.name.into(),
+                    line: t.line.into(),
+                    icon: t.icon.into(),
+                    on: t.on,
+                    page: t.page.into(),
+                })
+                .collect(),
+        ));
         popup.set_wifi_available(q.wifi_available);
         popup.set_wifi_on(q.wifi_on);
-        popup.set_wifi_status(q.status.as_str().into());
+        popup.set_wifi_status(q.status.strip_prefix("Wi-Fi: ").unwrap_or(&q.status).into());
         popup.set_networks(model(
             q.networks
                 .iter()
                 .take(quick::NETWORKS)
-                .map(|n| QuickRow {
-                    id: n.id.as_str().into(),
-                    name: n.name.as_str().into(),
-                    meta: n.meta.as_str().into(),
-                    icon: "bars".into(),
-                    bars: n.bars.into(),
-                    active: n.active,
-                    button: button(n.active).into(),
+                .map(|n| {
+                    // The last attempt failed on it: says why, in red.
+                    let why = failed.as_ref().filter(|(row, _)| *row == n.id).map(|(_, why)| why.clone());
+                    QuickRow {
+                        id: n.id.as_str().into(),
+                        name: n.name.as_str().into(),
+                        meta: why.clone().unwrap_or_else(|| n.meta.clone()).into(),
+                        icon: "bars".into(),
+                        bars: n.bars.into(),
+                        active: n.active && !n.connecting,
+                        busy: n.connecting,
+                        failed: why.is_some(),
+                        button: if n.connecting { "Cancel".into() } else { button(n.active).into() },
+                    }
                 })
                 .collect(),
         ));
@@ -999,50 +1295,85 @@ fn render_quick(app: &mut App, airplane: bool) {
                 .iter()
                 .map(|v| {
                     let signing_in = v.id.strip_prefix("conn:").is_some_and(|u| app.signing_in.iter().any(|s| s == u));
+                    let busy = signing_in || (v.on && !v.connected);
                     QuickRow {
                         id: v.id.as_str().into(),
                         name: v.name.as_str().into(),
                         meta: v.meta.as_str().into(),
                         icon: "vpn".into(),
-                        active: v.on,
-                        button: if signing_in { "Cancel".into() } else { button(v.on).into() },
+                        active: v.connected,
+                        busy,
+                        button: if busy { "Cancel".into() } else { button(v.on).into() },
                         ..QuickRow::default()
                     }
                 })
                 .collect(),
         ));
-        popup.set_bt_available(bt.0.is_some());
         popup.set_bt_on(bt.0 == Some(true));
-        popup.set_devices(model(
-            bt.1.iter()
-                .map(|d| QuickRow {
-                    id: d.id.as_str().into(),
-                    name: d.name.as_str().into(),
-                    meta: d.meta.as_str().into(),
-                    icon: d.icon.into(),
-                    active: d.connected,
-                    button: button(d.connected).into(),
-                    ..QuickRow::default()
-                })
-                .collect(),
-        ));
+        let device = |d: &bluetooth::QuickDevice| QuickRow {
+            id: d.id.as_str().into(),
+            name: d.name.as_str().into(),
+            meta: d.meta.as_str().into(),
+            icon: d.icon.into(),
+            active: d.connected && !d.busy,
+            busy: d.busy,
+            button: if d.busy { "".into() } else { button(d.connected).into() },
+            ..QuickRow::default()
+        };
+        popup.set_devices_connected(model(bt.1.iter().filter(|d| d.connected).map(device).collect()));
+        popup.set_devices_paired(model(bt.1.iter().filter(|d| !d.connected).map(device).collect()));
         popup.set_sound_available(sound.is_some());
         if let Some(sound) = &sound {
+            let rows = |list: &[sound::QuickDevice]| {
+                model(
+                    list.iter()
+                        .map(|d| QuickOutput {
+                            id: d.id.as_str().into(),
+                            name: d.name.as_str().into(),
+                            meta: d.meta.as_str().into(),
+                            icon: d.icon.into(),
+                            selected: d.selected,
+                        })
+                        .collect(),
+                )
+            };
             popup.set_volume(sound.volume);
             popup.set_muted(sound.muted);
             popup.set_volume_max(sound.max);
+            popup.set_sound_line(sound.line.as_str().into());
+            popup.set_outputs(rows(&sound.outputs));
             popup.set_apps(sound::quick_rows(&sound.apps));
             popup.set_apps_more(sound.more as i32);
+            popup.set_inputs(rows(&sound.inputs));
         }
-        popup.set_airplane(q.airplane);
-        popup.set_night_available(night.0);
-        popup.set_night(night.1);
-        popup.set_night_line(night.2.as_str().into());
+        let (level, muted) = mic.unwrap_or_default();
+        popup.set_mic_volume(level);
+        popup.set_mic_muted(muted);
+        popup.set_password_row(asked.as_ref().map(|(row, _)| row.as_str()).unwrap_or_default().into());
+        popup.set_password_wrong(asked.as_ref().is_some_and(|(_, wrong)| *wrong));
+        // A page with nothing behind it any more (no sound server, the Bluetooth adapter gone)
+        // goes back to the overview, after this render, since going back renders again. VPN and
+        // Microphone say there's none instead, and Wi-Fi that there's no adapter.
+        let page = popup.get_page();
+        let gone = match page.as_str() {
+            "sound" => sound.is_none(),
+            "bluetooth" => bt.0.is_none(),
+            _ => false,
+        };
+        if gone {
+            let weak = popup.as_weak();
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                if let Some(popup) = weak.upgrade() {
+                    popup.invoke_back();
+                }
+            });
+        }
     });
     app.quick_night = night;
     app.quick = q;
     app.quick_bt = bt;
     app.quick_sound = sound;
+    app.quick_asked = asked;
 }
 
 /// A dialog's FocusTrap asks for Tab (or Shift+Tab) to be pressed again once it has moved the
@@ -2847,12 +3178,23 @@ struct AgentUi(slint::Weak<MainWindow>);
 impl secrets::Ui for AgentUi {
     fn ask(&self, prompt: secrets::Prompt) {
         let _ = self.0.upgrade_in_event_loop(move |window| {
-            APP.with(|app| {
+            let in_popup = APP.with(|app| {
                 let mut app = app.borrow_mut();
+                // Asked again for a network the open popup connected (a wrong password): in its
+                // row, as the first time (D-107).
+                if let Some(row) = quick_prompt_row(&app, &prompt) {
+                    drop_quick_password(&mut app);
+                    let wrong = prompt.retry;
+                    app.quick_password = Some(QuickPassword { row, target: None, prompt: Some(prompt), wrong });
+                    return true;
+                }
                 app.prompts.push_back(prompt);
                 next_prompt(&mut app);
+                false
             });
-            show_for_question(&window);
+            if !in_popup {
+                show_for_question(&window);
+            }
             render(&window);
         });
     }
@@ -2872,6 +3214,14 @@ impl secrets::Ui for AgentUi {
                 app.prompts.retain(|p| p.connection_path != connection_path);
                 if matches!(&app.dialog, Some(Dialog::Prompt(p)) if p.connection_path == connection_path) {
                     app.dialog = None;
+                }
+                if app
+                    .quick_password
+                    .as_ref()
+                    .and_then(|p| p.prompt.as_ref())
+                    .is_some_and(|p| p.connection_path == connection_path)
+                {
+                    app.quick_password = None;
                 }
                 next_prompt(&mut app);
             });
@@ -5880,14 +6230,28 @@ mod tests {
         assert!(shown("Generate"));
     }
 
-    /// The quick popup: a heading for each kind, Bluetooth's switch, the volume, and rows that
-    /// react to a click: one that isn't connected connects (as its button does), a connected one
-    /// opens Lituus on it.
-    #[test]
-    fn the_quick_popup_has_headings_switches_and_rows_that_react() {
-        use super::{QuickRow, QuickWindow};
+    /// A popup set up as the boards draw it (S-376): six tiles, two networks, a VPN, a device
+    /// connected and one paired, the outputs and inputs, an app playing.
+    fn quick_popup() -> (super::QuickWindow, Rc<RefCell<Vec<String>>>) {
+        use super::{QuickOutput, QuickRow, QuickTile, QuickWindow, SoundApp};
         i_slint_backend_testing::init_no_event_loop();
         let popup = QuickWindow::new().unwrap();
+        let tile = |id: &str, name: &str, on: bool, page: &str| QuickTile {
+            id: id.into(),
+            name: name.into(),
+            line: if on { "On".into() } else { "Off".into() },
+            icon: "wifi".into(),
+            on,
+            page: page.into(),
+        };
+        popup.set_tiles(super::model(vec![
+            tile("wifi", "Wi-Fi", true, "wifi"),
+            tile("bluetooth", "Bluetooth", true, "bluetooth"),
+            tile("vpn", "VPN", true, "vpn"),
+            tile("night", "Night light", false, ""),
+            tile("microphone", "Microphone", true, "microphone"),
+            tile("airplane", "Airplane mode", false, ""),
+        ]));
         let row = |id: &str, name: &str, active: bool| QuickRow {
             id: id.into(),
             name: name.into(),
@@ -5896,63 +6260,32 @@ mod tests {
             bars: 3,
             active,
             button: if active { "Disconnect".into() } else { "Connect".into() },
+            ..Default::default()
         };
         popup.set_wifi_available(true);
         popup.set_wifi_on(true);
         popup.set_networks(super::model(vec![row("wifi:a", "Lumen Home", true), row("wifi:b", "Aster Café", false)]));
         popup.set_vpns(super::model(vec![QuickRow { icon: "vpn".into(), ..row("conn:v", "UZH VPN", false) }]));
-        popup.set_bt_available(true);
         popup.set_bt_on(true);
-        popup.set_devices(super::model(vec![QuickRow { icon: "headphones".into(), ..row("bt:/h", "Sony", true) }]));
+        popup.set_devices_connected(super::model(vec![QuickRow {
+            icon: "headphones".into(),
+            ..row("bt:/h", "Sony", true)
+        }]));
+        popup
+            .set_devices_paired(super::model(vec![QuickRow { icon: "gamepad".into(), ..row("bt:/x", "Xbox", false) }]));
         popup.set_sound_available(true);
         popup.set_volume(0.5);
-        let events = Rc::new(RefCell::new(Vec::<String>::new()));
-        let e = events.clone();
-        popup.on_row_button(move |id| e.borrow_mut().push(format!("button {id}")));
-        let e = events.clone();
-        popup.on_row_opened(move |id| e.borrow_mut().push(format!("open {id}")));
-        let e = events.clone();
-        popup.on_bt_switched(move || e.borrow_mut().push("bluetooth".into()));
-        let e = events.clone();
-        popup.on_volume_moved(move |v| e.borrow_mut().push(format!("volume {v:.2}")));
-        popup.show().unwrap();
-        let find = |label: &str, role: AccessibleRole| {
-            ElementHandle::find_by_accessible_label(&popup, label).find(|e| e.accessible_role() == Some(role))
+        popup.set_sound_line("Speakers · 1 app playing".into());
+        let out = |id: &str, name: &str, selected: bool| QuickOutput {
+            id: id.into(),
+            name: name.into(),
+            meta: "Built in".into(),
+            icon: "volume".into(),
+            selected,
         };
-        for heading in ["Wi-Fi", "VPN", "Bluetooth", "Volume", "Airplane mode"] {
-            assert!(find(heading, AccessibleRole::Text).is_some(), "{heading}");
-        }
-        let press = |label: &str| {
-            let item = find(label, AccessibleRole::ListItem).expect(label);
-            let (at, size) = (item.absolute_position(), item.size());
-            // On the name, away from the button.
-            let position = LogicalPosition::new(at.x + 60.0, at.y + size.height / 2.0);
-            popup.window().dispatch_event(WindowEvent::PointerMoved { position });
-            popup.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
-            popup.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
-        };
-        press("Aster Café, WPA2");
-        press("Lumen Home, Connected");
-        press("UZH VPN, WPA2");
-        find("Bluetooth", AccessibleRole::Switch).expect("Bluetooth's switch").invoke_accessible_default_action();
-        find("Volume", AccessibleRole::Slider).expect("the volume").invoke_accessible_increment_action();
-        assert_eq!(*events.borrow(), ["button wifi:b", "open wifi:a", "button conn:v", "bluetooth", "volume 0.55"]);
-        // One button per row, Disconnect on the connected ones.
-        let disconnect = ElementHandle::find_by_accessible_label(&popup, "Disconnect")
-            .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
-            .count();
-        assert_eq!(disconnect, 2);
-    }
-
-    /// The quick popup's apps: a click on an app's icon mutes it, its slider sets its volume, and
-    /// the apps beyond the first three are a link to the Sound page.
-    #[test]
-    fn the_quick_popups_apps_mute_move_and_lead_to_the_page() {
-        use super::{QuickWindow, SoundApp};
-        i_slint_backend_testing::init_no_event_loop();
-        let popup = QuickWindow::new().unwrap();
-        popup.set_sound_available(true);
-        popup.set_volume(0.8);
+        popup.set_outputs(super::model(vec![out("0", "Speakers", true), out("1", "Sony WH-1000XM5", false)]));
+        popup.set_inputs(super::model(vec![out("0", "Built-in microphone", true), out("1", "Blue Yeti", false)]));
+        popup.set_mic_volume(0.5);
         let firefox = SoundApp {
             id: "7".into(),
             name: "Firefox".into(),
@@ -5960,82 +6293,218 @@ mod tests {
             volume: 0.5,
             ..Default::default()
         };
-        popup.set_apps(super::model(vec![firefox.clone()]));
+        popup.set_apps(super::model(vec![firefox]));
         popup.set_apps_more(2);
         let events = Rc::new(RefCell::new(Vec::<String>::new()));
-        let e = events.clone();
-        popup.on_app_mute_clicked(move |id| e.borrow_mut().push(format!("mute {id}")));
-        let e = events.clone();
-        popup.on_app_volume_moved(move |id, v| e.borrow_mut().push(format!("volume {id} {v:.2}")));
-        let e = events.clone();
-        popup.on_apps_more_clicked(move || e.borrow_mut().push("more".into()));
+        macro_rules! note {
+            ($on:ident, || $text:expr) => {{
+                let e = events.clone();
+                popup.$on(move || e.borrow_mut().push($text));
+            }};
+            ($on:ident, |$($arg:ident),*| $text:expr) => {{
+                let e = events.clone();
+                popup.$on(move |$($arg),*| e.borrow_mut().push($text));
+            }};
+        }
+        note!(on_tile_switched, |id| format!("tile {id}"));
+        note!(on_page_shown, |page| format!("page {page}"));
+        note!(on_row_button, |id| format!("button {id}"));
+        note!(on_row_opened, |id| format!("open {id}"));
+        note!(on_bt_switched, || "bluetooth".to_owned());
+        note!(on_volume_moved, |v| format!("volume {v:.2}"));
+        note!(on_output_picked, |id| format!("output {id}"));
+        note!(on_input_picked, |id| format!("input {id}"));
+        note!(on_mic_volume_moved, |v| format!("mic {v:.2}"));
+        note!(on_app_mute_clicked, |id| format!("mute {id}"));
+        note!(on_app_volume_moved, |id, v| format!("volume {id} {v:.2}"));
+        note!(on_apps_more_clicked, || "more".to_owned());
+        note!(on_settings_page, |page| format!("settings {page}"));
+        note!(on_password_accepted, |id| format!("password {id}"));
+        note!(on_password_cancelled, || "password cancelled".to_owned());
+        note!(on_dismissed, || "dismissed".to_owned());
+        popup.window().set_size(LogicalSize::new(380.0, 700.0));
         popup.show().unwrap();
-        let find = |label: &str, role: AccessibleRole| {
-            ElementHandle::find_by_accessible_label(&popup, label)
-                .find(|e| e.accessible_role() == Some(role))
-                .expect(label)
-        };
-        find("Mute Firefox", AccessibleRole::Button).invoke_accessible_default_action();
-        find("Firefox volume", AccessibleRole::Slider).invoke_accessible_increment_action();
-        find("2 more on the Sound page", AccessibleRole::Button).invoke_accessible_default_action();
-        assert_eq!(*events.borrow(), ["mute 7", "volume 7 0.55", "more"]);
-        // Muted, its button says it unmutes.
-        popup.set_apps(super::model(vec![SoundApp { muted: true, ..firefox }]));
-        find("Unmute Firefox", AccessibleRole::Button);
+        (popup, events)
     }
 
-    /// The quick popup opens as tall as what it shows (fit-height), so nothing is left to scroll
-    /// to; its size isn't fixed, so a taller window moves the rows at the bottom down with it.
+    fn quick_find(popup: &super::QuickWindow, label: &str, role: AccessibleRole) -> ElementHandle {
+        ElementHandle::find_by_accessible_label(popup, label)
+            .find(|e| e.accessible_role() == Some(role) && e.computed_opacity() > 0.5)
+            .unwrap_or_else(|| panic!("{label}"))
+    }
+
+    /// A press on the middle of an element, away from a row's button.
+    fn quick_press(popup: &super::QuickWindow, e: &ElementHandle) {
+        let (at, size) = (e.absolute_position(), e.size());
+        let position = LogicalPosition::new(at.x + 60.0_f32.min(size.width / 2.0), at.y + size.height / 2.0);
+        popup.window().dispatch_event(WindowEvent::PointerMoved { position });
+        popup.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+        popup.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+        quick_settle();
+    }
+
+    fn quick_key(popup: &super::QuickWindow, key: slint::platform::Key) {
+        let text = slint::SharedString::from(key);
+        popup.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        popup.window().dispatch_event(WindowEvent::KeyReleased { text });
+        quick_settle();
+    }
+
+    /// Past the page's slide: the page shown is opaque, the others faded out.
+    fn quick_settle() {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(250));
+    }
+
+    fn quick_open(popup: &super::QuickWindow, page: &str) {
+        popup.invoke_open(page.into());
+        quick_settle();
+    }
+
+    /// The overview (D-106): a click on a tile switches it, its › opens its page, ‹ and Esc come
+    /// back, and Esc on the overview closes the popup. Night light and Airplane mode have no ›.
     #[test]
-    fn the_quick_popup_fits_what_it_shows_and_follows_its_window() {
-        use super::{QuickRow, QuickWindow, SoundApp};
-        i_slint_backend_testing::init_no_event_loop();
-        let popup = QuickWindow::new().unwrap();
-        let row = |id: &str, name: &str, meta: &str, button: &str| QuickRow {
-            id: id.into(),
-            name: name.into(),
-            meta: meta.into(),
-            icon: "vpn".into(),
-            active: button == "Disconnect",
-            button: button.into(),
-            ..Default::default()
-        };
-        // What the owner's popup showed (build #39): Wi-Fi off, a VPN, a controller, two apps.
-        popup.set_wifi_available(true);
-        popup.set_wifi_status("Off".into());
-        popup.set_vpns(super::model(vec![row("conn:w", "wg0", "Connected · WireGuard", "Disconnect")]));
-        popup.set_bt_available(true);
-        popup.set_bt_on(true);
-        popup.set_devices(super::model(vec![row("bt:/x", "Xbox Wireless Controller", "Game controller", "Connect")]));
-        popup.set_sound_available(true);
-        popup.set_volume(1.0);
-        let app =
-            |id: &str, name: &str| SoundApp { id: id.into(), name: name.into(), volume: 0.5, ..Default::default() };
-        popup.set_apps(super::model(vec![app("1", "Spotify"), app("2", "Zen")]));
-        popup.set_night_available(true);
-        popup.set_night_line("On until 07:59 · 5900 K".into());
-        // Measured once shown, as toggle_quick does: Slint makes the rows as it shows the window.
-        popup.show().unwrap();
-        let fit = popup.get_fit_height();
-        assert!(fit > 600.0, "{fit}: more than the old fixed height");
-        popup.window().set_size(LogicalSize::new(380.0, fit));
-        let find = |label: &str, role: AccessibleRole| {
-            ElementHandle::find_by_accessible_label(&popup, label)
-                .find(|e| e.accessible_role() == Some(role))
-                .expect(label)
-        };
+    fn the_quick_popups_tiles_switch_and_lead_to_pages() {
+        let (popup, events) = quick_popup();
+        quick_press(&popup, &quick_find(&popup, "Wi-Fi", AccessibleRole::Switch));
+        quick_press(&popup, &quick_find(&popup, "Airplane mode", AccessibleRole::Switch));
+        assert!(
+            ElementHandle::find_by_accessible_label(&popup, "Night light details")
+                .all(|e| e.accessible_enabled() == Some(false))
+        );
+        quick_press(&popup, &quick_find(&popup, "Wi-Fi details", AccessibleRole::Button));
+        assert_eq!(popup.get_page(), "wifi");
+        // The Wi-Fi page: a click on a network connects it; on the connected one, opens Lituus.
+        quick_press(&popup, &quick_find(&popup, "Aster Café, WPA2", AccessibleRole::ListItem));
+        quick_press(&popup, &quick_find(&popup, "Lumen Home, Connected", AccessibleRole::ListItem));
+        quick_press(&popup, &quick_find(&popup, "Network settings", AccessibleRole::Button));
+        quick_press(&popup, &quick_find(&popup, "Back", AccessibleRole::Button));
+        assert_eq!(popup.get_page(), "overview");
+        // Bluetooth: connected and paired under their names, and Esc back.
+        quick_press(&popup, &quick_find(&popup, "Bluetooth details", AccessibleRole::Button));
+        assert!(
+            quick_find(&popup, "Connected", AccessibleRole::Text).absolute_position().y
+                < quick_find(&popup, "Paired", AccessibleRole::Text).absolute_position().y
+        );
+        quick_press(&popup, &quick_find(&popup, "Xbox, WPA2", AccessibleRole::ListItem));
+        quick_find(&popup, "Bluetooth", AccessibleRole::Switch).invoke_accessible_default_action();
+        quick_key(&popup, slint::platform::Key::Escape);
+        assert_eq!(popup.get_page(), "overview");
+        // The volume's › is Sound's; Alt+← comes back too.
+        quick_press(&popup, &quick_find(&popup, "Sound details", AccessibleRole::Button));
+        assert_eq!(popup.get_page(), "sound");
+        let alt = slint::SharedString::from(slint::platform::Key::Alt);
+        popup.window().dispatch_event(WindowEvent::KeyPressed { text: alt.clone() });
+        quick_key(&popup, slint::platform::Key::LeftArrow);
+        popup.window().dispatch_event(WindowEvent::KeyReleased { text: alt });
+        assert_eq!(popup.get_page(), "overview");
+        quick_key(&popup, slint::platform::Key::Escape);
+        assert_eq!(
+            *events.borrow(),
+            [
+                "tile wifi",
+                "tile airplane",
+                "page wifi",
+                "button wifi:b",
+                "open wifi:a",
+                "settings wifi",
+                "page overview",
+                "page bluetooth",
+                "button bt:/x",
+                "bluetooth",
+                "page overview",
+                "page sound",
+                "page overview",
+                "dismissed"
+            ]
+        );
+    }
+
+    /// The Sound and Microphone pages: the volume, the outputs (a click picks one), the apps (their
+    /// icon mutes them, the rest are a link to Lituus); the microphone's level and inputs.
+    #[test]
+    fn the_quick_popups_sound_and_microphone_pages() {
+        let (popup, events) = quick_popup();
+        quick_open(&popup, "sound");
+        quick_find(&popup, "Volume", AccessibleRole::Slider).invoke_accessible_increment_action();
+        quick_press(&popup, &quick_find(&popup, "Sony WH-1000XM5, Built in", AccessibleRole::ListItem));
+        quick_find(&popup, "Mute Firefox", AccessibleRole::Button).invoke_accessible_default_action();
+        quick_find(&popup, "Firefox volume", AccessibleRole::Slider).invoke_accessible_increment_action();
+        quick_find(&popup, "2 more in Lituus", AccessibleRole::Button).invoke_accessible_default_action();
+        quick_open(&popup, "microphone");
+        quick_find(&popup, "the microphone", AccessibleRole::Slider).invoke_accessible_increment_action();
+        quick_press(&popup, &quick_find(&popup, "Blue Yeti, Built in", AccessibleRole::ListItem));
+        quick_press(&popup, &quick_find(&popup, "Sound settings", AccessibleRole::Button));
+        assert_eq!(
+            *events.borrow(),
+            [
+                "page sound",
+                "volume 0.55",
+                "output 1",
+                "mute 7",
+                "volume 7 0.55",
+                "more",
+                "page microphone",
+                "mic 0.55",
+                "input 1",
+                "settings sound"
+            ]
+        );
+    }
+
+    /// A secured network asks for its password in its row (D-107): Enter connects with it, Esc
+    /// takes the question back (a second Esc goes back to the overview), and a wrong one says so.
+    #[test]
+    fn the_quick_popup_asks_for_a_password_in_the_row() {
+        let (popup, events) = quick_popup();
+        quick_open(&popup, "wifi");
+        let without = popup.get_fit_height();
+        popup.set_password_row("wifi:b".into());
+        quick_settle();
+        let field = quick_find(&popup, "Password for Aster Café", AccessibleRole::TextInput);
+        assert!(field.computed_opacity() > 0.5);
+        // The page grows by the row's field and buttons, and the popup with it (fit-changed).
+        let with = popup.get_fit_height();
+        assert!(with > without + 60.0, "{without} -> {with}");
+        // Nothing typed: Connect waits.
+        quick_key(&popup, slint::platform::Key::Return);
+        popup.set_password("hunter22".into());
+        quick_key(&popup, slint::platform::Key::Return);
+        popup.set_password_wrong(true);
+        quick_find(&popup, "The password is wrong. Try again.", AccessibleRole::Text);
+        quick_key(&popup, slint::platform::Key::Escape);
+        popup.set_password_row("".into());
+        quick_key(&popup, slint::platform::Key::Escape);
+        assert_eq!(popup.get_page(), "overview");
+        assert_eq!(*events.borrow(), ["page wifi", "password wifi:b", "password cancelled", "page overview"]);
+    }
+
+    /// The popup takes each page's height (fit-height): what it shows, and nothing to scroll to;
+    /// its size isn't fixed, so a taller window moves what's at the bottom down with it.
+    #[test]
+    fn the_quick_popup_fits_each_page_and_follows_its_window() {
+        let (popup, _) = quick_popup();
         let bottom = |e: &ElementHandle| e.absolute_position().y + e.size().height;
-        // The last row of the lists ends above the volume: nothing below it to scroll to.
-        let controller = find("Xbox Wireless Controller, Game controller", AccessibleRole::ListItem);
-        let volume = find("Volume", AccessibleRole::Text);
-        assert!(bottom(&controller) <= volume.absolute_position().y, "the lists don't scroll");
-        let open = find("Open Lituus", AccessibleRole::Button);
-        let before = bottom(&open);
-        assert!(before <= fit, "{before} in {fit}");
-        // Resized taller, the buttons stay at the bottom.
-        popup.window().set_size(LogicalSize::new(380.0, fit + 200.0));
-        let after = bottom(&find("Open Lituus", AccessibleRole::Button));
-        assert!((after - before - 200.0).abs() < 1.0, "{before} -> {after}");
+        let overview = popup.get_fit_height();
+        popup.window().set_size(LogicalSize::new(380.0, overview));
+        let open = bottom(&quick_find(&popup, "Open Lituus", AccessibleRole::Button));
+        assert!(open <= overview && open > overview - 30.0, "{open} in {overview}");
+        popup.window().set_size(LogicalSize::new(380.0, overview + 200.0));
+        let after = bottom(&quick_find(&popup, "Open Lituus", AccessibleRole::Button));
+        assert!((after - open - 200.0).abs() < 1.0, "{open} -> {after}");
+        // Each page its own height: VPN's one row is shorter than Sound's lists.
+        quick_open(&popup, "vpn");
+        let vpn = popup.get_fit_height();
+        quick_open(&popup, "sound");
+        let sound = popup.get_fit_height();
+        assert!(vpn < sound, "{vpn} vs {sound}");
+        popup.window().set_size(LogicalSize::new(380.0, sound));
+        let settings = bottom(&quick_find(&popup, "Sound settings", AccessibleRole::Button));
+        let more = bottom(&quick_find(&popup, "2 more in Lituus", AccessibleRole::Button));
+        assert!(more < settings && settings <= sound, "{more}, {settings} in {sound}");
+        // Its page's height within the room: no band under a short page, a floor for the room.
+        assert_eq!(super::quick_height(240.0, 800.0), 240.0);
+        assert_eq!(super::quick_height(900.0, 800.0), 800.0);
+        assert_eq!(super::quick_height(900.0, 120.0), 300.0);
     }
 
     /// The views of a page are tabs, top right in its hero, and a card's views are tabs too; a
@@ -6825,7 +7294,9 @@ mod tests {
                 ..Default::default()
             });
         });
-        super::toggle_quick(&window);
+        super::toggle_quick(&window, "sound");
+        // Past the page's slide.
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(250));
         let popup = super::QUICK.with(|q| q.borrow().as_ref().map(|p| p.clone_strong())).expect("the popup");
         let got = Rc::new(RefCell::new(Vec::<f32>::new()));
         let (g, w) = (got.clone(), window.as_weak());

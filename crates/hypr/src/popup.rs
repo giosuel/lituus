@@ -58,6 +58,18 @@ impl QuickPlace {
         (monitor_height - t - b - 2 * self.gap.max(0)).max(0)
     }
 
+    /// How far to move the popup down (up, when negative) after it went from `old` to `new`
+    /// logical pixels tall, `at_y` being its top from the monitor's top: Hyprland keeps a floating
+    /// window's top edge when the window changes its own size, so a popup above a bar at the
+    /// bottom (or in the corner by it) would grow over the bar. That one keeps its bottom edge.
+    pub fn shift_after_resize(&self, at_y: i32, old: i32, new: i32, monitor_height: i32) -> i32 {
+        let [_, t, _, b] = self.reserved.map(|v| v.max(0));
+        let g = self.gap.max(0);
+        let on_the_bottom = (at_y + old - (monitor_height - b - g)).abs() <= 2;
+        let on_the_top = (at_y - (t + g)).abs() <= 2;
+        if on_the_bottom && !on_the_top { old - new } else { 0 }
+    }
+
     /// The rule for Hyprland 0.55 and later, for `hyprctl eval`: floating, on every workspace,
     /// where [`QuickPlace::position`] says.
     pub fn lua_rule(&self, class: &str, title: &str) -> String {
@@ -253,6 +265,23 @@ mod tests {
             r#"hl.window_rule({ name = "lituus-quick", match = { class = "^(ch\\.giosuel\\.Lituus)$", title = "^(Lituus quick)$" }, float = true, pin = true, move = { "(("#
         ));
         assert!(rule.ends_with(" } })"), "{rule}");
+    }
+
+    #[test]
+    fn a_popup_above_a_bottom_bar_keeps_its_bottom_edge() {
+        // Under a bar at the top: it grows downwards, as Hyprland does it.
+        let top = QuickPlace { reserved: [0, 40, 0, 0], gap: 10 };
+        assert_eq!(top.shift_after_resize(50, 600, 400, 1440), 0);
+        // Above a bar at the bottom (1440 - 36 - 10 = 1394 is its bottom edge): it moves up as
+        // it grows, and down as it shrinks.
+        let bottom = QuickPlace { reserved: [0, 0, 0, 36], gap: 10 };
+        assert_eq!(bottom.shift_after_resize(794, 600, 700, 1440), -100);
+        assert_eq!(bottom.shift_after_resize(794, 600, 400, 1440), 200);
+        // As tall as the screen allows: both edges at the limits; it stays where it is.
+        assert_eq!(bottom.shift_after_resize(10, 1384, 1000, 1440), 0);
+        // Next to a bar at the side, centred on the pointer: not on the bottom.
+        let side = QuickPlace { reserved: [48, 0, 0, 0], gap: 10 };
+        assert_eq!(side.shift_after_resize(300, 600, 400, 1440), 0);
     }
 
     #[test]

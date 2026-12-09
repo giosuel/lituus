@@ -35,9 +35,25 @@ python=${LITUUS_PYTHON:-python3}
 R=$(mktemp -d /tmp/lss.XXXXXX)
 pids=()
 cups=""
-killtree() { local c; for c in $(ps -o pid= --ppid "$1" 2>/dev/null); do killtree "$c"; done; kill "$1" 2>/dev/null || true; }
+# A process and everything under it, deepest first.
+tree() { local c; for c in $(ps -o pid= --ppid "$1" 2>/dev/null); do tree "$c"; done; echo "$1"; }
+# Ends a process and everything under it, and waits until they're gone (5 s at most, then
+# SIGKILL): Lituus has to quit while its display is still there, since an X11 client whose
+# display goes away can hang in exit() and outlive the script.
+killtree() {
+  local all
+  all=$(tree "$1" | paste -sd,)
+  kill ${all//,/ } 2>/dev/null || true
+  for _ in $(seq 50); do
+    ps -o stat= -p "$all" 2>/dev/null | grep -qv '^Z' || return 0
+    sleep 0.1
+  done
+  kill -9 ${all//,/ } 2>/dev/null || true
+}
 cleanup() {
-  for p in "${pids[@]}"; do killtree "$p"; done
+  # The newest first: Lituus, then what it uses, Xvfb last.
+  local i
+  for ((i = ${#pids[@]} - 1; i >= 0; i--)); do killtree "${pids[i]}"; done
   [ -n "$cups" ] && "$repo/scripts/cups-test.sh" down "$cups" >/dev/null 2>&1
   rm -rf "${R:?}"
 }
@@ -437,15 +453,28 @@ shots() {
       x type --delay 30 -- "dark"
       sleep 1.2
       ;;
-    quick)
-      # The quick popup, as `lituus --quick` from a keybind or the bar shows it.
-      env DBUS_SESSION_BUS_ADDRESS="unix:path=$R/bus" DISPLAY="$D" HOME="$home" XDG_RUNTIME_DIR="$run" "$bin" --quick >>"$R/log" 2>&1 || true
+    quick | quick-*)
+      # The quick popup, as `lituus --quick` from a keybind or the bar shows it: quick is its
+      # overview, quick-wifi (and -vpn, -bluetooth, -sound, -microphone) a page of it, and
+      # quick-wifi-password the Wi-Fi page asking for Aster Café's password in its row.
+      local page="${1#quick}"
+      page="${page#-}"
+      page="${page%-password}"
+      env DBUS_SESSION_BUS_ADDRESS="unix:path=$R/bus" DISPLAY="$D" HOME="$home" XDG_RUNTIME_DIR="$run" "$bin" --quick $page >>"$R/log" 2>&1 || true
       sleep 2.5
       local q
       q=$(DISPLAY=$D xdotool search --name '^Lituus quick$' | head -1)
-      DISPLAY=$D import -window "$q" "$out/quick.png"
-      echo "$out/quick.png"
-      env DBUS_SESSION_BUS_ADDRESS="unix:path=$R/bus" DISPLAY="$D" HOME="$home" XDG_RUNTIME_DIR="$run" "$bin" --quick >>"$R/log" 2>&1 || true
+      if [ "$1" = quick-wifi-password ]; then
+        # Aster Café's Connect, the second network (at SCALE 2).
+        x mousemove --window "$q" 632 264 click 1
+        sleep 1.2
+        x mousemove --window "$q" 10 10
+        sleep 0.5
+      fi
+      DISPLAY=$D import -window "$q" "$out/$1.png"
+      echo "$out/$1.png"
+      env DBUS_SESSION_BUS_ADDRESS="unix:path=$R/bus" DISPLAY="$D" HOME="$home" XDG_RUNTIME_DIR="$run" "$bin" --quick $page >>"$R/log" 2>&1 || true
+      sleep 0.5
       return 0
       ;;
     *) echo "no screenshot called $1" >&2; return 1 ;;
