@@ -425,6 +425,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let power = &mut app.borrow_mut().power;
             power::read_files(power, &config);
             power::rewrite_stale_binds(power, &setup::file(), setup::command());
+            power::rewrite_stale_idle(power);
         });
         login::rewrite_stale(&setup::file(), setup::command());
         login::refresh(&window.as_weak());

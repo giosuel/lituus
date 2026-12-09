@@ -39,6 +39,8 @@ pub struct State {
     pub lockers: Vec<String>,
     /// Hyprland runs and its config doesn't load Lituus's file, where the binds go.
     pub not_loaded: bool,
+    /// Hyprland's config is hyprland.lua: hypridle.conf turns the screens off with Lua (T-169).
+    pub lua: bool,
     /// The lid and the power button, as chosen here (config.toml's [power]); empty: not chosen,
     /// so logind's own handling is shown and no bind is written.
     pub lid_battery: String,
@@ -105,6 +107,7 @@ pub fn read_files(state: &mut State, config: &crate::config::Config) {
     state.lid_external = config.power.lid_external.clone();
     state.power_key = config.power.power_key.clone();
     state.not_loaded = crate::setup::not_loaded();
+    state.lua = crate::setup::file().lua;
 }
 
 /// What a read of hypridle.conf says: whose it is (`lituus_fs::owner`), and its settings. One
@@ -353,11 +356,23 @@ fn write_idle(state: &mut State, idle: Idle) {
     save_idle(state, idle);
 }
 
+/// Lituus's hypridle.conf turns the screens off in the other language than Hyprland's config has
+/// now (written before the move to hyprland.lua, or by a Lituus before T-169), so they'd stay on:
+/// written again with the same settings. Whether it was.
+pub fn rewrite_stale_idle(state: &mut State) -> bool {
+    let Ok(text) = std::fs::read_to_string(idle_path()) else { return false };
+    if state.idle_owner != Owner::Ours || !hypridle::for_the_other_config(&text, state.lua) {
+        return false;
+    }
+    save_idle(state, state.idle.clone());
+    state.error.is_none()
+}
+
 /// Writes hypridle.conf over what's there: `write_idle` and Set up…'s takeover (after its copy)
 /// decide that it may.
 fn save_idle(state: &mut State, idle: Idle) {
     let path = idle_path();
-    let text = hypridle::write(&lockable(&state.lockers, idle), state.backlight);
+    let text = hypridle::write(&lockable(&state.lockers, idle), state.backlight, state.lua);
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -1149,7 +1164,7 @@ mod tests {
         state.snapshot.as_mut().unwrap().logind.as_mut().unwrap().lid = "lock".into();
         assert_eq!(view(&state).lid_battery, 1);
         // What's written has no lock at all.
-        let text = hypridle::write(&lockable(&state.lockers, idle.clone()), true);
+        let text = hypridle::write(&lockable(&state.lockers, idle.clone()), true, false);
         assert!(!text.contains("lock"), "{text}");
         // A lock screen installed: Lock again, with it.
         state.lockers = vec!["swaylock".into()];
@@ -1160,7 +1175,7 @@ mod tests {
             (v.lock_text.as_str(), v.lock_with.as_str(), v.lid_options.row_count()),
             ("After 5 min", "With swaylock", 3)
         );
-        let text = hypridle::write(&lockable(&state.lockers, idle.clone()), true);
+        let text = hypridle::write(&lockable(&state.lockers, idle.clone()), true, false);
         assert!(text.contains("lock_cmd = pidof swaylock || swaylock"), "{text}");
         // Someone else's file isn't said to be unable to lock, nor is a file with its own lock_cmd.
         let theirs = State { idle, idle_owner: Owner::Theirs, ..State::default() };
