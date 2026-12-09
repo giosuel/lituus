@@ -12,9 +12,9 @@
 [![License: AGPL-3.0](https://img.shields.io/github/license/giosuel/lituus?style=flat-square&color=3e63dd)](LICENSE)
 [![Powered by Rust](https://img.shields.io/badge/powered_by-Rust-dea584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![Slint](https://img.shields.io/badge/UI-Slint-2379f4?style=flat-square)](https://slint.dev)
-[![Hyprland ready](https://img.shields.io/badge/Hyprland-ready-58e1ff?style=flat-square&logo=hyprland&logoColor=white)](https://lituus.giosuel.io/guide/hyprland/)
+[![Hyprland ready](https://img.shields.io/badge/Hyprland-ready-58e1ff?style=flat-square&logo=hyprland&logoColor=white)](https://lituus.app/guide/hyprland/)
 
-[**Website**](https://lituus.giosuel.io/) · [**Install**](#install) · [**Guide**](https://lituus.giosuel.io/guide/window/) · [**Releases**](https://github.com/giosuel/lituus/releases)
+[**Website**](https://lituus.app/) · [**Install**](#install) · [**Guide**](https://lituus.app/guide/window/) · [**Releases**](https://github.com/giosuel/lituus/releases)
 
 <img src="website/src/assets/screenshots/network.png" alt="Lituus on its Wi-Fi page: the sidebar with its pages, the network you're on, the networks in range, and the details of the connected one" width="880">
 
@@ -33,29 +33,29 @@ alongside it, and it keeps its Hyprland settings in a file of its own, never in 
 
 <table>
 <tr>
-<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/network/">Network</a></b><br>Wi-Fi, wired and VPNs: WireGuard, OpenVPN, Cisco AnyConnect with web sign-in, a hotspot, and an editor for every setting.</td>
-<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/bluetooth/">Bluetooth</a></b><br>Pairing, batteries, headset audio, sending and receiving files, and a phone's internet.</td>
-<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/sound/">Sound</a></b><br>Outputs and inputs, a volume per app and where it plays, and sound cards' profiles.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.app/guide/network/">Network</a></b><br>Wi-Fi, wired and VPNs: WireGuard, OpenVPN, Cisco AnyConnect with web sign-in, a hotspot, and an editor for every setting.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.app/guide/bluetooth/">Bluetooth</a></b><br>Pairing, batteries, headset audio, sending and receiving files, and a phone's internet.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.app/guide/sound/">Sound</a></b><br>Outputs and inputs, a volume per app and where it plays, and sound cards' profiles.</td>
 </tr>
 <tr>
-<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/displays/">Displays</a></b><br>Drag monitors into place; modes, scale, HDR and VRR that go back by themselves unless you keep them; workspaces and profiles.</td>
-<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/input/">Input</a></b><br>Keyboard layouts, Compose and key repeat; mice and touchpads; Hyprland's shortcuts in words.</td>
-<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/power/">Power</a></b><br>The power profile, the battery's health and charge limit, idle times with hypridle, the lid and the power button.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.app/guide/displays/">Displays</a></b><br>Drag monitors into place; modes, scale, HDR and VRR that go back by themselves unless you keep them; workspaces and profiles.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.app/guide/input/">Input</a></b><br>Keyboard layouts, Compose and key repeat; mice and touchpads; Hyprland's shortcuts in words.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.app/guide/power/">Power</a></b><br>The power profile, the battery's health and charge limit, idle times with hypridle, the lid and the power button.</td>
 </tr>
 <tr>
-<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/printers/">Printers</a></b><br>CUPS's printers and queues, their default options, and printers found on the network added in one click.</td>
-<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/appearance/">Appearance</a></b><br>Your apps' style, dark or light, their theme, icons, cursor and fonts.</td>
-<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/wallpaper/">Wallpaper</a></b><br>Pictures on each monitor with awww or hyprpaper, favourites, a slideshow and a command after each change.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.app/guide/printers/">Printers</a></b><br>CUPS's printers and queues, their default options, and printers found on the network added in one click.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.app/guide/appearance/">Appearance</a></b><br>Your apps' style, dark or light, their theme, icons, cursor and fonts.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.app/guide/wallpaper/">Wallpaper</a></b><br>Pictures on each monitor with awww or hyprpaper, favourites, a slideshow and a command after each change.</td>
 </tr>
 <tr>
-<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/night-light/">Night light</a></b><br>Warmer screens from sunset to sunrise, at set times or all the time, with hyprsunset.</td>
-<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/apps/">Apps</a> and <a href="https://lituus.giosuel.io/guide/default-apps/">default apps</a></b><br>What your launcher shows and how each app starts; which app opens links, files and the terminal.</td>
-<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/system/">System</a></b><br>Hardware, storage and distribution, package updates for pacman, the AUR, DNF, APT and more, and the computer's name.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.app/guide/night-light/">Night light</a></b><br>Warmer screens from sunset to sunrise, at set times or all the time, with hyprsunset.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.app/guide/apps/">Apps</a> and <a href="https://lituus.app/guide/default-apps/">default apps</a></b><br>What your launcher shows and how each app starts; which app opens links, files and the terminal.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.app/guide/system/">System</a></b><br>Hardware, storage and distribution, package updates for pacman, the AUR, DNF, APT and more, and the computer's name.</td>
 </tr>
 <tr>
-<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/date-language/">Date & language</a></b><br>The time zone, the time from the internet or by hand, the language and formats.</td>
-<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/accessibility/">Accessibility</a></b><br>Larger text, high contrast, less motion, Hyprland's zoom and the Orca screen reader.</td>
-<td width="33%" valign="top"><b><a href="https://lituus.giosuel.io/guide/window/">Made for tiling desktops</a></b><br><kbd>Ctrl</kbd> <kbd>K</kbd> finds any page, setting or action; a tray icon with a quick popup; colours from your wallpaper.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.app/guide/date-language/">Date & language</a></b><br>The time zone, the time from the internet or by hand, the language and formats.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.app/guide/accessibility/">Accessibility</a></b><br>Larger text, high contrast, less motion, Hyprland's zoom and the Orca screen reader.</td>
+<td width="33%" valign="top"><b><a href="https://lituus.app/guide/window/">Made for tiling desktops</a></b><br><kbd>Ctrl</kbd> <kbd>K</kbd> finds any page, setting or action; a tray icon with a quick popup; colours from your wallpaper.</td>
 </tr>
 </table>
 
@@ -74,12 +74,12 @@ alongside it, and it keeps its Hyprland settings in a file of its own, never in 
 </tr>
 </table>
 
-Every page is in the [guide](https://lituus.giosuel.io/guide/window/), with what it changes and
+Every page is in the [guide](https://lituus.app/guide/window/), with what it changes and
 where.
 
 ## Install
 
-- **Any distribution**: `curl -fsSL https://lituus.giosuel.io/install.sh | sh` installs the
+- **Any distribution**: `curl -fsSL https://lituus.app/install.sh | sh` installs the
   latest AppImage for you alone, with `lituus` in `~/.local/bin` and in your app launcher. Run it
   again to update.
 - **Arch Linux**: `paru -S lituus-bin` (prebuilt) or `paru -S lituus` (from source), from the AUR.
@@ -90,7 +90,7 @@ where.
 
 Every package is for x86-64 and ARM64 (the Flatpak for x86-64). Lituus needs NetworkManager; what
 each page needs besides (BlueZ, PipeWire, Hyprland, CUPS, hypridle, …) and the exact commands are on
-the website's [Installing](https://lituus.giosuel.io/install/) page. To build it yourself, with
+the website's [Installing](https://lituus.app/install/) page. To build it yourself, with
 [Rust](https://rustup.rs) and fontconfig's development files:
 
 ```sh
@@ -118,7 +118,7 @@ zoom, <kbd>Super</kbd> <kbd>Alt</kbd> <kbd>S</kbd> turns the screen reader on an
 off on Accessibility if you use those keys yourself. Lituus places the quick popup under the tray
 icon itself. The window rule that floats the window, and the same for `hyprland.conf` (with the
 popup's rules), are in [`extras/`](extras/) and on the website's
-[Hyprland](https://lituus.giosuel.io/guide/hyprland/) page.
+[Hyprland](https://lituus.app/guide/hyprland/) page.
 
 ## Development
 
@@ -130,7 +130,7 @@ runs every test, including those against mock NetworkManager and BlueZ services 
 PipeWire, and
 `scripts/mock-nm.sh target/debug/lituus` runs the app against the mocks. The crates, CI, the
 two-week rule for dependencies, versions, releasing and the screenshots are on the website's
-[Development](https://lituus.giosuel.io/development/) page.
+[Development](https://lituus.app/development/) page.
 
 ## License
 

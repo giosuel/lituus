@@ -3,7 +3,7 @@
 // time. Served at the root of its own domain, so BASE is '/'.
 import { execFileSync } from 'node:child_process';
 
-export const SITE = 'https://lituus.giosuel.io';
+export const SITE = 'https://lituus.app';
 export const BASE = '/';
 
 let latest;

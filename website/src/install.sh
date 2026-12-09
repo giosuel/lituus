@@ -1,11 +1,12 @@
 #!/bin/sh
 # Installs Lituus's AppImage for you alone, without root:
 #
-#   curl -fsSL https://lituus.giosuel.io/install.sh | sh
+#   curl -fsSL https://lituus.app/install.sh | sh
 #
 # The AppImage goes to ~/.local/share/lituus/Lituus.AppImage, with ~/.local/bin/lituus a link to
-# it, and a launcher entry and its icon in ~/.local/share. Run it again to update. The website fills in the latest release's version when it's built
-# (src/pages/install.sh.js); the download is checked against the release's SHA256SUMS.
+# it, and a launcher entry and its icon in ~/.local/share. Run it again to update. The website
+# fills in the latest release's version when it's built (src/pages/install.sh.js); the download
+# is checked against the release's SHA256SUMS.
 #
 # Everything is in main, called on the last line, so a download cut short runs nothing.
 
@@ -146,7 +147,7 @@ main() {
     say "Lituus is running: quit it from its tray icon and start it again to use $version."
   elif ! $was_installed; then
     say ""
-    say "Next, give it a window rule and its keys: https://lituus.giosuel.io/quick-start/"
+    say "Next, give it a window rule and its keys: https://lituus.app/quick-start/"
   fi
 }
 

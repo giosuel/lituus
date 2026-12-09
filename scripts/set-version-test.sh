@@ -19,7 +19,7 @@ notes='Lituus 1.2.3: *one* look
 
 ## Fixes
 
-A paragraph with 2 * 3 * 4 and a <https://lituus.giosuel.io> link
+A paragraph with 2 * 3 * 4 and a <https://lituus.app> link
 on two lines.
 
 ---'
@@ -37,7 +37,7 @@ expected='    <release version="1.2.3" date="DATE">
           <li>second</li>
         </ol>
         <p>Fixes</p>
-        <p>A paragraph with 2 * 3 * 4 and a https://lituus.giosuel.io link on two lines.</p>
+        <p>A paragraph with 2 * 3 * 4 and a https://lituus.app link on two lines.</p>
       </description>
     </release>'
 

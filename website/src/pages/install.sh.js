@@ -1,4 +1,4 @@
-// https://lituus.giosuel.io/install.sh: src/install.sh, with the latest release's version filled
+// https://lituus.app/install.sh: src/install.sh, with the latest release's version filled
 // in at build time (the website is built again after each release, see docs.yml).
 import script from '../install.sh?raw';
 import { latestVersion } from '../../site.config.mjs';
