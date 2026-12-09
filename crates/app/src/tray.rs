@@ -10,6 +10,7 @@ use ksni::blocking::TrayMethods;
 use ksni::menu::{CheckmarkItem, MenuItem, RadioGroup, RadioItem, StandardItem, SubMenu};
 
 use crate::quick::{NETWORKS, Quick};
+use crate::theme::Rgb;
 
 /// What the user did in the tray.
 #[derive(Clone, Debug, PartialEq)]
@@ -32,6 +33,8 @@ type Sink = Arc<dyn Fn(Event) + Send + Sync>;
 struct Tray {
     quick: Quick,
     sink: Sink,
+    /// The theme's accent, which the icon is painted in, and the icon in it.
+    accent: Option<Rgb>,
     pixmap: Vec<ksni::Icon>,
 }
 
@@ -48,17 +51,17 @@ impl ksni::Tray for Tray {
         ksni::Category::Hardware
     }
 
-    fn icon_name(&self) -> String {
-        self.quick.icon.name().into()
-    }
-
-    /// For icon themes without the network icons: the logo's tray outline.
+    /// Lituus's logo as a badge in the theme's accent, always (D-103, D-110), and no icon name:
+    /// the icon theme's symbolic network icons were drawn in the theme's grey for the desktop to
+    /// recolour, and Waybar's tray doesn't, so on a dark bar they were dark shapes. The connection
+    /// is in the tooltip and the menu.
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         self.pixmap.clone()
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
-        ksni::ToolTip { title: self.quick.status.clone(), ..Default::default() }
+        let (title, description) = tool_tip(&self.quick);
+        ksni::ToolTip { title, description, ..Default::default() }
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
@@ -92,6 +95,19 @@ fn check(label: &str, checked: bool, enabled: bool, event: Event) -> MenuItem<Tr
 
 fn info(label: &str) -> MenuItem<Tray> {
     StandardItem { label: label.into(), enabled: false, ..Default::default() }.into()
+}
+
+/// The tooltip: the Wi-Fi line, as at the top of the menu, then what else is on.
+fn tool_tip(q: &Quick) -> (String, String) {
+    let mut more = Vec::new();
+    if q.wired {
+        more.push("Wired: connected".to_owned());
+    }
+    more.extend(q.vpns.iter().filter(|v| v.connected).map(|v| format!("VPN: {}", v.name)));
+    if q.airplane {
+        more.push("Airplane mode".to_owned());
+    }
+    (q.status.clone(), more.join("\n"))
 }
 
 /// The menu as the mockup has it: status, Wi-Fi switch, networks (connected one selected), VPNs,
@@ -144,24 +160,35 @@ fn networks(list: &[crate::quick::QuickNetwork]) -> MenuItem<Tray> {
     .into()
 }
 
-/// The tray's handle: [`Handle::show`] updates it, and dropping it removes the icon.
+enum Update {
+    Quick(Quick),
+    Accent(Rgb),
+}
+
+/// The tray's handle: [`Handle::show`] and [`Handle::paint`] update it, and dropping it removes
+/// the icon.
 pub struct Handle {
-    updates: std::sync::mpsc::Sender<Quick>,
+    updates: std::sync::mpsc::Sender<Update>,
 }
 
 impl Handle {
     pub fn show(&self, quick: Quick) {
-        let _ = self.updates.send(quick);
+        let _ = self.updates.send(Update::Quick(quick));
+    }
+
+    /// The theme's accent changed: the icon follows it.
+    pub fn paint(&self, accent: Rgb) {
+        let _ = self.updates.send(Update::Accent(accent));
     }
 }
 
 /// Starts the tray on its own thread. `None` when no tray host (StatusNotifierWatcher) runs:
 /// then there's nothing to close the window to.
-pub fn spawn(quick: Quick, sink: impl Fn(Event) + Send + Sync + 'static) -> Option<Handle> {
+pub fn spawn(quick: Quick, accent: Option<Rgb>, sink: impl Fn(Event) + Send + Sync + 'static) -> Option<Handle> {
     let (started, ready) = std::sync::mpsc::channel();
-    let (updates, received) = std::sync::mpsc::channel::<Quick>();
+    let (updates, received) = std::sync::mpsc::channel::<Update>();
     std::thread::spawn(move || {
-        let tray = Tray { quick, sink: Arc::new(sink), pixmap: pixmap() };
+        let tray = Tray { quick, sink: Arc::new(sink), accent, pixmap: pixmap(accent) };
         // Registered by its unique bus name rather than org.kde.StatusNotifierItem-<pid>-<n>:
         // a Flatpak sandbox doesn't let it own that name, and hosts take either.
         let handle = match tray.disable_dbus_name(true).spawn() {
@@ -173,12 +200,25 @@ pub fn spawn(quick: Quick, sink: impl Fn(Event) + Send + Sync + 'static) -> Opti
             }
         };
         let _ = started.send(true);
-        while let Ok(mut quick) = received.recv() {
-            // Only the latest matters.
-            while let Ok(newer) = received.try_recv() {
-                quick = newer;
+        while let Ok(first) = received.recv() {
+            // Only the latest of each matters.
+            let (mut quick, mut accent) = (None, None);
+            for update in std::iter::once(first).chain(received.try_iter()) {
+                match update {
+                    Update::Quick(q) => quick = Some(q),
+                    Update::Accent(a) => accent = Some(a),
+                }
             }
-            if handle.update(|t| t.quick = quick).is_none() {
+            let updated = handle.update(|t| {
+                if let Some(q) = quick {
+                    t.quick = q;
+                }
+                if let Some(a) = accent.filter(|a| t.accent != Some(*a)) {
+                    t.accent = Some(a);
+                    t.pixmap = pixmap(Some(a));
+                }
+            });
+            if updated.is_none() {
                 return;
             }
         }
@@ -236,10 +276,18 @@ async fn hosts(conn: &zbus::Connection, appeared: impl Fn()) -> zbus::Result<()>
     Ok(())
 }
 
-/// The logo in one colour, the accent (generated by docs/assets/logo.py), at the sizes bars ask for.
-fn pixmap() -> Vec<ksni::Icon> {
+/// The colour `tray-logo.svg` is drawn in, which [`pixmap`] paints over.
+const TRAY_COLOUR: &str = "#5cc8b0";
+
+/// The tray icon at the sizes bars ask for: the badge (generated by docs/assets/logo.py), in the
+/// theme's accent, or as drawn before there's a theme.
+fn pixmap(accent: Option<Rgb>) -> Vec<ksni::Icon> {
     const SVG: &str = include_str!("tray-logo.svg");
-    let Ok(tree) = resvg::usvg::Tree::from_str(SVG, &resvg::usvg::Options::default()) else { return Vec::new() };
+    let svg = match accent {
+        Some(Rgb(r, g, b)) => SVG.replace(TRAY_COLOUR, &format!("#{r:02x}{g:02x}{b:02x}")),
+        None => SVG.to_owned(),
+    };
+    let Ok(tree) = resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()) else { return Vec::new() };
     [22u32, 32, 48]
         .into_iter()
         .filter_map(|size| {
@@ -304,6 +352,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_tooltip_says_what_is_on() {
+        let mut q = crate::quick::build(Some(&home()), false, &[]);
+        assert_eq!(tool_tip(&q), ("Wi-Fi: Lumen Home".to_owned(), String::new()));
+        q.wired = true;
+        q.airplane = true;
+        q.vpns.push(crate::quick::QuickVpn {
+            id: "conn:1".into(),
+            name: "Work".into(),
+            meta: String::new(),
+            on: true,
+            connected: true,
+        });
+        assert_eq!(tool_tip(&q).1, "Wired: connected\nVPN: Work\nAirplane mode");
+    }
+
     /// A bar that starts after Lituus, as at login: its watcher is noticed, so the tray icon can
     /// be shown then, not never (03-2).
     #[test]
@@ -343,14 +407,21 @@ mod tests {
     }
 
     #[test]
-    fn the_logo_renders_as_argb() {
-        let icons = pixmap();
-        assert_eq!(icons.iter().map(|i| i.width).collect::<Vec<_>>(), [22, 32, 48]);
-        let i = &icons[2];
-        assert_eq!(i.data.len(), 48 * 48 * 4);
-        // Inside the biggest tile, by its inner corner and away from the spiral: opaque accent, as
-        // A, R, G, B.
-        let at = (34 * 48 + 26) * 4;
-        assert_eq!(&i.data[at..at + 4], &[255, 0x5c, 0xc8, 0xb0]);
+    fn the_badge_renders_as_argb_in_the_accent_with_the_spiral_cut_out() {
+        assert_eq!(include_str!("tray-logo.svg").matches(TRAY_COLOUR).count(), 1, "one colour to paint over");
+        let argb = |icons: &[ksni::Icon], x: usize, y: usize| {
+            let i = &icons[2];
+            assert_eq!((i.width, i.data.len()), (48, 48 * 48 * 4));
+            let at = (y * 48 + x) * 4;
+            i.data[at..at + 4].to_vec()
+        };
+        let drawn = pixmap(None);
+        assert_eq!(drawn.iter().map(|i| i.width).collect::<Vec<_>>(), [22, 32, 48]);
+        // Above the spiral, in the middle: opaque, as A, R, G, B.
+        assert_eq!(argb(&drawn, 24, 6), [255, 0x5c, 0xc8, 0xb0]);
+        let painted = pixmap(Some(Rgb(0x12, 0x34, 0x56)));
+        assert_eq!(argb(&painted, 24, 6), [255, 0x12, 0x34, 0x56]);
+        // On the spiral's first arc: cut out, so the bar shows through.
+        assert_eq!(argb(&painted, 13, 20)[0], 0);
     }
 }

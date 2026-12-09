@@ -556,7 +556,8 @@ pub fn option_name(option: &str) -> String {
 /// "bool". Hyprland writes an empty string as "[[EMPTY]]".
 pub fn option_value(answer: &str) -> Option<Value> {
     let v: serde_json::Value = serde_json::from_str(answer).ok()?;
-    if let Some(s) = v.get("str").and_then(|s| s.as_str()) {
+    // "custom" is a value of its own kind, such as general:gaps_out's "20 20 20 20".
+    if let Some(s) = v.get("str").or_else(|| v.get("custom")).and_then(|s| s.as_str()) {
         return Some(Value::Text(if s == "[[EMPTY]]" { String::new() } else { s.to_owned() }));
     }
     if let Some(b) = v.get("bool").and_then(serde_json::Value::as_bool) {
@@ -954,6 +955,10 @@ mod tests {
         assert_eq!(
             option_value(r#"{"option": "input:left_handed", "bool": true, "set": true }"#),
             Some(Value::Bool(true))
+        );
+        assert_eq!(
+            option_value(r#"{"option": "general:gaps_out", "custom": "5 10 5 10", "set": true }"#),
+            Some(Value::Text("5 10 5 10".into()))
         );
         assert_eq!(option_value("no such option"), None);
     }

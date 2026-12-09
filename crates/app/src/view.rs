@@ -32,7 +32,6 @@ pub enum Page {
     System,
     DateLanguage,
     Accessibility,
-    Settings,
 }
 
 impl Page {
@@ -54,8 +53,6 @@ impl Page {
             "apps" => Self::Apps,
             "default-apps" => Self::DefaultApps,
             "system" => Self::System,
-            // Lituus's own look moved to Settings.
-            "settings" => Self::Settings,
             "appearance" => Self::Appearance,
             "night-light" => Self::NightLight,
             "date-language" => Self::DateLanguage,
@@ -101,7 +98,6 @@ impl Page {
             Self::System => "system",
             Self::DateLanguage => "date-language",
             Self::Accessibility => "accessibility",
-            Self::Settings => "settings",
         }
     }
 }
@@ -427,8 +423,7 @@ pub fn build(snapshot: Option<&Snapshot>, error: Option<&lituus_nm::Error>, stat
         | Page::DefaultApps
         | Page::System
         | Page::DateLanguage
-        | Page::Accessibility
-        | Page::Settings => Vec::new(),
+        | Page::Accessibility => Vec::new(),
     };
     // Rows grouped by section title, the selection resolved, and the selected row's details.
     view.row_ids = rows.iter().flat_map(|(_, r)| r.iter().map(|r| r.id.clone())).collect();
@@ -543,7 +538,6 @@ fn page_title(page: Page) -> &'static str {
         Page::System => "System",
         Page::DateLanguage => "Date & language",
         Page::Accessibility => "Accessibility",
-        Page::Settings => "Settings",
     }
 }
 
@@ -2153,7 +2147,7 @@ pub(crate) mod tests {
         let view = build(Some(&snap), None, &UiState::default());
         assert_eq!(view.sections[0].rows.iter().next().unwrap().bars, 2);
         let q = crate::quick::build(Some(&snap), false, &[]);
-        assert_eq!((q.networks[0].bars, q.icon), (2, crate::quick::TrayIcon::Wifi(2)));
+        assert_eq!(q.networks[0].bars, 2);
     }
 
     /// An internal card NetworkManager doesn't manage, listed before the adapter in use.
@@ -2186,7 +2180,7 @@ pub(crate) mod tests {
     fn the_quick_panel_follows_the_adapter_in_use() {
         let q = crate::quick::build(Some(&two_adapters()), false, &[]);
         assert_eq!(q.status, "Wi-Fi: Lumen Home");
-        assert_eq!(q.icon, crate::quick::TrayIcon::Wifi(4));
+        assert_eq!(q.networks.iter().find(|n| n.active).map(|n| n.bars), Some(4));
     }
 
     /// Both adapters managed and in range, the connection on the second one.
@@ -2549,9 +2543,9 @@ pub(crate) mod tests {
     #[test]
     fn appearance_is_the_apps_page() {
         // Lituus's own look is Settings'; the "appearance" id, once that page's, is now the apps'
-        // Appearance page (0.5.0).
+        // Appearance page (0.5.0). Settings is a dialog, not a page (D-102).
         assert_eq!(Page::from_id("appearance"), Some(Page::Appearance));
-        assert_eq!(Page::from_id("settings").map(Page::id), Some("settings"));
+        assert_eq!(Page::from_id("settings"), None);
     }
 
     #[test]
@@ -2612,7 +2606,7 @@ pub(crate) mod tests {
         // There's no Saved page any more.
         assert_eq!(navigate(&mut state, &mut last, "saved"), None);
         assert_eq!(state.page, Page::Vpn);
-        assert_eq!(Page::open("network", Page::Settings), Some(Page::Wifi));
+        assert_eq!(Page::open("network", Page::System), Some(Page::Wifi));
         assert!([Page::Wifi, Page::Wired, Page::Vpn, Page::Hotspot].iter().all(|p| p.is_network()));
         assert!(!Page::Bluetooth.is_network());
     }
@@ -2953,7 +2947,6 @@ pub(crate) mod tests {
         let q = crate::quick::build(Some(&snap), false, &[]);
         assert_eq!(q.status, "Wi-Fi: hotspot");
         assert!(q.networks.iter().all(|n| !n.active && n.name != "thinkpad-x1"));
-        assert_eq!(q.icon, crate::quick::TrayIcon::Hotspot);
     }
 
     /// Of two hotspot profiles, the page is about the one that's on.

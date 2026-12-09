@@ -1,17 +1,34 @@
 ---
 title: Settings
-description: Lituus's own settings, its colours from your wallpaper or a built-in theme, config.toml, and every file Lituus writes.
+description: Lituus's own settings, starting it at login, its colours from your wallpaper or a built-in theme, config.toml, and every file Lituus writes.
 ---
 
-**Settings**, at the bottom of the sidebar, is for Lituus itself. Everything on it is saved to
-`~/.config/lituus/config.toml`.
+**Settings**, at the bottom of the sidebar, is for Lituus itself. It opens as a dialog over the
+page you're on, with its sections on the left: General, Appearance, Updates, Passwords and About.
+The command palette (<kbd>Ctrl</kbd> <kbd>K</kbd>) finds each setting and opens Settings at its
+section. What you change applies at once, so there's no Save: <kbd>Esc</kbd> or × closes it.
+Everything in it is saved to `~/.config/lituus/config.toml`, apart from Start at login.
 
-![The Settings page: the built-in themes, dark or light, the hero gradient and the colour files](../../../assets/screenshots/settings.png)
+![Settings, a dialog over the page: its sections on the left, and General, with Start at login](../../../assets/screenshots/settings.png)
+
+## General
+
+- **Start at login**: Lituus starts in the background when you log in, so the tray icon, the
+  quick popup and the wallpaper slideshow are there from the start
+  ([why](/guide/hyprland/#why-start-it-in-the-background)). It writes
+  `exec-once = lituus --background` (with Lua, `hl.exec_cmd` in `hl.on("hyprland.start", …)`) into
+  [Lituus's own file](/guide/hyprland/#lituuss-own-file), never into your config, so it needs
+  Hyprland to load that file: until it does, the switch is greyed out, with **Set up…**. If your
+  own config starts Lituus already, the switch is on and says where (`hyprland.conf, line 42`);
+  to turn it off, take that line out.
+- **Tray icon**: show Lituus in the system tray, when a bar with a tray runs.
+- **Close to tray**: closing the window keeps Lituus running in the tray.
+- **Notifications**: when a connection comes up, goes down or fails, while the window is closed.
 
 ## Appearance
 
-Lituus's own look. How your other apps look (their style, GTK theme, icons, cursor and fonts) is
-on the [Appearance](/guide/appearance/) page.
+Lituus's own look; the section's title says which colours are in use. How your other apps look
+(their style, GTK theme, icons, cursor and fonts) is on the [Appearance](/guide/appearance/) page.
 
 - **Follow wallpaper**: take the accent colour from the colours matugen makes from your wallpaper.
   Only the accent changes; the backgrounds, text and edges stay Lituus's own neutral greys.
@@ -24,22 +41,18 @@ The wallpaper's colours come from the first usable **colour file** in a list. By
 `~/.config/lituus/colors.json`, then `~/.config/ml4w/colors/colors.json`, where ML4W's setup
 writes the colours matugen makes on every wallpaper change. A colour file is a matugen-style
 `colors.json`, with Material colour roles such as `primary` and `surface` as hex strings; one with
-missing roles, or text too faint to read, is skipped. The page lists the files and whether each
+missing roles, or text too faint to read, is skipped. The section lists the files and whether each
 was found; add or reorder them in `config.toml`. Lituus recolours itself when the file changes, so
 it follows your wallpaper. The [Wallpaper](/guide/wallpaper/) page's **Run after a
 change** can run matugen for you.
 
-## General
-
-- **Tray icon**: show Lituus in the system tray, when a bar with a tray runs.
-- **Close to tray**: closing the window keeps Lituus running in the tray.
-- **Notifications**: when a connection comes up, goes down or fails, while the window is closed.
-
-## Updates and passwords
+## Updates, Passwords and About
 
 **Updates** has the command each **Update** button on the [System](/guide/system/) page runs, with
 **Reset** for one you changed, and the terminal they run in. **Passwords** says where passwords
-kept "for me only" go: which keyring, or NetworkManager when there's none.
+kept "for me only" go: which keyring, or NetworkManager when there's none. **About** has Lituus's
+version, **Open** for `config.toml` and for this guide, and what Lituus couldn't use in
+`config.toml`, if anything.
 
 ## config.toml
 
@@ -89,7 +102,8 @@ The Wallpaper page keeps its settings in a `[wallpaper]` section of the same fil
 - `~/.config/lituus/displays.toml`: display profiles and workspaces (Displays).
 - `~/.config/hypr/lituus.lua` or `lituus.conf`: monitors, input settings and shortcuts (Displays,
   Keyboard, Mouse & touchpad, Shortcuts), the lid and the power button (Power), the cursor
-  (Appearance), and text size, animations and the zoom (Accessibility).
+  (Appearance), text size, animations and the zoom (Accessibility), and the line that starts
+  Lituus at login (Settings › General).
 - `~/.config/hypr/hyprland.lua` or `hyprland.conf`: one line at the end, after a `.bak` copy, only
   from Set up… and only when you confirm ([Hyprland](/guide/hyprland/#lituuss-own-file)).
 - `~/.config/hypr/hyprpaper.conf`: a block for each monitor, after a `.bak` copy (Wallpaper, with

@@ -14,8 +14,8 @@ Bluetooth devices are connected, the keyboard layout):
 - **Desktop**: Appearance, Wallpaper, Night light, Apps and Default apps.
 - **System**: System, Date & language and Accessibility.
 
-Network and Input fold away with their chevron. **Settings**, for Lituus itself, and the
-**Airplane mode** switch are at the bottom. Pages that need Hyprland are greyed out while it isn't
+Network and Input fold away with their chevron. **Settings**, a dialog for Lituus itself, and
+the **Airplane mode** switch are at the bottom. Pages that need Hyprland are greyed out while it isn't
 running ([Hyprland](/guide/hyprland/#without-hyprland)).
 
 ## Ctrl K
@@ -71,8 +71,9 @@ them comes back on, here or elsewhere. Turning it off brings back the radios tha
 
 ## The tray icon and the quick popup
 
-While Lituus runs, its icon is in Waybar's `tray` module (or any other StatusNotifierItem tray),
-showing the signal of the network you're on.
+While Lituus runs, its logo is in Waybar's `tray` module (or any other StatusNotifierItem tray).
+Its tooltip says which Wi-Fi network you're on, and whether a wired connection, a VPN or airplane
+mode is on.
 
 - **Right-click** for the menu: Wi-Fi, the networks in range, your VPNs, airplane mode, Open
   Lituus, Settings and Quit.
@@ -82,9 +83,14 @@ showing the signal of the network you're on.
 
 ![The quick popup: the Wi-Fi networks, the volume with the apps playing, Night light and airplane mode](../../../assets/screenshots/quick.png)
 
+On Hyprland, the popup opens under the icon you clicked, and from a key in the corner by the bar.
+It closes on <kbd>Esc</kbd>, on another click on the icon, and when another window takes the
+focus once the pointer has been over it. With a Lua config Lituus places it itself; with
+hyprland.conf the rules on the [Hyprland](/guide/hyprland/) page do. It opens as tall as what it
+shows, and its lists scroll only when the screen is shorter than that.
+
 With a tray, closing the window keeps Lituus running there. Both can be turned off in
-[Settings](/guide/settings/). The window rules that place the popup are on the
-[Hyprland](/guide/hyprland/) page.
+[Settings › General](/guide/settings/#general), which also starts Lituus at login.
 
 Waybar's own `network` module can open the popup too:
 
@@ -99,7 +105,7 @@ Waybar's own `network` module can open the popup too:
 
 While the window isn't showing, Lituus sends a desktop notification when a connection comes up,
 goes down or fails. It uses the standard notification service, which mako, swaync and dunst
-provide. Turn them off in Settings.
+provide. Turn them off in Settings › General.
 
 ## The command line
 

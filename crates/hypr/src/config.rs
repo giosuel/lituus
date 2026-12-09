@@ -193,7 +193,7 @@ impl ConfigFile {
 
 /// Whether two paths name one file, also one that isn't there yet (in a folder that is): written
 /// another way (`./lituus.conf`), or through a link to the folder or the file.
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     let real = |p: &Path| p.canonicalize().ok().or_else(|| Some(p.parent()?.canonicalize().ok()?.join(p.file_name()?)));
     a == b || real(a).is_some_and(|a| Some(a) == real(b))
 }
