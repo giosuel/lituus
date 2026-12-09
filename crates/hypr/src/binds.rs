@@ -266,8 +266,9 @@ pub struct Unbind {
     pub line: usize,
 }
 
-/// What a config makes: its binds and unbinds and the settings Lituus's pages also write, in the
-/// order they run, and where it loads each file: Lua's `require`s and hyprlang's `source`s.
+/// What a config makes: its binds and unbinds, the settings Lituus's pages also write and the
+/// commands it runs as Hyprland starts, in the order they run, and where it loads each file:
+/// Lua's `require`s and hyprlang's `source`s.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Config {
     pub binds: Vec<Bind>,
@@ -275,6 +276,19 @@ pub struct Config {
     pub settings: Vec<Setting>,
     pub requires: Vec<Require>,
     pub sources: Vec<Source>,
+    pub execs: Vec<Exec>,
+}
+
+/// A command the config runs as Hyprland starts: hyprlang's `exec-once` (and `exec`, `execr`,
+/// `execr-once`) lines, Lua's `hl.exec_cmd(…)` at the top of a file or in an
+/// `hl.on("hyprland.start", function() … end)`. Not a bind's command, which runs on a key. With
+/// the file and line it's on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exec {
+    /// As the shell gets it: hyprlang's `##` read as `#`, Lua's string read.
+    pub command: String,
+    pub file: PathBuf,
+    pub line: usize,
 }
 
 /// A `require("name")` (also through `pcall`): the module's name, the file and line of the call.
@@ -347,8 +361,8 @@ pub fn read(dir: &Path, lua: bool) -> Config {
     }
 }
 
-/// The binds and unbinds in Lua `text` (a part of Lituus's file), as if it were `file`; its
-/// `require`s aren't followed.
+/// The binds, unbinds and commands run at start in Lua `text` (a part of Lituus's file), as if
+/// it were `file`; its `require`s aren't followed.
 pub fn parse_lua(text: &str, file: &Path) -> Config {
     let mut reader = LuaReader::new(PathBuf::new(), false);
     reader.text(text, file);
@@ -662,6 +676,12 @@ struct Chunk<'a> {
     pos: usize,
     vars: Vec<HashMap<String, Value>>,
     submap: String,
+    /// What's read here runs as Hyprland starts: the file's top level, or the function of an
+    /// `hl.on("hyprland.start", …)`; not a bind's function.
+    at_start: bool,
+    /// The arguments of an `hl.on("hyprland.start", …)` are being read: a function there runs at
+    /// start.
+    start_handler: bool,
 }
 
 impl LuaReader {
@@ -689,6 +709,8 @@ impl LuaReader {
             pos: 0,
             vars: vec![HashMap::new()],
             submap: String::new(),
+            at_start: true,
+            start_handler: false,
         };
         chunk.block(len);
     }
@@ -906,9 +928,15 @@ impl Chunk<'_> {
                 }
             }
             let end = self.block_end(limit);
+            // Only `hl.on("hyprland.start", …)`'s own function runs at start, not one in it.
+            let (at_start, start_handler) = (self.at_start, self.start_handler);
+            self.at_start = at_start && start_handler;
+            self.start_handler = false;
             self.vars.push(params.into_iter().map(|p| (p, Value::Unknown)).collect());
             self.block(end);
             self.vars.pop();
+            self.at_start = at_start;
+            self.start_handler = start_handler;
             self.eat_name("end");
         }
     }
@@ -1236,6 +1264,17 @@ impl Chunk<'_> {
             self.submap = outer;
             return Value::Unknown;
         }
+        // What runs as Hyprland starts: the event's name before its function is read.
+        if path.as_deref() == Some("hl.on") && self.is_sym("(") {
+            let save = self.pos;
+            self.pos += 1;
+            let start = self.expr(limit).as_text() == Some("hyprland.start");
+            self.pos = save;
+            let outer = std::mem::replace(&mut self.start_handler, start);
+            self.args(limit);
+            self.start_handler = outer;
+            return Value::Unknown;
+        }
         let args = self.args(limit);
         let end_line = self.toks.get(self.pos.saturating_sub(1)).map_or(line, |(_, l)| *l);
         match path.as_deref() {
@@ -1246,6 +1285,14 @@ impl Chunk<'_> {
             Some("hl.unbind") => {
                 if let Some(Value::Text(keys)) = args.first() {
                     self.reader.config.unbinds.push(Unbind { keys: keys.clone(), file: self.file.clone(), line });
+                }
+                Value::Unknown
+            }
+            Some("hl.exec_cmd") => {
+                if self.at_start
+                    && let Some(Value::Text(command)) = args.first()
+                {
+                    self.reader.config.execs.push(Exec { command: command.clone(), file: self.file.clone(), line });
                 }
                 Value::Unknown
             }
@@ -1648,6 +1695,9 @@ fn read_conf(path: &Path, vars: &mut HashMap<String, String>, config: &mut Confi
                 }
             }
             "submap" => submap = if value == "reset" { String::new() } else { value.clone() },
+            _ if blocks.is_empty() && is_conf_exec(name) => {
+                config.execs.push(Exec { command: value, file: path.to_path_buf(), line: i + 1 });
+            }
             _ => {
                 if let Some(b) = conf_bind(name, &value, path, i + 1, &submap) {
                     config.binds.push(b);
@@ -1655,6 +1705,12 @@ fn read_conf(path: &Path, vars: &mut HashMap<String, String>, config: &mut Confi
             }
         }
     }
+}
+
+/// hyprlang's keywords that run a command as Hyprland starts (`exec` and `execr` also when it
+/// reads its config again); not `exec-shutdown`.
+fn is_conf_exec(name: &str) -> bool {
+    matches!(name, "exec-once" | "exec" | "execr-once" | "execr")
 }
 
 /// What a hyprlang line `name = value` in `blocks` sets of what Lituus's pages write: a
@@ -1711,9 +1767,9 @@ fn conf_bind(name: &str, value: &str, path: &Path, line: usize, submap: &str) ->
     })
 }
 
-/// The binds and unbinds in hyprlang `text` (a part of Lituus's file), as if it were `file`; its
-/// `source`s and variables aren't followed, its `submap =` lines are. Unbinds' keys are written as
-/// Lua writes them.
+/// The binds, unbinds and `exec…` lines in hyprlang `text` (a part of Lituus's file), as if it
+/// were `file`; its `source`s and variables aren't followed, its `submap =` lines are. Unbinds'
+/// keys are written as Lua writes them.
 pub fn parse_conf(text: &str, file: &Path) -> Config {
     let mut config = Config::default();
     let mut submap = String::new();
@@ -1729,6 +1785,8 @@ pub fn parse_conf(text: &str, file: &Path) -> Config {
             config.unbinds.push(Unbind { keys, file: file.to_path_buf(), line: i + 1 });
         } else if name == "submap" {
             submap = if value == "reset" { String::new() } else { value.to_owned() };
+        } else if is_conf_exec(name) {
+            config.execs.push(Exec { command: value.to_owned(), file: file.to_path_buf(), line: i + 1 });
         } else if let Some(b) = conf_bind(name, value, file, i + 1, &submap) {
             config.binds.push(b);
         }

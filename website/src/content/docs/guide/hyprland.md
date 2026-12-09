@@ -41,6 +41,11 @@ A part with lines Lituus didn't write (changed by hand) isn't carried over: it s
 `lituus.conf`, and its page says to set it again. Your new `hyprland.lua` still needs the line
 `require("lituus")`; **Set up…** adds it.
 
+**Set up…** also offers to start Lituus when you log in, on by default: the line goes into
+Lituus's own file, so this step needs the first one, and is greyed out while that one is off. It's
+the same as **Start at login** in [Settings › General](/guide/settings/#general), where you turn it
+off again.
+
 Once your config loads Lituus's file, three keys from [Accessibility](/guide/accessibility/#zoom)
 work too, whether you use that page or not: <kbd>Super</kbd> <kbd>=</kbd> and
 <kbd>Super</kbd> <kbd>-</kbd> zoom in and out, and <kbd>Super</kbd> <kbd>Alt</kbd> <kbd>S</kbd>
@@ -80,10 +85,6 @@ hl.window_rule({
     center = true,
 })
 
-hl.on("hyprland.start", function()
-    hl.exec_cmd("lituus --background")
-end)
-
 hl.bind("SUPER + N", hl.dsp.exec_cmd("lituus"))
 hl.bind("SUPER + SHIFT + N", hl.dsp.exec_cmd("lituus --quick"))
 hl.bind("XF86WLAN", hl.dsp.exec_cmd("lituus --toggle-wifi"))
@@ -107,7 +108,6 @@ windowrule = float on, match:class ^(ch\.giosuel\.Lituus)$, match:title ^(Lituus
 windowrule = pin on, match:class ^(ch\.giosuel\.Lituus)$, match:title ^(Lituus quick)$
 windowrule = move (monitor_w-window_w-12) 52, match:class ^(ch\.giosuel\.Lituus)$, match:title ^(Lituus quick)$
 
-exec-once = lituus --background
 bind = SUPER, N, exec, lituus
 bind = SUPER SHIFT, N, exec, lituus --quick
 bind = , XF86WLAN, exec, lituus --toggle-wifi
@@ -124,6 +124,12 @@ On Hyprland 0.48 to 0.52 the rules are written the other way round, for example
 `windowrule = float, class:^(ch\.giosuel\.Lituus)$, title:^(Lituus)$` (all of them are in `extras/hyprland.conf`); before 0.48 they're `windowrulev2`.
 
 ## Why start it in the background
+
+**Start at login**, in [Settings › General](/guide/settings/#general) or as a step of **Set up…**,
+starts Lituus with `lituus --background` from Lituus's own file, so your config doesn't need a line
+for it. If you'd rather keep that in your own config, `exec-once = lituus --background` (with Lua,
+`hl.exec_cmd("lituus --background")` in `hl.on("hyprland.start", function() … end)`) does the
+same, and Settings then says where it is.
 
 `lituus --background` starts Lituus without a window, and it keeps running when you close the
 window. That matters for a few things that happen while no window is open:
