@@ -53,6 +53,10 @@ workspace 3"), with their keys, their options, and the file and line each comes 
   while held or working on the lock screen.
 - The switch on each row turns a shortcut off or on.
 - **Add a shortcut…** makes a new one; **Delete…** in its menu removes it again.
+- **Lituus's** group has the keys other pages put in Lituus's file: Accessibility's zoom and
+  screen reader keys, and Power's lid and power button. Clicking one opens the page that sets it.
+  Accessibility's three have their switch here too, which works as on that page (one turned off
+  stays listed, off). A shortcut of your own on the same keys says that Lituus's runs too.
 
 Lituus doesn't edit your config for this. It writes the change to the Shortcuts part of its own
 file, which unbinds your shortcut and binds the new one, and applies it at once. That only lasts

@@ -13,7 +13,11 @@ import { Hero, HeroSubject, HeroInfo, Card, EmptyState, LoadBanner, CarriedNotic
 /// Lituus doesn't read; warn: not in effect. marker: `from` says what Lituus did to it instead of
 /// where it's written. summary: the detail, the options and `from` on one line, for a narrow
 /// table.
-export struct ShortcutRow { label: string, id: string, keys: [string], title: string, detail: string, mono: bool, options: string, from: string, marker: bool, summary: string, on: bool, can-restore: bool, can-delete: bool, unread: bool, warn: bool }
+/// link: one of Lituus's, set on another page (`id` is "page:" and its id): a click opens that
+/// page, and it has no menu here (D-115); page-switch: its switch works as on that page
+/// (Accessibility's keys, "page:accessibility:0"). A group's row has `label`, and `detail` beside
+/// it.
+export struct ShortcutRow { label: string, id: string, keys: [string], title: string, detail: string, mono: bool, options: string, from: string, marker: bool, summary: string, on: bool, can-restore: bool, can-delete: bool, unread: bool, warn: bool, link: bool, page-switch: bool }
 /// The edit dialog. unread: a bind Lituus can't read (kept, turned off, or replaced). title: its
 /// name, for screen readers; note: a line under the keys. kinds: the actions, `kind` the one
 /// chosen; field: what it needs ("command", "workspace", "direction", "special" or none).
@@ -206,11 +210,24 @@ component Line inherits Rectangle {
         mouse-cursor: root.clickable ? pointer : default;
         clicked => { if root.clickable { root.act("open", root.entry.id); } }
     }
-    SectionLabel {
+    group := SectionLabel {
         x: 10px;
         y: parent.height - self.height - 4px;
         visible: root.entry.label != "";
         text: root.entry.label;
+    }
+    // A group's line beside its name (Lituus's).
+    Text {
+        x: group.x + group.preferred-width + 12px;
+        y: group.y;
+        height: group.height;
+        visible: root.entry.label != "" && root.entry.detail != "";
+        text: root.entry.detail;
+        color: Theme.faint;
+        font-size: Type.note;
+        vertical-alignment: center;
+        overflow: elide;
+        width: parent.width - self.x - 10px;
     }
     HorizontalLayout {
         visible: root.entry.label == "";
@@ -272,7 +289,7 @@ component Line inherits Rectangle {
             }
             Text {
                 text: root.entry.from;
-                color: root.entry.marker ? (root.entry.warn ? Theme.warn-text : Theme.muted) : Theme.faint;
+                color: root.entry.link ? Theme.accent : root.entry.marker ? (root.entry.warn ? Theme.warn-text : Theme.muted) : Theme.faint;
                 font-size: Type.note;
                 overflow: elide;
                 vertical-alignment: center;
@@ -283,8 +300,8 @@ component Line inherits Rectangle {
             width: root.editable ? Columns.on : 0;
             alignment: center;
             Switch {
-                visible: root.clickable;
-                enabled: root.clickable;
+                visible: root.clickable && (!root.entry.link || root.entry.page-switch);
+                enabled: root.clickable && (!root.entry.link || root.entry.page-switch);
                 on: root.entry.on;
                 label: "Use " + root.entry.title;
                 y: (parent.height - self.height) / 2;
@@ -294,8 +311,8 @@ component Line inherits Rectangle {
         More {
             width: root.editable ? Columns.more : 0;
             entry: root.entry;
-            visible: root.clickable;
-            enabled: root.clickable;
+            visible: root.clickable && !root.entry.link;
+            enabled: root.clickable && !root.entry.link;
             y: (parent.height - self.height) / 2;
             chose(verb) => { root.act(verb, root.entry.id); }
         }

@@ -54,6 +54,16 @@ When Orca isn't installed (no `orca` on your `PATH`), the card says "Orca isn't 
 switch and key are greyed out. Lituus never installs it itself. The page checks again each time you
 open it.
 
+## The keys
+
+The three keys (**Zoom in**, **Zoom out** and the screen reader's **Turn on and off**) are
+Lituus's, in its own file, and come with it once your Hyprland config loads that file, whether you
+use this page or not. Each has a switch beside it: turned off, Lituus's file doesn't bind that key,
+and it's yours to use for something else. When your own config uses one of the keys too, its row
+says where ("Your config uses Super = too: hyprland.lua, line 212"): both would run, so turn one of
+them off. [Shortcuts](/guide/input/#shortcuts) lists the three as Lituus's, each with its switch,
+which works as here.
+
 ## Lituus's own file
 
 The page's part of `~/.config/hypr/lituus.lua`, with 125 % text, Reduce motion and a 1.5× zoom:
@@ -71,10 +81,13 @@ hl.bind("SUPER + ALT + S", hl.dsp.exec_cmd("lituus --screen-reader"))
 In `lituus.conf` they're `env = QT_FONT_DPI,120`, `animations:enabled = false`,
 `cursor:zoom_factor = 1.5` and `bind = SUPER, equal, exec, lituus --zoom in`. Lituus writes the
 part as soon as your Hyprland config loads Lituus's file, so the keys work from then on, and again
-each time you change the text size, high contrast, reduce motion or the zoom.
+each time you change the text size, high contrast, reduce motion, the zoom or a key's switch. A key
+turned off has no line.
 
 The choices are also kept in the `[accessibility]` section of `~/.config/lituus/config.toml`
-(`text`, `contrast`, `reduce_motion`, `zoom`). When the page opens, it shows what gsettings and
-Hyprland have now, so a change made elsewhere shows up.
+(`text`, `contrast`, `reduce_motion`, `zoom`, and `zoom_in_key`, `zoom_out_key` and `reader_key`
+for the keys). When the page opens, it shows what gsettings and Hyprland have now, so a change made
+elsewhere shows up.
 
-To undo, set things back: 100 %, the switches off, 1×. The part then has only the three keys.
+To undo, set things back: 100 %, the switches off, 1×. The part then has only the keys that are
+on.

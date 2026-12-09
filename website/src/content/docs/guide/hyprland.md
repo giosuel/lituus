@@ -46,11 +46,13 @@ Lituus's own file, so this step needs the first one, and is greyed out while tha
 the same as **Start at login** in [Settings › General](/guide/settings/#general), where you turn it
 off again.
 
-Once your config loads Lituus's file, three keys from [Accessibility](/guide/accessibility/#zoom)
+Once your config loads Lituus's file, three keys from [Accessibility](/guide/accessibility/#the-keys)
 work too, whether you use that page or not: <kbd>Super</kbd> <kbd>=</kbd> and
 <kbd>Super</kbd> <kbd>-</kbd> zoom in and out, and <kbd>Super</kbd> <kbd>Alt</kbd> <kbd>S</kbd>
-turns the screen reader on and off. Check that your own config doesn't use them for something
-else.
+turns the screen reader on and off. **Set up…** says so before it adds the line. Each has a switch
+on Accessibility: turned off, Lituus's file doesn't bind it, and the key is yours. When your own
+config uses one of them too, its row there says where (both would run), and so does Shortcuts,
+which lists the three as Lituus's.
 
 The binds Lituus writes run `lituus` when that's the one on your `PATH`, as packages put it, and
 otherwise Lituus where it is, such as an AppImage in your downloads; they follow it when it moves.

@@ -1676,6 +1676,21 @@ fn connect_callbacks(window: &MainWindow) {
     let weak = window.as_weak();
     window.on_shortcuts_act(move |verb, arg| {
         let w = weak.clone();
+        // One of Lituus's keys: changed on the page that sets it (D-115), "page:accessibility:0";
+        // Accessibility's switch works here too (S-417).
+        if let Some(target) = arg.strip_prefix("page:") {
+            let (page, key) = target.split_once(':').unwrap_or((target, ""));
+            return match (verb.as_str(), key.parse::<usize>()) {
+                ("open", _) => update(&weak, |app| go(app, page)),
+                ("toggle", Ok(k)) => update(&weak, |app| {
+                    if app.access.loaded {
+                        accessibility::act(&w, &mut app.access, "key", k as f32);
+                        app.shortcuts.access_off = app.access.choices.keys.map(|on| !on);
+                    }
+                }),
+                _ => {}
+            };
+        }
         update(&weak, |app| shortcuts::act(&w, &mut app.shortcuts, &verb, &arg))
     });
     let weak = window.as_weak();
@@ -2869,6 +2884,8 @@ fn render_window(window: &MainWindow, app: &mut App, page: view::Page) -> Option
             input::mouse_keys(&app.input)
         }
         Page::Shortcuts => {
+            app.shortcuts.access_off =
+                if app.access.loaded { app.access.choices.keys.map(|on| !on) } else { [false; 3] };
             shortcuts::render(window, &app.shortcuts);
             shortcuts::keys(&app.shortcuts)
         }
@@ -5515,8 +5532,15 @@ mod tests {
         let state = super::accessibility::State {
             loaded: true,
             gsettings: true,
-            choices: super::accessibility::Choices { text: 125, contrast: false, reduce_motion: true, zoom: 1.5 },
+            choices: super::accessibility::Choices {
+                text: 125,
+                contrast: false,
+                reduce_motion: true,
+                zoom: 1.5,
+                keys: [true, false, true],
+            },
             orca: true,
+            clashes: ["hyprland.lua, line 212".into(), String::new(), String::new()],
             ..Default::default()
         };
         let appearance = super::appearance::State {
@@ -5537,7 +5561,18 @@ mod tests {
         assert_eq!(control(&window, "Zoom", AccessibleRole::Slider).accessible_value().as_deref(), Some("1.5×"));
         control(&window, "High contrast", AccessibleRole::Switch).invoke_accessible_default_action();
         control(&window, "Screen reader", AccessibleRole::Switch).invoke_accessible_default_action();
-        assert_eq!(*acts.borrow(), ["contrast 0", "reader 0"]);
+        // A switch for each key (D-115), and where the user's config uses one too.
+        assert_eq!(control(&window, "Zoom in with Super =", AccessibleRole::Switch).accessible_checked(), Some(true));
+        assert_eq!(control(&window, "Zoom out with Super -", AccessibleRole::Switch).accessible_checked(), Some(false));
+        control(&window, "Zoom out with Super -", AccessibleRole::Switch).invoke_accessible_default_action();
+        control(&window, "Turn the screen reader on and off with Super Alt S", AccessibleRole::Switch)
+            .invoke_accessible_default_action();
+        assert_eq!(*acts.borrow(), ["contrast 0", "reader 0", "key 1", "key 2"]);
+        assert!(
+            ElementHandle::find_by_accessible_label(&window, "Your config uses Super = too: hyprland.lua, line 212")
+                .next()
+                .is_some()
+        );
         assert!(ElementHandle::find_by_accessible_label(&window, "Orca isn't installed.").next().is_none());
         // Without Orca: the alert, and the switch greyed out.
         let state = super::accessibility::State { orca: false, ..state };

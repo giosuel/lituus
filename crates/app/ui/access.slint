@@ -29,6 +29,11 @@ export struct AccessView {
     orca: bool,
     reader: bool,
     not-loaded: bool,
+    /// The three keys (zoom in, zoom out, the screen reader): on, in Lituus's file (D-115); and
+    /// where the user's config uses the same keys too, while Lituus's is on.
+    keys-on: [bool],
+    clashes: [string],
+    keys-note: string,
 }
 
 /// Keys, as "Super" "+" "=" caps.
@@ -119,11 +124,23 @@ component ZoomCard inherits Card {
         }
         SettingRow {
             label: "Zoom in";
-            Keys { keys: ["Super", "="]; }
+            description: root.page.clashes[0];
+            description-warn: true;
+            HorizontalLayout {
+                spacing: 16px;
+                Keys { keys: ["Super", "="]; }
+                Switch { label: "Zoom in with Super ="; on: root.page.keys-on[0]; toggled => { root.act("key", 0); } }
+            }
         }
         SettingRow {
             label: "Zoom out";
-            Keys { keys: ["Super", "-"]; }
+            description: root.page.clashes[1];
+            description-warn: true;
+            HorizontalLayout {
+                spacing: 16px;
+                Keys { keys: ["Super", "-"]; }
+                Switch { label: "Zoom out with Super -"; on: root.page.keys-on[1]; toggled => { root.act("key", 1); } }
+            }
         }
     }
 }
@@ -152,9 +169,17 @@ component ReaderCard inherits ScrollCard {
         }
         SettingRow {
             label: "Turn on and off";
+            description: root.page.clashes[2];
+            description-warn: true;
             opacity: root.page.orca ? 1 : 0.5;
-            Keys { keys: ["Super", "Alt", "S"]; }
+            HorizontalLayout {
+                spacing: 16px;
+                Keys { keys: ["Super", "Alt", "S"]; }
+                Switch { label: "Turn the screen reader on and off with Super Alt S"; on: root.page.keys-on[2]; toggled => { root.act("key", 2); } }
+            }
         }
+        Rectangle { height: 10px; }
+        CardFooter { text: root.page.keys-note; }
     }
 }
 

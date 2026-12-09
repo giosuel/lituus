@@ -110,9 +110,12 @@ require("lituus")   -- at the very end: what Lituus's pages set for Hyprland
 ```
 
 **Set up…** on the pages that need that last line adds it for you, after asking, and starts
-Lituus in the background at login from its own file (**Start at login** in Settings). Lituus places
-the quick popup under the tray icon itself. The window rule that floats the window, and the same
-for `hyprland.conf` (with the popup's rules), are in [`extras/`](extras/) and on the website's
+Lituus in the background at login from its own file (**Start at login** in Settings). Lituus's file
+brings three keys of its own: <kbd>Super</kbd> <kbd>=</kbd> and <kbd>Super</kbd> <kbd>-</kbd>
+zoom, <kbd>Super</kbd> <kbd>Alt</kbd> <kbd>S</kbd> turns the screen reader on and off; turn each
+off on Accessibility if you use those keys yourself. Lituus places the quick popup under the tray
+icon itself. The window rule that floats the window, and the same for `hyprland.conf` (with the
+popup's rules), are in [`extras/`](extras/) and on the website's
 [Hyprland](https://lituus.giosuel.io/guide/hyprland/) page.
 
 ## Development

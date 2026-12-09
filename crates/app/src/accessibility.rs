@@ -2,7 +2,8 @@
 //! size (Appearance's); Hyprland's cursor zoom, with Super + = and Super + -; the Orca screen
 //! reader, with Super + Alt + S. Text size, contrast and motion go to gsettings (GTK, and the apps
 //! that read GNOME's keys); Qt's text size, motion, the zoom and the binds to Lituus's Hyprland
-//! file; the binds run `lituus --zoom in|out` and `lituus --screen-reader`.
+//! file; the binds run `lituus --zoom in|out` and `lituus --screen-reader`. Each key has a switch:
+//! off, Lituus's file doesn't bind it, and the key is left to the user (D-115, S-415).
 
 use std::process::Command;
 
@@ -21,6 +22,25 @@ pub const ZOOM_MIN: f64 = 1.0;
 pub const ZOOM_MAX: f64 = 4.0;
 pub const ZOOM_STEP: f64 = 0.5;
 
+/// One of the page's keys (Zoom in, Zoom out, the screen reader's Turn on and off).
+pub struct Key {
+    /// As Lua writes it, and as hyprlang does (modifiers, key).
+    pub lua: &'static str,
+    pub mods: &'static str,
+    pub key: &'static str,
+    /// As the page shows it.
+    pub caps: &'static [&'static str],
+    /// What it runs: `lituus` and these.
+    pub args: &'static str,
+}
+
+/// The page's keys, in the order of `Choices::keys`.
+pub const KEYS: [Key; 3] = [
+    Key { lua: "SUPER + equal", mods: "SUPER", key: "equal", caps: &["Super", "="], args: "--zoom in" },
+    Key { lua: "SUPER + minus", mods: "SUPER", key: "minus", caps: &["Super", "-"], args: "--zoom out" },
+    Key { lua: "SUPER + ALT + S", mods: "SUPER ALT", key: "S", caps: &["Super", "Alt", "S"], args: "--screen-reader" },
+];
+
 /// The choices, as config.toml's [accessibility] keeps them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Choices {
@@ -29,11 +49,13 @@ pub struct Choices {
     pub contrast: bool,
     pub reduce_motion: bool,
     pub zoom: f64,
+    /// Which of `KEYS` Lituus's file binds.
+    pub keys: [bool; 3],
 }
 
 impl Default for Choices {
     fn default() -> Self {
-        Self { text: 100, contrast: false, reduce_motion: false, zoom: 1.0 }
+        Self { text: 100, contrast: false, reduce_motion: false, zoom: 1.0, keys: [true; 3] }
     }
 }
 
@@ -52,6 +74,11 @@ pub struct State {
     pub reader: bool,
     /// Hyprland runs and doesn't load Lituus's file.
     pub not_loaded: bool,
+    /// Where the user's own config binds each of `KEYS` too ("hyprland.lua, line 212"); empty
+    /// when it doesn't.
+    pub clashes: [String; 3],
+    /// Lituus's file, as the page names it ("~/.config/hypr/lituus.lua").
+    pub file: String,
     pub error: Option<String>,
     /// The page was opened: read it again.
     pub reread: bool,
@@ -132,6 +159,23 @@ pub struct Read {
     pub orca: bool,
     pub reader: bool,
     pub not_loaded: bool,
+    pub clashes: [String; 3],
+    pub file: String,
+}
+
+/// Where the user's own config (`config`, without Lituus's file) binds each of `KEYS`: the files
+/// and lines, named from the config's folder `dir`. Both binds run when one does.
+pub fn clashes(config: &lituus_hypr::BindConfig, own: &std::path::Path, dir: &std::path::Path) -> [String; 3] {
+    KEYS.map(|k| {
+        let keys = lituus_hypr::normalized_keys(k.lua);
+        let at: Vec<(std::path::PathBuf, usize)> = config
+            .binds
+            .iter()
+            .filter(|b| b.file != own && b.submap.is_empty() && lituus_hypr::normalized_keys(&b.keys()) == keys)
+            .map(|b| (b.file.clone(), b.line))
+            .collect();
+        if at.is_empty() { String::new() } else { crate::setup::lines_named(dir, &at) }
+    })
 }
 
 /// Reads the page on a thread: gsettings's keys, the zoom Hyprland has now, Orca.
@@ -144,6 +188,7 @@ pub fn spawn(weak: slint::Weak<MainWindow>) {
             contrast: config.contrast,
             reduce_motion: config.reduce_motion,
             zoom: config.zoom,
+            keys: [config.zoom_in_key, config.zoom_out_key, config.reader_key],
         };
         if gsettings {
             if let Some(f) = gsettings_get(INTERFACE, "text-scaling-factor").and_then(|v| v.parse::<f64>().ok()) {
@@ -152,11 +197,13 @@ pub fn spawn(weak: slint::Weak<MainWindow>) {
             choices.contrast = gsettings_get(A11Y, "high-contrast").as_deref() == Some("true");
             choices.reduce_motion = gsettings_get(INTERFACE, "enable-animations").as_deref() == Some("false");
         }
-        if write_keys(&crate::setup::file(), &choices, crate::setup::command())
+        let file = crate::setup::file();
+        if write_keys(&file, &choices, crate::setup::command())
             && let Ok(hypr) = lituus_hypr::Hyprland::from_env()
         {
             let _ = hypr.request("reload");
         }
+        let config = lituus_hypr::read_binds(&file.dir, file.lua);
         // After the keys were written: Hyprland has read the file again.
         let read = Read {
             choices,
@@ -165,6 +212,8 @@ pub fn spawn(weak: slint::Weak<MainWindow>) {
             orca: crate::power::installed("orca"),
             reader: !crate::power::pids("orca").is_empty(),
             not_loaded: crate::setup::not_loaded(),
+            clashes: clashes(&config, &file.path(), &file.dir),
+            file: lituus_xdg::shorten_home(&file.path()),
         };
         let w = weak.clone();
         let _ = weak.upgrade_in_event_loop(move |_| update(&w, |app| loaded(&mut app.access, read)));
@@ -181,6 +230,8 @@ fn loaded(state: &mut State, read: Read) {
     state.orca = read.orca;
     state.reader = read.reader;
     state.not_loaded = read.not_loaded;
+    state.clashes = read.clashes;
+    state.file = read.file;
     state.loaded = true;
     // Read again: a note from before (Orca missing) may no longer hold.
     state.error = None;
@@ -200,7 +251,9 @@ fn shown_zoom(state: &State) -> f64 {
 /// now.
 pub(crate) fn write_keys(file: &lituus_hypr::ConfigFile, choices: &Choices, lituus: &str) -> bool {
     let stale = |old: &str| {
-        old.contains(" --zoom in") && !old.contains(&crate::setup::exec_text(file.lua, lituus, "--zoom in"))
+        KEYS.iter().any(|k| {
+            old.contains(&format!(" {}", k.args)) && !old.contains(&crate::setup::exec_text(file.lua, lituus, k.args))
+        })
     };
     file.loaded()
         && file.read_section(SECTION).is_none_or(|old| stale(&old))
@@ -274,20 +327,16 @@ pub fn part(c: &Choices, lua: bool, lituus: &str) -> String {
             format!("cursor:zoom_factor = {z}")
         });
     }
-    for (keys, mods, key, args) in [
-        ("SUPER + equal", "SUPER", "equal", "--zoom in"),
-        ("SUPER + minus", "SUPER", "minus", "--zoom out"),
-        ("SUPER + ALT + S", "SUPER ALT", "S", "--screen-reader"),
-    ] {
-        let command = format!("{lituus} {args}");
+    for k in KEYS.iter().zip(c.keys).filter_map(|(k, on)| on.then_some(k)) {
+        let command = format!("{lituus} {}", k.args);
         lines.push(if lua {
             format!(
                 "hl.bind({}, hl.dsp.exec_cmd({}))",
-                lituus_hypr::lua_string(keys),
+                lituus_hypr::lua_string(k.lua),
                 lituus_hypr::lua_string(&command)
             )
         } else {
-            format!("bind = {mods}, {key}, exec, {}", lituus_hypr::hyprlang_text(&command))
+            format!("bind = {}, {}, exec, {}", k.mods, k.key, lituus_hypr::hyprlang_text(&command))
         });
     }
     lines.join("\n") + "\n"
@@ -309,13 +358,16 @@ pub fn conf_to_lua(text: &str, lituus: &str) -> Option<String> {
         }
         None => 100,
     };
+    // The keys that are on, and the Lituus they call; with none on, there's none to tell.
+    let called = KEYS.map(|k| crate::setup::called_in_conf(text, k.args));
     let choices = Choices {
         text: text_size,
         reduce_motion: value("animations:enabled").is_some(),
         zoom: value("cursor:zoom_factor").map_or(Some(ZOOM_MIN), |z| z.parse().ok())?,
+        keys: called.clone().map(|c| c.is_some()),
         ..Choices::default()
     };
-    let was = crate::setup::called_in_conf(text, "--zoom in")?;
+    let was = called.into_iter().flatten().next().unwrap_or_else(|| lituus.to_owned());
     lituus_hypr::same_lines(text, &part(&choices, false, &was)).then(|| part(&choices, true, lituus))
 }
 
@@ -379,6 +431,9 @@ fn apply(weak: &slint::Weak<MainWindow>, before: Choices, after: Choices, gsetti
             ("contrast", toml_edit::Value::from(after.contrast)),
             ("reduce_motion", toml_edit::Value::from(after.reduce_motion)),
             ("zoom", toml_edit::Value::from(after.zoom)),
+            ("zoom_in_key", toml_edit::Value::from(after.keys[0])),
+            ("zoom_out_key", toml_edit::Value::from(after.keys[1])),
+            ("reader_key", toml_edit::Value::from(after.keys[2])),
         ],
     );
     let weak = weak.clone();
@@ -412,6 +467,10 @@ fn apply(weak: &slint::Weak<MainWindow>, before: Choices, after: Choices, gsetti
         }
         let w = weak.clone();
         let _ = weak.upgrade_in_event_loop(move |_| update(&w, |app| applied(&mut app.access, written, &errors)));
+        // Shortcuts lists the keys as the file has them now.
+        if written {
+            crate::shortcuts::refresh(&weak);
+        }
     });
 }
 
@@ -438,6 +497,10 @@ pub fn act(weak: &slint::Weak<MainWindow>, state: &mut State, verb: &str, value:
         }
         "text" => after.text = TEXT_SIZES.get(value.max(0.0) as usize).copied().unwrap_or(after.text),
         "contrast" => after.contrast = !after.contrast,
+        "key" => {
+            let Some(on) = after.keys.get_mut(value.max(0.0) as usize) else { return };
+            *on = !*on;
+        }
         "motion" => after.reduce_motion = !after.reduce_motion,
         // Live at once; saved, and in Lituus's file, after the last move.
         "zoom" => {
@@ -544,6 +607,27 @@ pub fn view(state: &State, appearance: &crate::appearance::State) -> AccessView 
     v.orca = state.orca;
     v.reader = state.reader;
     v.not_loaded = state.not_loaded;
+    v.keys_on = model(c.keys.to_vec());
+    // Only while Lituus's key is on: off, the user's own runs alone.
+    v.clashes = model(
+        state
+            .clashes
+            .iter()
+            .zip(KEYS.iter().zip(c.keys))
+            .map(|(at, (k, on))| {
+                s(if on && !at.is_empty() {
+                    format!("Your config uses {} too: {at}", k.caps.join(" "))
+                } else {
+                    String::new()
+                })
+            })
+            .collect(),
+    );
+    v.keys_note = s(format!(
+        "The three keys are Lituus's, in its own file ({}); Shortcuts lists them as Lituus's. Turn one off to leave \
+         its key to you.",
+        if state.file.is_empty() { "lituus.lua" } else { &state.file }
+    ));
     let (sizes, at) = crate::appearance::cursor_choices(appearance);
     v.cursor_sizes = model(sizes.iter().map(s).collect());
     v.cursor_size = at;
@@ -561,6 +645,8 @@ pub fn render(window: &MainWindow, state: &State, appearance: &crate::appearance
 
 #[cfg(test)]
 mod tests {
+    use slint::Model as _;
+
     use super::*;
 
     /// gsettings' value, as `get` prints it, becomes Lituus's text size; anything else is left
@@ -593,7 +679,7 @@ mod tests {
 
     #[test]
     fn lituus_file_part_in_both_languages() {
-        let c = Choices { text: 125, contrast: true, reduce_motion: true, zoom: 1.5 };
+        let c = Choices { text: 125, contrast: true, reduce_motion: true, zoom: 1.5, ..Choices::default() };
         let lua = part(&c, true, "lituus");
         assert!(lua.starts_with("-- Written by Lituus (Accessibility)."), "{lua}");
         assert!(lua.contains("hl.env(\"QT_FONT_DPI\", \"120\")"), "{lua}");
@@ -615,6 +701,53 @@ mod tests {
         );
     }
 
+    /// A key turned off isn't in Lituus's file: the key is the user's again (D-115). Its part of
+    /// lituus.conf is still told as Lituus's when Hyprland moves to Lua, whichever keys are on.
+    #[test]
+    fn a_key_turned_off_isnt_bound() {
+        let c = Choices { keys: [true, false, false], ..Choices::default() };
+        let lua = part(&c, true, "lituus");
+        assert!(lua.contains("--zoom in") && !lua.contains("--zoom out") && !lua.contains("--screen-reader"), "{lua}");
+        let conf = part(&Choices { keys: [false, true, true], ..Choices::default() }, false, "/opt/Lituus.AppImage");
+        assert!(
+            !conf.contains("--zoom in")
+                && conf.contains("bind = SUPER ALT, S, exec, /opt/Lituus.AppImage --screen-reader")
+        );
+        assert_eq!(
+            conf_to_lua(&conf, "lituus"),
+            Some(part(&Choices { keys: [false, true, true], ..Choices::default() }, true, "lituus"))
+        );
+        let none = Choices { zoom: 2.0, keys: [false; 3], ..Choices::default() };
+        let conf = part(&none, false, "lituus");
+        assert!(!conf.contains("bind"), "{conf}");
+        assert_eq!(conf_to_lua(&conf, "lituus"), Some(part(&none, true, "lituus")));
+    }
+
+    /// Where the user's own config binds one of the keys too, the page says so while Lituus's
+    /// key is on: both would run. Lituus's own file and submaps don't count.
+    #[test]
+    fn a_key_the_users_config_uses_too_is_noted() {
+        let dir = std::path::Path::new("/home/me/.config/hypr");
+        let lua = |file: &str, text: &str| lituus_hypr::parse_lua(text, &dir.join(file)).binds;
+        let mut config = lituus_hypr::BindConfig::default();
+        config.binds.extend(lua(
+            "hyprland.lua",
+            "hl.bind(\"SUPER + equal\", hl.dsp.exec_cmd(\"wl-zoom\"))\n\
+             hl.define_submap(\"resize\", function()\n  hl.bind(\"SUPER + minus\", hl.dsp.exec_cmd(\"x\"))\nend)\n",
+        ));
+        config.binds.extend(lua("lituus.lua", "hl.bind(\"SUPER + equal\", hl.dsp.exec_cmd(\"lituus --zoom in\"))\n"));
+        config.binds.extend(lua("keys.lua", "\n\n\nhl.bind(\"SUPER + ALT + s\", hl.dsp.exec_cmd(\"orca\"))\n"));
+        let found = clashes(&config, &dir.join("lituus.lua"), dir);
+        assert_eq!(found, ["hyprland.lua, line 1".to_owned(), String::new(), "keys.lua, line 4".to_owned()]);
+        let mut state =
+            State { loaded: true, clashes: found, file: "~/.config/hypr/lituus.lua".into(), ..State::default() };
+        state.choices.keys = [true, true, false];
+        let v = view(&state, &crate::appearance::State::default());
+        let clashes: Vec<String> = v.clashes.iter().map(String::from).collect();
+        assert_eq!(clashes, ["Your config uses Super = too: hyprland.lua, line 1", "", ""]);
+        assert!(v.keys_note.contains("(~/.config/hypr/lituus.lua)"), "{}", v.keys_note);
+    }
+
     #[test]
     fn the_keys_are_written_once_hyprland_loads_lituus_file() {
         let dir = std::env::temp_dir().join(format!("lituus-access-keys-{}", std::process::id()));
@@ -629,15 +762,21 @@ mod tests {
         // Loaded: the keys, without a change on the page, and only once.
         std::fs::write(dir.join("hyprland.lua"), "hl.config({})\nrequire(\"lituus\")\n").unwrap();
         assert!(write_keys(&file, &choices, "lituus"));
-        let part = file.read_section(SECTION).unwrap();
-        assert!(part.contains("lituus --zoom in") && part.contains("lituus --screen-reader"), "{part}");
+        let text = file.read_section(SECTION).unwrap();
+        assert!(text.contains("lituus --zoom in") && text.contains("lituus --screen-reader"), "{text}");
         assert!(!write_keys(&file, &Choices { zoom: 2.0, ..Choices::default() }, "lituus"), "already there");
         assert!(!file.read().unwrap().contains("zoom_factor"));
         // Lituus moved: the keys call it where it is now (T-195).
         assert!(write_keys(&file, &choices, "'/home/me/Lituus x.AppImage'"));
-        let part = file.read_section(SECTION).unwrap();
-        assert!(part.contains("Lituus x.AppImage' --zoom in") && !part.contains("\"lituus --zoom in"), "{part}");
+        let text = file.read_section(SECTION).unwrap();
+        assert!(text.contains("Lituus x.AppImage' --zoom in") && !text.contains("\"lituus --zoom in"), "{text}");
         assert!(!write_keys(&file, &choices, "'/home/me/Lituus x.AppImage'"), "written once");
+        // With Zoom in turned off, a move is still seen by the other keys, and the key stays off.
+        let off = Choices { keys: [false, true, true], ..Choices::default() };
+        file.write_section(SECTION, &part(&off, true, "'/home/me/Lituus x.AppImage'")).unwrap();
+        assert!(write_keys(&file, &off, "lituus"));
+        let text = file.read_section(SECTION).unwrap();
+        assert!(text.contains("\"lituus --zoom out") && !text.contains("--zoom in"), "{text}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -654,6 +793,8 @@ mod tests {
             orca: false,
             reader: false,
             not_loaded: false,
+            clashes: Default::default(),
+            file: String::new(),
         };
         let mut state = State::default();
         loaded(&mut state, read(1.0, Some(2.0)));
