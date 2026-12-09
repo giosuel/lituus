@@ -1,0 +1,41 @@
+---
+// The install commands for the latest release, a tab per kind of distribution: on Quick start and
+// Installing. The version is filled in at build time (site.config.mjs), and $(…) picks the
+// package for the machine's architecture (x86-64 or ARM64), in bash, zsh and fish alike.
+import { Code, TabItem, Tabs } from '@astrojs/starlight/components';
+import { latestVersion } from '../../site.config.mjs';
+
+const v = latestVersion();
+const url = `https://github.com/giosuel/lituus/releases/download/v${v}`;
+
+const arch = 'paru -S lituus-bin';
+const debian = [
+  `curl -fLO ${url}/lituus_${v}-1_$(dpkg --print-architecture).deb`,
+  `sudo apt install ./lituus_${v}-1_*.deb`,
+].join('\n');
+const fedora = `sudo dnf install ${url}/lituus-${v}-1.$(uname -m).rpm`;
+const opensuse = `sudo zypper install --allow-unsigned-rpm ${url}/lituus-${v}-1.$(uname -m).rpm`;
+const appimage = [
+  'mkdir -p ~/.local/bin',
+  `curl -fL -o ~/.local/bin/lituus ${url}/Lituus-${v}-$(uname -m).AppImage`,
+  'chmod +x ~/.local/bin/lituus',
+].join('\n');
+---
+
+<Tabs syncKey="distro">
+  <TabItem label="Arch">
+    <Code code={arch} lang="sh" title="Terminal" wrap />
+  </TabItem>
+  <TabItem label="Debian, Ubuntu">
+    <Code code={debian} lang="sh" title="Terminal" wrap />
+  </TabItem>
+  <TabItem label="Fedora">
+    <Code code={fedora} lang="sh" title="Terminal" wrap />
+  </TabItem>
+  <TabItem label="openSUSE">
+    <Code code={opensuse} lang="sh" title="Terminal" wrap />
+  </TabItem>
+  <TabItem label="AppImage">
+    <Code code={appimage} lang="sh" title="Terminal" wrap />
+  </TabItem>
+</Tabs>

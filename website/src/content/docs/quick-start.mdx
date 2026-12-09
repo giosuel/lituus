@@ -1,0 +1,76 @@
+---
+title: Quick start
+description: Install Lituus, give it a window rule and its keys on Hyprland, and let Set up… do the rest.
+---
+
+import { CardGrid, LinkCard, Steps, TabItem, Tabs } from '@astrojs/starlight/components';
+import Install from '../../components/Install.astro';
+
+You need Linux on x86-64 or ARM64 with NetworkManager. Lituus is made for Hyprland; its network,
+Bluetooth, sound and printer pages work on any desktop.
+
+<Steps>
+
+1. **Install Lituus**, from its latest release, for x86-64 or ARM64:
+
+   <Install />
+
+   Each page says when a program it needs is missing, such as BlueZ for Bluetooth or CUPS for
+   Printers: [What each page needs](/install/#what-each-page-needs) lists them. The Flatpak, the
+   tarball and building from source are on [Installing](/install/).
+
+2. **Give it a window rule and its keys.** Lituus's window is a normal window, so a rule floats
+   it. Add these to your Hyprland config, `~/.config/hypr/hyprland.lua` or `hyprland.conf`:
+
+   <Tabs syncKey="hyprland-config">
+   <TabItem label="hyprland.lua">
+   ```lua
+   hl.window_rule({
+       match = { class = [[^(ch\.giosuel\.Lituus)$]], title = "^(Lituus)$" },
+       float = true,
+       size = "1200 760",
+       center = true,
+   })
+
+   hl.bind("SUPER + N", hl.dsp.exec_cmd("lituus"))
+   hl.bind("SUPER + SHIFT + N", hl.dsp.exec_cmd("lituus --quick"))
+   ```
+   </TabItem>
+   <TabItem label="hyprland.conf">
+   ```ini
+   windowrule = float on, match:class ^(ch\.giosuel\.Lituus)$, match:title ^(Lituus)$
+   windowrule = size 1200 760, match:class ^(ch\.giosuel\.Lituus)$, match:title ^(Lituus)$
+   windowrule = center on, match:class ^(ch\.giosuel\.Lituus)$, match:title ^(Lituus)$
+
+   bind = SUPER, N, exec, lituus
+   bind = SUPER SHIFT, N, exec, lituus --quick
+   ```
+   </TabItem>
+   </Tabs>
+
+   With `hyprland.conf`, the quick popup needs three rules of its own; they're on
+   [Hyprland](/guide/hyprland/#hyprlandconf), and in the repository's
+   [`extras/`](https://github.com/giosuel/lituus/tree/main/extras) folder with the rest.
+
+3. **Open Lituus** with <kbd>Super</kbd> <kbd>N</kbd>, or from your app launcher. It finds your
+   networks, Bluetooth devices, monitors and sound devices as they are.
+
+4. **Press Set up…** in the notice at the top of a page that writes to Hyprland, such as Displays
+   or Shortcuts. It adds one line to the end of your config, which loads
+   [Lituus's own file](/guide/hyprland/#lituuss-own-file), and starts Lituus at login unless you
+   untick that. It shows the line before it changes anything, and keeps a copy of your config.
+
+5. **Click Lituus's icon in your bar's tray** for the quick popup: Wi-Fi, Bluetooth, your VPN, the
+   volume and the microphone in one click. <kbd>Super</kbd> <kbd>Shift</kbd> <kbd>N</kbd> opens
+   it too.
+
+</Steps>
+
+## Next steps
+
+<CardGrid>
+  <LinkCard title="The window" description="Ctrl K finds any page, setting or action; the keys, the tray and the quick popup." href="/guide/window/" />
+  <LinkCard title="Hyprland" description="Lituus's own file, starting at login, and what works without Hyprland." href="/guide/hyprland/" />
+  <LinkCard title="Network" description="Wi-Fi, wired, VPNs and a hotspot, and every setting of a connection." href="/guide/network/" />
+  <LinkCard title="Displays" description="Place your monitors, set their modes and scale, and profiles for when you plug in." href="/guide/displays/" />
+</CardGrid>

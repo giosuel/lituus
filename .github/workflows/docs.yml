@@ -1,13 +1,17 @@
 name: Website
 
 # Builds the website (website/, Astro + Starlight) on every change and checks its links; deploys
-# it to GitHub Pages from main.
+# it to GitHub Pages from main. The install commands name the latest release's packages, so it's
+# built again once a release is published: after the Release workflow succeeds on a tag.
 on:
   push:
     branches: [main]
     paths: ["website/**", ".github/workflows/docs.yml"]
   pull_request:
     paths: ["website/**", ".github/workflows/docs.yml"]
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -19,6 +23,10 @@ concurrency:
 
 jobs:
   build:
+    # After Release: only a tag's run that published the release (not a PR's dry run).
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -33,6 +41,10 @@ jobs:
           cache-dependency-path: website/package-lock.json
       - name: Install (exact lockfile, no install scripts)
         run: npm ci
+      - name: The latest release, for the install commands
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "LITUUS_VERSION=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" >> "$GITHUB_ENV"
       - name: Build
         run: npm run build
       - name: Check internal links
