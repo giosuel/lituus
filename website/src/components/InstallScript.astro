@@ -1,0 +1,10 @@
+---
+// The install command: the script (src/install.sh) puts the latest release's AppImage in the home
+// folder, without root. At the top of Quick start, Installing and the front page (D-119).
+import { Code } from '@astrojs/starlight/components';
+import { SITE } from '../../site.config.mjs';
+
+const command = `curl -fsSL ${SITE}/install.sh | sh`;
+---
+
+<Code code={command} lang="sh" />

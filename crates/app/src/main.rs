@@ -2057,7 +2057,7 @@ fn open_settings(weak: &slint::Weak<MainWindow>, section: &str) {
 }
 
 /// The website, which About opens.
-const GUIDE: &str = "https://lituus.giosuel.io/";
+const GUIDE: &str = "https://lituus.app/";
 
 /// Opens a file or a link with what the desktop picks for it (xdg-open, the OpenURI portal in a
 /// Flatpak), without waiting for it.
