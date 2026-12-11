@@ -1,0 +1,541 @@
+---
+// The front page (src/content/docs/index.mdx). It sits in `not-content`, so Starlight's
+// Markdown styles stay out of it, and it brings its own below.
+import { Image } from 'astro:assets';
+import { Code } from '@astrojs/starlight/components';
+import InstallScript from './InstallScript.astro';
+import { latestVersion } from '../../site.config.mjs';
+import network from '../assets/screenshots/network.png';
+import quick from '../assets/screenshots/quick.png';
+import palette from '../assets/screenshots/palette.png';
+import displays from '../assets/screenshots/displays.png';
+import sound from '../assets/screenshots/sound.png';
+import wallpaper from '../assets/screenshots/wallpaper.png';
+
+const version = latestVersion();
+
+// Icons from Lucide (lucide.dev, ISC licence), drawn at 24 × 24 with the stroke in the text colour.
+const icons: Record<string, string> = {
+  wifi: '<path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.86a10 10 0 0 1 14 0"/><path d="M8.5 16.43a5 5 0 0 1 7 0"/>',
+  bluetooth: '<path d="m7 7 10 10-5 5V2l5 5L7 17"/>',
+  monitor: '<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>',
+  volume: '<path d="M11 4.7a.7.7 0 0 0-1.2-.5L6.4 7.6a1.4 1.4 0 0 1-1 .4H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.4a1.4 1.4 0 0 1 1 .4l3.4 3.4a.7.7 0 0 0 1.2-.5z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.36 18.36a9 9 0 0 0 0-12.72"/>',
+  keyboard: '<path d="M10 8h.01"/><path d="M12 12h.01"/><path d="M14 8h.01"/><path d="M16 12h.01"/><path d="M18 8h.01"/><path d="M6 8h.01"/><path d="M7 16h10"/><path d="M8 12h.01"/><rect width="20" height="16" x="2" y="4" rx="2"/>',
+  command: '<path d="M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3"/>',
+  power: '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>',
+  printer: '<path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6"/><rect x="6" y="14" width="12" height="8" rx="1"/>',
+  palette: '<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.84-.44-1.13-.29-.29-.44-.65-.44-1.13a1.64 1.64 0 0 1 1.67-1.67h2c3.05 0 5.55-2.5 5.55-5.55C21.97 6.01 17.46 2 12 2z"/>',
+  image: '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"/>',
+  sunset: '<path d="M12 10V2"/><path d="m4.93 10.93 1.41 1.41"/><path d="M2 18h2"/><path d="M20 18h2"/><path d="m19.07 10.93-1.41 1.41"/><path d="M22 22H2"/><path d="m16 6-4 4-4-4"/><path d="M16 18a4 4 0 0 0-8 0"/>',
+  grid: '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>',
+  open: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  cpu: '<rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/>',
+  globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
+  access: '<circle cx="16" cy="4" r="1"/><path d="m18 19 1-7-6 1"/><path d="m5 8 3-3 5.5 3-2.36 3.5"/><path d="M4.24 14.5a5 5 0 0 0 6.88 6"/><path d="M13.76 17.5a5 5 0 0 0-6.88-6"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  arrow: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+};
+
+// Every page, in the app's order.
+const pages = [
+  { icon: 'wifi', name: 'Network', text: 'Wi-Fi, wired, VPNs with web sign-in and a hotspot.', href: '/guide/network/' },
+  { icon: 'bluetooth', name: 'Bluetooth', text: 'Pairing, batteries, headsets, files and a phone’s internet.', href: '/guide/bluetooth/' },
+  { icon: 'monitor', name: 'Displays', text: 'Modes, scale, HDR and VRR, workspaces and profiles.', href: '/guide/displays/' },
+  { icon: 'volume', name: 'Sound', text: 'Outputs and inputs, a volume per app, sound cards.', href: '/guide/sound/' },
+  { icon: 'keyboard', name: 'Keyboard & mouse', text: 'Layouts, Compose, key repeat, mice and touchpads.', href: '/guide/input/' },
+  { icon: 'command', name: 'Shortcuts', text: 'Hyprland’s keybinds in words, changed in a dialog.', href: '/guide/input/#shortcuts' },
+  { icon: 'power', name: 'Power', text: 'The profile, the battery, idle times and the lid.', href: '/guide/power/' },
+  { icon: 'printer', name: 'Printers', text: 'Queues and defaults; network printers in one click.', href: '/guide/printers/' },
+  { icon: 'palette', name: 'Appearance', text: 'Dark or light, GTK theme, icons, cursor and fonts.', href: '/guide/appearance/' },
+  { icon: 'image', name: 'Wallpaper', text: 'A picture per monitor, with awww or hyprpaper.', href: '/guide/wallpaper/' },
+  { icon: 'sunset', name: 'Night light', text: 'Warmer screens from sunset, with hyprsunset.', href: '/guide/night-light/' },
+  { icon: 'grid', name: 'Apps', text: 'What your launcher shows and how each app starts.', href: '/guide/apps/' },
+  { icon: 'open', name: 'Default apps', text: 'Which app opens links, files and the terminal.', href: '/guide/default-apps/' },
+  { icon: 'cpu', name: 'System', text: 'Hardware, storage, and updates for your packages.', href: '/guide/system/' },
+  { icon: 'globe', name: 'Date & language', text: 'Time zone, the time, language and formats.', href: '/guide/date-language/' },
+  { icon: 'access', name: 'Accessibility', text: 'Larger text, contrast, less motion, zoom and Orca.', href: '/guide/accessibility/' },
+];
+
+const tools = ['NetworkManager', 'BlueZ', 'PipeWire', 'CUPS', 'systemd', 'Hyprland', 'hypridle', 'hyprsunset', 'matugen'];
+
+const highlights = [
+  {
+    eyebrow: 'Ctrl K',
+    title: 'Find any setting, and change it right there',
+    text: 'The command palette searches every page, setting and action. Switch to dark mode or pick another theme without leaving the keyboard.',
+    points: ['Every page, setting and action', 'Settings change in the palette itself', 'Keyboard first, on every page'],
+    link: { href: '/guide/window/#ctrl-k', label: 'The window' },
+    image: palette,
+    alt: 'The command palette over the Wi-Fi page, with the Mode and Built-in theme settings changed in place.',
+  },
+  {
+    eyebrow: 'Displays',
+    title: 'Drag your monitors into place',
+    text: 'Modes, scale, HDR and VRR, written to Hyprland. A change goes back by itself unless you keep it, so a mode your screen can’t show undoes itself.',
+    points: ['Workspaces on each monitor', 'Profiles that switch when you plug in', 'In a file of Lituus’s own, not yours'],
+    link: { href: '/guide/displays/', label: 'Displays' },
+    image: displays,
+    alt: 'The Displays page: a laptop screen and an external monitor side by side, with the resolution, refresh rate and scale of the selected one.',
+  },
+  {
+    eyebrow: 'Sound',
+    title: 'A volume for every app',
+    text: 'See what’s playing, set each app’s volume and send it to another output, live with PipeWire. The same sliders are in the quick popup, a click from the tray.',
+    points: ['Outputs, inputs, ports and balance', 'Sound cards’ profiles', 'Louder than 100 % when you need it'],
+    link: { href: '/guide/sound/', label: 'Sound' },
+    image: sound,
+    alt: 'The Sound page: the speakers’ volume, the output and input, and two apps playing, each with its own volume and output.',
+  },
+  {
+    eyebrow: 'Wallpaper & colours',
+    title: 'Your wallpaper, and its colours',
+    text: 'Pictures from a folder on each monitor, with awww or hyprpaper, a slideshow and a command after each change. Lituus takes its accent from the colours matugen makes from your wallpaper.',
+    points: ['A picture per monitor', 'Follows each new wallpaper’s colours', 'Five built-in themes otherwise, dark and light'],
+    link: { href: '/guide/wallpaper/', label: 'Wallpaper' },
+    image: wallpaper,
+    alt: 'The Wallpaper page: the pictures on two monitors, a folder of pictures to choose from, and the slideshow and backend settings.',
+  },
+];
+
+const hyprland = `-- ~/.config/hypr/hyprland.lua
+local lituus = [[^(ch\\.giosuel\\.Lituus)$]]
+
+hl.window_rule({
+    match = { class = lituus, title = "^(Lituus)$" },
+    float = true,
+    size = "1200 760",
+    center = true,
+})
+
+hl.bind("SUPER + N", hl.dsp.exec_cmd("lituus"))
+hl.bind("SUPER + SHIFT + N", hl.dsp.exec_cmd("lituus --quick"))
+
+-- At the very end: what Lituus's pages set for Hyprland.
+require("lituus")`;
+
+const svg = (name: string, size = 20) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
+---
+
+<div class="vc-landing not-content">
+  <section class="hero">
+    <a class="pill" href="https://github.com/giosuel/lituus/releases/latest">
+      <span class="pill__tag">v{version}</span>
+      <span>Still at 0.x: expect changes between releases</span>
+      <Fragment set:html={svg('arrow', 14)} />
+    </a>
+    <h1>Your desktop’s settings,<br /><span class="gradient">one window.</span></h1>
+    <p class="lead">
+      The settings app <strong>Hyprland</strong> doesn’t come with. Network, Bluetooth, displays, sound,
+      printers and a dozen more pages in one native app, written in Rust.
+    </p>
+    <div class="install"><InstallScript /></div>
+    <div class="actions">
+      <a class="button button--primary" href="/quick-start/">Get started <Fragment set:html={svg('arrow', 16)} /></a>
+      <a class="button" href="https://github.com/giosuel/lituus">View on GitHub</a>
+    </div>
+    <p class="meta">Free and open source · x86-64 and ARM64 · Any distribution</p>
+
+    <div class="stage">
+      <figure class="stage__window">
+        <Image
+          src={network}
+          alt="Lituus on its Wi-Fi page: the sidebar with its pages, the network you’re on, the networks in range, and the details of the connected one."
+          widths={[1120, 2240]}
+          sizes="(min-width: 1240px) 1120px, 92vw"
+          loading="eager"
+        />
+      </figure>
+      <figure class="stage__popup">
+        <Image
+          src={quick}
+          alt="The quick popup: Wi-Fi, Bluetooth, Night light, Microphone and Airplane mode, the volume, and Open Lituus."
+          widths={[340, 680]}
+          sizes="340px"
+          loading="eager"
+        />
+      </figure>
+    </div>
+  </section>
+
+  <section class="tools">
+    <p class="eyebrow">It drives what your system already runs</p>
+    <ul>
+      {tools.map((tool) => <li>{tool}</li>)}
+    </ul>
+    <p class="tools__note">so their own tools keep working alongside it.</p>
+  </section>
+
+  <section class="highlights">
+    {
+      highlights.map((h, i) => (
+        <div class:list={['row', { 'row--flip': i % 2 === 1 }]}>
+          <div class="row__text">
+            <p class="eyebrow">{h.eyebrow}</p>
+            <h2>{h.title}</h2>
+            <p>{h.text}</p>
+            <ul class="checks">
+              {h.points.map((p) => (
+                <li>
+                  <Fragment set:html={svg('check', 16)} />
+                  {p}
+                </li>
+              ))}
+            </ul>
+            <a class="more" href={h.link.href}>
+              {h.link.label} in the guide <Fragment set:html={svg('arrow', 14)} />
+            </a>
+          </div>
+          <figure class="row__shot">
+            <Image src={h.image} alt={h.alt} widths={[720, 1440]} sizes="(min-width: 960px) 720px, 92vw" />
+          </figure>
+        </div>
+      ))
+    }
+  </section>
+
+  <section class="pages">
+    <h2>Every setting, one window</h2>
+    <p class="section-lead">The settings app GNOME and KDE users take for granted, for the desktops that leave it to you.</p>
+    <div class="grid">
+      {
+        pages.map((p) => (
+          <a class="tile" href={p.href}>
+            <span class="tile__icon" set:html={svg(p.icon, 20)} />
+            <span class="tile__name">{p.name}</span>
+            <span class="tile__text">{p.text}</span>
+          </a>
+        ))
+      }
+    </div>
+  </section>
+
+  <section class="hypr">
+    <div class="hypr__text">
+      <p class="eyebrow">Made for Hyprland</p>
+      <h2>At home on a tiling desktop</h2>
+      <p>
+        A normal window with the class <code>ch.giosuel.Lituus</code>, so your rules decide where it goes,
+        a tray icon with a quick popup, and its own file for Hyprland, loaded by one line at the end of
+        your config instead of edits to yours.
+      </p>
+      <ul class="checks">
+        <li><Fragment set:html={svg('check', 16)} />Starts at login, in the tray</li>
+        <li><Fragment set:html={svg('check', 16)} />Its own keys for zoom and the screen reader</li>
+        <li><Fragment set:html={svg('check', 16)} />Network, Bluetooth, Sound and Printers work on any desktop</li>
+      </ul>
+      <a class="more" href="/guide/hyprland/">Hyprland in the guide <Fragment set:html={svg('arrow', 14)} /></a>
+    </div>
+    <div class="hypr__code">
+      <Code code={hyprland} lang="lua" title="hyprland.lua" />
+    </div>
+  </section>
+
+  <section class="cta">
+    <h2>Install it in one line</h2>
+    <p>The latest release’s AppImage, for you alone and without root. Run it again to update.</p>
+    <div class="install"><InstallScript /></div>
+    <div class="actions">
+      <a class="button button--primary" href="/quick-start/">Quick start <Fragment set:html={svg('arrow', 16)} /></a>
+      <a class="button" href="/install/">Packages for Arch, Debian, Fedora, openSUSE</a>
+    </div>
+    <p class="meta">Free software under the AGPL-3.0, built with Rust and Slint.</p>
+  </section>
+</div>
+
+<style>
+  .vc-landing {
+    --accent: var(--sl-color-accent);
+    --accent-low: var(--sl-color-accent-low);
+    --surface: #17191c;
+    --line: var(--sl-color-hairline-light);
+    --muted: var(--sl-color-gray-3);
+    color: var(--sl-color-gray-2);
+    padding-bottom: 2rem;
+  }
+  .vc-landing section { margin-top: 7rem; }
+  .vc-landing section.hero { margin-top: 0; }
+  .vc-landing h2 {
+    color: var(--sl-color-white);
+    font-size: clamp(1.7rem, 3vw, 2.3rem);
+    line-height: 1.15;
+    letter-spacing: -0.025em;
+    font-weight: 700;
+    margin: 0 0 0.9rem;
+  }
+  .vc-landing p { margin: 0; line-height: 1.65; }
+  .vc-landing code {
+    font-family: var(--sl-font-mono);
+    font-size: 0.88em;
+    padding: 0.1em 0.35em;
+    border-radius: 6px;
+    background: var(--sl-color-gray-6);
+    border: 1px solid var(--line);
+  }
+  .eyebrow {
+    color: var(--accent);
+    font-size: 0.8rem;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    margin-bottom: 0.7rem !important;
+  }
+
+  /* ------------------------------------------------------------ hero */
+  .hero {
+    position: relative;
+    text-align: center;
+    padding-top: 3.5rem;
+  }
+  /* A faint dot grid behind the title, fading out towards the edges. */
+  .hero::before {
+    content: '';
+    position: absolute;
+    inset: -2rem 0 auto;
+    height: 46rem;
+    z-index: -1;
+    background-image: radial-gradient(rgba(255, 255, 255, 0.07) 1px, transparent 1px);
+    background-size: 22px 22px;
+    mask-image: radial-gradient(ellipse 60% 55% at 50% 30%, black 30%, transparent 75%);
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.3rem 0.8rem 0.3rem 0.3rem;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: rgba(23, 25, 28, 0.8);
+    color: var(--muted);
+    font-size: 0.85rem;
+    text-decoration: none;
+    margin-bottom: 1.8rem;
+    transition: border-color 0.15s ease, color 0.15s ease;
+  }
+  .pill:hover { border-color: var(--accent); color: var(--sl-color-white); }
+  .pill__tag {
+    padding: 0.1rem 0.55rem;
+    border-radius: 999px;
+    background: var(--accent-low);
+    color: var(--accent);
+    font-weight: 600;
+    font-family: var(--sl-font-mono);
+    font-size: 0.78rem;
+  }
+  .hero h1 {
+    font-size: clamp(2.6rem, 6.4vw, 4.6rem);
+    line-height: 1.04;
+    font-weight: 700;
+    letter-spacing: -0.04em;
+    color: var(--sl-color-white);
+    margin: 0 0 1.4rem;
+  }
+  .gradient {
+    background: var(--vc-gradient);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .lead {
+    font-size: clamp(1.08rem, 1.6vw, 1.28rem);
+    color: var(--muted);
+    max-width: 40rem;
+    margin: 0 auto 2rem !important;
+  }
+  .lead strong { color: var(--sl-color-white); font-weight: 600; }
+  .install { max-width: 30rem; margin: 0 auto 1.6rem; text-align: left; }
+  .actions { display: flex; flex-wrap: wrap; gap: 0.75rem; justify-content: center; }
+  .button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.7rem 1.3rem;
+    border-radius: 10px;
+    font-weight: 600;
+    font-size: 0.98rem;
+    text-decoration: none;
+    border: 1px solid var(--sl-color-gray-5);
+    color: var(--sl-color-white);
+    background: var(--sl-color-gray-6);
+    transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+  .button:hover { transform: translateY(-1px); border-color: var(--accent); }
+  .button--primary {
+    background: var(--vc-gradient);
+    color: #0c1513;
+    border-color: transparent;
+    box-shadow: 0 6px 24px -8px rgba(92, 200, 176, 0.6);
+  }
+  .button--primary:hover { border-color: transparent; box-shadow: 0 10px 30px -8px rgba(92, 200, 176, 0.75); }
+  .meta { color: var(--sl-color-gray-4); font-size: 0.88rem; margin-top: 1.1rem !important; }
+
+  /* The window, with the quick popup in front of its corner. */
+  .stage {
+    position: relative;
+    margin: 4rem auto 0;
+    max-width: 1120px;
+  }
+  .stage::before {
+    content: '';
+    position: absolute;
+    inset: 8% 6% -4%;
+    z-index: -1;
+    background: radial-gradient(50% 50% at 50% 45%, rgba(92, 200, 176, 0.28), transparent 70%);
+    filter: blur(40px);
+  }
+  .stage figure { margin: 0; }
+  .stage__window,
+  .row__shot {
+    padding: 0.55rem;
+    border-radius: 18px;
+    border: 1px solid var(--line);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.01)), #121416;
+    box-shadow: 0 40px 80px -30px rgba(0, 0, 0, 0.8);
+  }
+  .stage__window :global(img),
+  .row__shot :global(img) { display: block; width: 100%; height: auto; border-radius: 12px; }
+  .stage__popup {
+    position: absolute;
+    right: -2.5rem;
+    bottom: -3rem;
+    width: 300px;
+    padding: 0.4rem;
+    border-radius: 16px;
+    border: 1px solid rgba(92, 200, 176, 0.35);
+    background: #121416;
+    box-shadow: 0 30px 60px -20px rgba(0, 0, 0, 0.9), 0 0 0 6px rgba(17, 19, 21, 0.6);
+  }
+  .stage__popup :global(img) { display: block; width: 100%; height: auto; border-radius: 12px; }
+
+  /* ------------------------------------------------------------ tools */
+  .tools { text-align: center; }
+  .tools ul {
+    list-style: none;
+    padding: 0;
+    margin: 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.6rem;
+    max-width: 76rem;
+  }
+  .tools li {
+    padding: 0.45rem 0.95rem;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--sl-color-gray-2);
+    font-family: var(--sl-font-mono);
+    font-size: 0.88rem;
+  }
+  .tools__note { color: var(--sl-color-gray-4); font-size: 0.92rem; margin-top: 1rem !important; }
+
+  /* ------------------------------------------------------------ highlights */
+  .highlights { display: grid; gap: 7rem; }
+  .row {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    gap: 4rem;
+    align-items: center;
+  }
+  .row--flip { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
+  .row--flip .row__text { order: 2; }
+  .row__text > p:not(.eyebrow) { color: var(--muted); font-size: 1.06rem; }
+  .row__shot { margin: 0; }
+  .checks { list-style: none; padding: 0; margin: 1.4rem 0 1.6rem; display: grid; gap: 0.6rem; }
+  .checks li { display: flex; align-items: center; gap: 0.65rem; color: var(--sl-color-gray-2); }
+  .checks :global(svg) {
+    flex: none;
+    width: 1.45rem;
+    height: 1.45rem;
+    padding: 0.25rem;
+    border-radius: 50%;
+    background: var(--accent-low);
+    color: var(--accent);
+  }
+  .more {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    color: var(--accent);
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .more:hover { color: var(--sl-color-accent-high); }
+  .more :global(svg) { transition: transform 0.15s ease; }
+  .more:hover :global(svg) { transform: translateX(3px); }
+
+  /* ------------------------------------------------------------ every page */
+  .pages { text-align: center; }
+  .section-lead { color: var(--muted); max-width: 36rem; margin: 0 auto 2.6rem !important; font-size: 1.06rem; }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+    gap: 0.9rem;
+    text-align: left;
+  }
+  .tile {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    grid-template-rows: auto auto;
+    column-gap: 0.9rem;
+    row-gap: 0.2rem;
+    padding: 1.05rem 1.1rem;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--surface);
+    text-decoration: none;
+    transition: border-color 0.15s ease, transform 0.15s ease, background 0.15s ease;
+  }
+  .tile:hover { border-color: var(--accent); transform: translateY(-2px); background: #1a1d20; }
+  .tile__icon {
+    grid-row: span 2;
+    display: grid;
+    place-items: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: 11px;
+    background: var(--accent-low);
+    color: var(--accent);
+  }
+  .tile__name { color: var(--sl-color-white); font-weight: 600; font-size: 1rem; align-self: end; }
+  .tile__text { color: var(--muted); font-size: 0.88rem; line-height: 1.45; }
+
+  /* ------------------------------------------------------------ Hyprland */
+  .hypr {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+    gap: 4rem;
+    align-items: center;
+    padding: 3rem;
+    border: 1px solid var(--line);
+    border-radius: 22px;
+    background: radial-gradient(70% 90% at 100% 0%, rgba(92, 200, 176, 0.1), transparent 70%), var(--surface);
+  }
+  .hypr__text > p:not(.eyebrow) { color: var(--muted); font-size: 1.04rem; }
+
+  /* ------------------------------------------------------------ install */
+  .cta {
+    text-align: center;
+    padding: 4rem 1.5rem;
+    border-radius: 22px;
+    border: 1px solid var(--line);
+    background: radial-gradient(60% 100% at 50% 0%, rgba(92, 200, 176, 0.16), transparent 70%), var(--surface);
+  }
+  .cta > p:not(.meta) { color: var(--muted); font-size: 1.06rem; margin-bottom: 1.8rem !important; }
+
+  /* ------------------------------------------------------------ narrow screens */
+  @media (max-width: 72rem) {
+    .stage__popup { right: 0; width: 250px; }
+  }
+  @media (max-width: 60rem) {
+    .vc-landing section { margin-top: 5rem; }
+    .highlights { gap: 5rem; }
+    .row,
+    .row--flip,
+    .hypr { grid-template-columns: minmax(0, 1fr); gap: 2rem; }
+    .row--flip .row__text { order: 0; }
+    .hypr { padding: 1.6rem; }
+    .stage__popup { display: none; }
+  }
+</style>
