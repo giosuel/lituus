@@ -4,9 +4,9 @@
 import { Image } from 'astro:assets';
 import { Code } from '@astrojs/starlight/components';
 import InstallScript from './InstallScript.astro';
+import QuickDemo from './QuickDemo.astro';
 import { latestVersion } from '../../site.config.mjs';
 import network from '../assets/screenshots/network.png';
-import quick from '../assets/screenshots/quick.png';
 import palette from '../assets/screenshots/palette.png';
 import displays from '../assets/screenshots/displays.png';
 import sound from '../assets/screenshots/sound.png';
@@ -97,20 +97,7 @@ const highlights = [
   },
 ];
 
-const hyprland = `-- ~/.config/hypr/hyprland.lua
-local lituus = [[^(ch\\.giosuel\\.Lituus)$]]
-
-hl.window_rule({
-    match = { class = lituus, title = "^(Lituus)$" },
-    float = true,
-    size = "1200 760",
-    center = true,
-})
-
-hl.bind("SUPER + N", hl.dsp.exec_cmd("lituus"))
-hl.bind("SUPER + SHIFT + N", hl.dsp.exec_cmd("lituus --quick"))
-
--- At the very end: what Lituus's pages set for Hyprland.
+const hyprland = `-- At the very end, after your own settings
 require("lituus")`;
 
 const svg = (name: string, size = 20) =>
@@ -128,6 +115,7 @@ const svg = (name: string, size = 20) =>
     <p class="lead">
       The settings app <strong>Hyprland</strong> doesn’t come with. Network, Bluetooth, displays, sound,
       printers and a dozen more pages in one native app, written in Rust.
+      <span class="lead__made">Designed by humans and built by machines.</span>
     </p>
     <div class="install"><InstallScript /></div>
     <div class="actions">
@@ -146,15 +134,6 @@ const svg = (name: string, size = 20) =>
           loading="eager"
         />
       </figure>
-      <figure class="stage__popup">
-        <Image
-          src={quick}
-          alt="The quick popup: Wi-Fi, Bluetooth, Night light, Microphone and Airplane mode, the volume, and Open Lituus."
-          widths={[340, 680]}
-          sizes="340px"
-          loading="eager"
-        />
-      </figure>
     </div>
   </section>
 
@@ -164,6 +143,22 @@ const svg = (name: string, size = 20) =>
       {tools.map((tool) => <li>{tool}</li>)}
     </ul>
     <p class="tools__note">so their own tools keep working alongside it.</p>
+  </section>
+
+  <section class="quick">
+    <div class="quick__text">
+      <p class="eyebrow">From the tray</p>
+      <h2>Quick settings, a click from your bar</h2>
+      <p>
+        Lituus waits in your bar’s tray. Click its icon for Wi-Fi, Bluetooth, Night light, the
+        microphone and the volume, each with a page of its own, or right-click for your networks
+        and VPNs.
+      </p>
+    </div>
+    <QuickDemo />
+    <a class="more" href="/guide/window/#the-tray-icon-and-the-quick-popup">
+      The quick popup in the guide <Fragment set:html={svg('arrow', 14)} />
+    </a>
   </section>
 
   <section class="highlights">
@@ -215,9 +210,8 @@ const svg = (name: string, size = 20) =>
       <p class="eyebrow">Made for Hyprland</p>
       <h2>At home on a tiling desktop</h2>
       <p>
-        A normal window with the class <code>ch.giosuel.Lituus</code>, so your rules decide where it goes,
-        a tray icon with a quick popup, and its own file for Hyprland, loaded by one line at the end of
-        your config instead of edits to yours.
+        Lituus writes what its pages set for Hyprland into a file of its own, and never touches yours.
+        One line at the end of your config loads it; <strong>Set up…</strong> adds it for you.
       </p>
       <ul class="checks">
         <li><Fragment set:html={svg('check', 16)} />Starts at login, in the tray</li>
@@ -227,7 +221,7 @@ const svg = (name: string, size = 20) =>
       <a class="more" href="/guide/hyprland/">Hyprland in the guide <Fragment set:html={svg('arrow', 14)} /></a>
     </div>
     <div class="hypr__code">
-      <Code code={hyprland} lang="lua" title="hyprland.lua" />
+      <Code code={hyprland} lang="lua" title="~/.config/hypr/hyprland.lua" />
     </div>
   </section>
 
@@ -343,6 +337,7 @@ const svg = (name: string, size = 20) =>
     margin: 0 auto 2rem !important;
   }
   .lead strong { color: var(--sl-color-white); font-weight: 600; }
+  .lead__made { display: block; margin-top: 0.5rem; color: var(--sl-color-white); font-weight: 500; }
   .install { max-width: 30rem; margin: 0 auto 1.6rem; text-align: left; }
   .actions { display: flex; flex-wrap: wrap; gap: 0.75rem; justify-content: center; }
   .button {
@@ -369,7 +364,7 @@ const svg = (name: string, size = 20) =>
   .button--primary:hover { border-color: transparent; box-shadow: 0 10px 30px -8px rgba(92, 200, 176, 0.75); }
   .meta { color: var(--sl-color-gray-4); font-size: 0.88rem; margin-top: 1.1rem !important; }
 
-  /* The window, with the quick popup in front of its corner. */
+  /* The window, with a glow behind it. */
   .stage {
     position: relative;
     margin: 4rem auto 0;
@@ -394,18 +389,6 @@ const svg = (name: string, size = 20) =>
   }
   .stage__window :global(img),
   .row__shot :global(img) { display: block; width: 100%; height: auto; border-radius: 12px; }
-  .stage__popup {
-    position: absolute;
-    right: -2.5rem;
-    bottom: -3rem;
-    width: 300px;
-    padding: 0.4rem;
-    border-radius: 16px;
-    border: 1px solid rgba(92, 200, 176, 0.35);
-    background: #121416;
-    box-shadow: 0 30px 60px -20px rgba(0, 0, 0, 0.9), 0 0 0 6px rgba(17, 19, 21, 0.6);
-  }
-  .stage__popup :global(img) { display: block; width: 100%; height: auto; border-radius: 12px; }
 
   /* ------------------------------------------------------------ tools */
   .tools { text-align: center; }
@@ -429,6 +412,12 @@ const svg = (name: string, size = 20) =>
     font-size: 0.88rem;
   }
   .tools__note { color: var(--sl-color-gray-4); font-size: 0.92rem; margin-top: 1rem !important; }
+
+  /* ------------------------------------------------------------ the quick popup */
+  .quick { text-align: center; }
+  .quick__text { max-width: 40rem; margin: 0 auto 2.6rem; }
+  .quick__text > p:not(.eyebrow) { color: var(--muted); font-size: 1.06rem; }
+  .quick .more { margin-top: 1.4rem; }
 
   /* ------------------------------------------------------------ highlights */
   .highlights { display: grid; gap: 7rem; }
@@ -513,6 +502,7 @@ const svg = (name: string, size = 20) =>
     background: radial-gradient(70% 90% at 100% 0%, rgba(92, 200, 176, 0.1), transparent 70%), var(--surface);
   }
   .hypr__text > p:not(.eyebrow) { color: var(--muted); font-size: 1.04rem; }
+  .hypr__text strong { color: var(--sl-color-white); font-weight: 600; }
 
   /* ------------------------------------------------------------ install */
   .cta {
@@ -525,9 +515,6 @@ const svg = (name: string, size = 20) =>
   .cta > p:not(.meta) { color: var(--muted); font-size: 1.06rem; margin-bottom: 1.8rem !important; }
 
   /* ------------------------------------------------------------ narrow screens */
-  @media (max-width: 72rem) {
-    .stage__popup { right: 0; width: 250px; }
-  }
   @media (max-width: 60rem) {
     .vc-landing section { margin-top: 5rem; }
     .highlights { gap: 5rem; }
@@ -536,6 +523,5 @@ const svg = (name: string, size = 20) =>
     .hypr { grid-template-columns: minmax(0, 1fr); gap: 2rem; }
     .row--flip .row__text { order: 0; }
     .hypr { padding: 1.6rem; }
-    .stage__popup { display: none; }
   }
 </style>
