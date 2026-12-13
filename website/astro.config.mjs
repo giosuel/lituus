@@ -15,7 +15,7 @@ export default defineConfig({
     starlight({
       title: 'Lituus',
       description:
-        'The settings app for Hyprland and other desktops without one: network, Bluetooth, displays, sound, input, wallpaper, apps and more, written in Rust.',
+        'A settings app for Hyprland and other desktops that don’t have one, written in Rust. Network, Bluetooth, displays, sound, input, wallpaper, apps and more.',
       logo: { src: './src/assets/mark.svg' },
       favicon: '/favicon.svg',
       customCss: ['./src/styles/custom.css'],
@@ -29,12 +29,14 @@ export default defineConfig({
       },
       lastUpdated: false,
       sidebar: [
-        { label: 'Installing', link: '/install/' },
         {
-          label: 'Guide',
-          // In the app's order: setting up, then the pages as its sidebar lists them.
+          label: 'Getting started',
+          items: ['introduction', 'quick-start', 'install', 'guide/hyprland'],
+        },
+        {
+          label: 'User manual',
+          // The pages in the app's order: the window, then its sidebar's pages as it lists them.
           items: [
-            'guide/hyprland',
             'guide/window',
             'guide/network',
             'guide/bluetooth',

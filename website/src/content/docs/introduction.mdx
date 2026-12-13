@@ -1,0 +1,51 @@
+---
+title: Introduction
+description: What Lituus is, where to start, and how its source is laid out.
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+Lituus is a settings app for [Hyprland](https://hypr.land) and other desktops that don't come
+with one. It's a native app written in Rust and Slint, and its sidebar has four groups of pages:
+
+- **Connections**: Wi-Fi, wired, VPNs (WireGuard, OpenVPN, Cisco AnyConnect with web sign-in), a
+  hotspot, and Bluetooth with pairing, headsets and files.
+- **Devices**: monitors you drag into place, with profiles that switch when you plug in; sound per
+  app; keyboards, mice and touchpads; Hyprland's shortcuts, described in words; power and
+  batteries; printers.
+- **Desktop**: your apps' look, wallpaper and night light, what your launcher shows, and which app
+  opens what.
+- **System**: hardware and package updates, date and language, and accessibility.
+
+It talks to NetworkManager, BlueZ, PipeWire, CUPS, systemd and Hyprland directly, so `nmcli`,
+`bluetoothctl` and `pavucontrol` still work next to it. Hyprland's settings go to a file of
+Lituus's own, and your config only gets the line that loads it. <kbd>Ctrl</kbd> <kbd>K</kbd>
+searches every page, setting and action, and the tray icon opens a quick popup for Wi-Fi,
+Bluetooth and sound.
+
+## Where to start
+
+<CardGrid>
+  <LinkCard title="Quick start" description="Install Lituus and set it up with Hyprland, in five steps." href="/quick-start/" />
+  <LinkCard title="Installing" description="Every package, and what each page needs." href="/install/" />
+  <LinkCard title="The window" description="The sidebar, Ctrl K, the keys, the tray and the quick popup." href="/guide/window/" />
+  <LinkCard title="Hyprland" description="Lituus's own file, Set up…, and starting at login." href="/guide/hyprland/" />
+</CardGrid>
+
+## Source code
+
+Everything is in one repository, [giosuel/lituus](https://github.com/giosuel/lituus), under the
+AGPL-3.0:
+
+```
+lituus/
+├── crates/
+│   ├── app/          The window and its pages, in Rust and Slint
+│   ├── nm/, bt/, …   NetworkManager, BlueZ, PipeWire, Hyprland, CUPS…
+│   └── cli/          A debugging tool for NetworkManager
+├── extras/           Hyprland's window rules and keys, ready to copy
+├── packaging/        .deb, .rpm, AppImage, Flatpak and AUR
+└── website/          These pages
+```
+
+[Development](/development/) covers building it, running the tests and making a release.

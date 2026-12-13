@@ -4,7 +4,7 @@ description: Outputs, inputs, a volume per app playing or recording, and sound c
 ---
 
 The Sound page talks to PipeWire through its PulseAudio service, `pipewire-pulse`, so
-`pavucontrol`, `wpctl` and your bar's volume module keep working alongside it. When the service
+`pavucontrol`, `wpctl` and your bar's volume module still work next to it. When the service
 isn't running, the page says so and gives the command that starts it
 (`systemctl --user enable --now pipewire-pulse`). Everything changes live.
 
