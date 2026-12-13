@@ -114,8 +114,8 @@ const svg = (name: string, size = 20) =>
     <h1>A settings app<br /><span class="gradient">for Hyprland</span></h1>
     <p class="lead">
       One window for your network, Bluetooth, displays, sound, printers, power, wallpaper and more.
-      It’s a native app written in Rust, and most of its pages work on desktops other than
-      <strong>Hyprland</strong> too.
+      It’s a native app written in Rust, and most of its pages work on desktops other than Hyprland
+      too.
       <span class="lead__made">Designed by humans and built by machines.</span>
     </p>
     <div class="install"><InstallScript /></div>
@@ -212,8 +212,8 @@ const svg = (name: string, size = 20) =>
       <p class="eyebrow">Made for Hyprland</p>
       <h2>Its own file next to your config</h2>
       <p>
-        Pages that change Hyprland’s settings write them to <code>~/.config/hypr/lituus.lua</code>
-        (or <code>lituus.conf</code>), not to your config. One line at the end of your config loads
+        Pages that change Hyprland’s settings write them
+        to <code>~/.config/hypr/lituus.lua</code> (or <code>lituus.conf</code>), not to your config. One line at the end of your config loads
         that file; <strong>Set up…</strong> shows you the line and adds it.
       </p>
       <ul class="checks">
@@ -259,8 +259,9 @@ const svg = (name: string, size = 20) =>
     letter-spacing: -0.025em;
     font-weight: 700;
     margin: 0 0 0.9rem;
+    text-wrap: balance;
   }
-  .vc-landing p { margin: 0; line-height: 1.65; }
+  .vc-landing p { margin: 0; line-height: 1.65; text-wrap: pretty; }
   .vc-landing code {
     font-family: var(--sl-font-mono);
     font-size: 0.88em;
@@ -339,7 +340,6 @@ const svg = (name: string, size = 20) =>
     max-width: 40rem;
     margin: 0 auto 2rem !important;
   }
-  .lead strong { color: var(--sl-color-white); font-weight: 600; }
   .lead__made { display: block; margin-top: 0.5rem; color: var(--sl-color-white); font-weight: 500; }
   .install { max-width: 30rem; margin: 0 auto 1.6rem; text-align: left; }
   .actions { display: flex; flex-wrap: wrap; gap: 0.75rem; justify-content: center; }
