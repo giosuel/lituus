@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use futures_util::{StreamExt, stream};
+use futures_util::StreamExt;
 use zbus::message::Type as MessageType;
 use zbus::zvariant::{OwnedObjectPath, Value};
 use zbus::{MatchRule, MessageStream};
@@ -169,63 +169,98 @@ impl Client {
     /// reason is the useful one ("the network rejected the password"); the active connection's
     /// is the fallback.
     pub async fn outcome(&self, active: &str, device: Option<&str>) -> Result<Outcome, Error> {
+        Ok(self.watch_attempt(active, device).await?.outcome().await)
+    }
+
+    /// Starts watching an attempt: once this returns, none of its changes can be missed.
+    pub async fn watch_attempt(&self, active: &str, device: Option<&str>) -> Result<Attempt, Error> {
         let conn = self.connection();
-        let rule = |path: &str, interface: &'static str| -> zbus::Result<MatchRule<'static>> {
-            Ok(MatchRule::builder()
-                .msg_type(MessageType::Signal)
-                .sender(BUS_NAME)?
-                .path(path.to_owned())?
-                .interface(interface)?
-                .member("StateChanged")?
-                .build())
-        };
-        let active_rule = rule(active, "org.freedesktop.NetworkManager.Connection.Active")?;
-        let mut device_signals = match device {
-            Some(device) => Some(
-                MessageStream::for_match_rule(rule(device, "org.freedesktop.NetworkManager.Device")?, conn, Some(64))
-                    .await?,
-            ),
-            None => None,
-        };
-        let mut active_signals = MessageStream::for_match_rule(active_rule, conn, Some(64)).await?;
+        // One stream for the device's and the active connection's StateChanged, so they're read in
+        // the order NetworkManager sent them: the device's "failed", with the reason, comes before
+        // the connection's "deactivated". (With a stream each, merged by select, that held only
+        // because a new select polls its first stream first.)
+        let rule = MatchRule::builder()
+            .msg_type(MessageType::Signal)
+            .sender(BUS_NAME)?
+            .path_namespace("/org/freedesktop/NetworkManager")?
+            .member("StateChanged")?
+            .build();
+        let signals = MessageStream::for_match_rule(rule, conn, Some(64)).await?;
         // It may have finished before the signals were set up.
-        match Props::get_all(conn, active, "org.freedesktop.NetworkManager.Connection.Active").await {
-            Ok(p) if p.u32("State") == Some(2) => return Ok(Outcome::Connected),
+        let over = match Props::get_all(conn, active, ACTIVE).await {
+            Ok(p) if p.u32("State") == Some(2) => Some(Outcome::Connected),
             // Over already: its StateChanged went out before the watch, and no other will come.
             // Its reason went with that signal.
-            Ok(p) if p.u32("State") == Some(4) => return Ok(failure(None, 0)),
-            Ok(_) => {}
-            Err(_) => return Ok(Outcome::Failed("The connection went away before it was up.".into())),
+            Ok(p) if p.u32("State") == Some(4) => Some(failure(None, 0)),
+            Ok(_) => None,
+            Err(_) => Some(Outcome::Failed("The connection went away before it was up.".into())),
+        };
+        let progress = Progress { active: active.to_owned(), device: device.map(str::to_owned), device_reason: None };
+        Ok(Attempt { signals, over, progress })
+    }
+}
+
+const ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
+const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
+
+/// An attempt being watched (`Client::watch_attempt`).
+pub struct Attempt {
+    signals: MessageStream,
+    /// It was over before the watch began.
+    over: Option<Outcome>,
+    progress: Progress,
+}
+
+/// What an attempt's signals have said so far.
+struct Progress {
+    active: String,
+    device: Option<String>,
+    /// The device's reason, once it failed.
+    device_reason: Option<u32>,
+}
+
+impl Attempt {
+    /// Waits until it's up or has failed, for up to two and a half minutes.
+    pub async fn outcome(mut self) -> Outcome {
+        if let Some(over) = self.over.take() {
+            return over;
         }
-        let mut device_reason = None;
         let wait = async {
-            loop {
-                let next = match device_signals.as_mut() {
-                    Some(d) => {
-                        stream::select(d.by_ref().map(|m| (true, m)), active_signals.by_ref().map(|m| (false, m)))
-                            .next()
-                            .await
-                    }
-                    None => active_signals.next().await.map(|m| (false, m)),
-                };
-                let Some((from_device, Ok(message))) = next else { return Ok(Outcome::Failed(String::new())) };
-                if from_device {
-                    // StateChanged(new, old, reason); FAILED is 120.
-                    if let Ok((120, _, reason)) = message.body().deserialize::<(u32, u32, u32)>() {
-                        device_reason = Some(reason);
-                    }
-                    continue;
-                }
-                // StateChanged(state, reason): 2 is activated, 4 deactivated.
-                let Ok((state, reason)) = message.body().deserialize::<(u32, u32)>() else { continue };
-                match state {
-                    2 => return Ok(Outcome::Connected),
-                    4 => return Ok(failure(device_reason, reason)),
-                    _ => {}
+            while let Some(message) = self.signals.next().await {
+                if let Ok(message) = message
+                    && let Some(outcome) = self.progress.read(&message)
+                {
+                    return outcome;
                 }
             }
+            Outcome::Failed(String::new())
         };
-        tokio::time::timeout(ATTEMPT, wait).await.unwrap_or(Ok(Outcome::Failed("It took too long.".into())))
+        tokio::time::timeout(ATTEMPT, wait).await.unwrap_or(Outcome::Failed("It took too long.".into()))
+    }
+}
+
+impl Progress {
+    /// Reads one StateChanged; the attempt's outcome once it's over.
+    fn read(&mut self, message: &zbus::Message) -> Option<Outcome> {
+        let header = message.header();
+        let path = header.path().map(|p| p.as_str());
+        let interface = header.interface().map(|i| i.as_str());
+        if interface == Some(DEVICE) && path.is_some() && path == self.device.as_deref() {
+            // StateChanged(new, old, reason); FAILED is 120.
+            if let Ok((120, _, reason)) = message.body().deserialize::<(u32, u32, u32)>() {
+                self.device_reason = Some(reason);
+            }
+            return None;
+        }
+        if interface != Some(ACTIVE) || path != Some(self.active.as_str()) {
+            return None;
+        }
+        // StateChanged(state, reason): 2 is activated, 4 deactivated.
+        match message.body().deserialize::<(u32, u32)>().ok()? {
+            (2, _) => Some(Outcome::Connected),
+            (4, reason) => Some(failure(self.device_reason, reason)),
+            _ => None,
+        }
     }
 }
 
@@ -258,6 +293,39 @@ fn failure(device: Option<u32>, active: u32) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn signal(
+        path: &str,
+        interface: &str,
+        body: &(impl serde::Serialize + zbus::zvariant::DynamicType),
+    ) -> zbus::Message {
+        zbus::Message::signal(path, interface, "StateChanged").unwrap().build(body).unwrap()
+    }
+
+    #[test]
+    fn the_devices_reason_read_first_is_the_one_given() {
+        let (wifi, other, active) = (
+            "/org/freedesktop/NetworkManager/Devices/2",
+            "/org/freedesktop/NetworkManager/Devices/3",
+            "/org/freedesktop/NetworkManager/ActiveConnection/7",
+        );
+        let mut progress = Progress { active: active.into(), device: Some(wifi.into()), device_reason: None };
+        // Another device failing, and another connection going down, are someone else's.
+        assert_eq!(progress.read(&signal(other, DEVICE, &(120u32, 50u32, 11u32))), None);
+        assert_eq!(
+            progress.read(&signal("/org/freedesktop/NetworkManager/ActiveConnection/8", ACTIVE, &(4u32, 3u32))),
+            None
+        );
+        // FAILED (120) from CONFIG (50), SUPPLICANT_DISCONNECT (8); then DEACTIVATED (4), DEVICE_DISCONNECTED (3).
+        assert_eq!(progress.read(&signal(wifi, DEVICE, &(120u32, 50u32, 8u32))), None);
+        assert_eq!(
+            progress.read(&signal(active, ACTIVE, &(4u32, 3u32))),
+            Some(Outcome::Failed("The network rejected the password.".into()))
+        );
+        let mut progress = Progress { active: active.into(), device: None, device_reason: None };
+        assert_eq!(progress.read(&signal(active, ACTIVE, &(1u32, 0u32))), None);
+        assert_eq!(progress.read(&signal(active, ACTIVE, &(2u32, 0u32))), Some(Outcome::Connected));
+    }
 
     #[test]
     fn passwords_are_checked_like_networkmanager_does() {
