@@ -63,7 +63,7 @@
     </screenshot>
   </screenshots>
   <launchable type="desktop-id">ch.giosuel.Lituus.desktop</launchable>
-  <url type="homepage">https://lituus.giosuel.io</url>
+  <url type="homepage">https://lituus.app</url>
   <url type="vcs-browser">https://github.com/giosuel/lituus</url>
   <url type="bugtracker">https://github.com/giosuel/lituus/issues</url>
   <developer id="ch.giosuel">
