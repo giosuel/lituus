@@ -14,7 +14,7 @@ mod wifi;
 
 pub use agent::{AgentConnection, AgentEvent, Refusal, SecretRequest, Settings};
 pub use client::{Client, Error};
-pub use join::{KeyMgmt, Outcome, Storage, WifiJoin};
+pub use join::{Attempt, KeyMgmt, Outcome, Storage, WifiJoin};
 pub use model::{
     AccessPoint, ActiveConnection, ActiveState, ConnectionKind, Device, DeviceKind, DeviceState, IpConfig, Port,
     SavedConnection, Snapshot, WifiDevice, WiredDevice,
