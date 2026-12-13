@@ -82,7 +82,7 @@ where.
 - **Any distribution**: `curl -fsSL https://lituus.app/install.sh | sh` installs the
   latest AppImage for you alone, with `lituus` in `~/.local/bin` and in your app launcher. Run it
   again to update.
-- **Arch Linux**: `paru -S lituus-bin` (prebuilt) or `paru -S lituus` (from source), from the AUR.
+- **Arch Linux**: `yay -S lituus-bin` (prebuilt) or `yay -S lituus` (from source), from the AUR.
 - **Debian, Ubuntu, Fedora, openSUSE**: the `.deb` or `.rpm` from the
   [latest release](https://github.com/giosuel/lituus/releases).
 - **Flatpak**: the bundle from the same release, for Network, Bluetooth (without sending files),

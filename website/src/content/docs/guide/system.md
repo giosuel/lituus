@@ -25,7 +25,7 @@ with how full its partitions are.
 - **Distribution**: its name and version, what it's based on, and how long it's supported.
 - **Updates**: how many package updates each package manager has, counted without a password.
   Lituus knows pacman (with `checkupdates` from pacman-contrib, or as of the last sync without it),
-  the AUR (through paru or yay), DNF, zypper, APT (as of the last package lists), XBPS, Flatpak and
+  the AUR (through yay or paru), DNF, zypper, APT (as of the last package lists), XBPS, Flatpak and
   Snap; only the ones installed are listed. They're counted when the page opens, then every 30
   minutes while it's open, and **Check again** (the round arrow beside "Checked …") counts them
   now.
@@ -34,7 +34,7 @@ with how full its partitions are.
   program, or that one isn't installed or running.
 
 **Update** runs that package manager's update command in your terminal, and **Update all** runs
-them one after another. The commands (such as `sudo pacman -Syu` or `paru -Sua`) can be changed in
+them one after another. The commands (such as `sudo pacman -Syu` or `yay -Sua`) can be changed in
 [Settings](/guide/settings/), and the terminal is the one set on
 [Default apps](/guide/default-apps/#the-terminal).
 
