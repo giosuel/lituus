@@ -51,8 +51,8 @@ anywhere: <kbd>Super</kbd> <kbd>Alt</kbd> <kbd>S</kbd>, which runs `lituus --scr
 Lituus doesn't start Orca when you log in.
 
 When Orca isn't installed (no `orca` on your `PATH`), the card says "Orca isn't installed." and its
-switch and key are greyed out. Lituus never installs it itself. The page checks again each time you
-open it.
+switch and key are greyed out. Lituus doesn't install it for you. The page checks again each time
+you open it.
 
 ## The keys
 

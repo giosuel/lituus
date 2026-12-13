@@ -3,7 +3,7 @@ title: Bluetooth
 description: Pairing and connecting devices through BlueZ, headset audio, sending and receiving files, and a phone's internet.
 ---
 
-The Bluetooth page drives BlueZ, so `bluetoothctl` keeps working alongside it. It needs the
+The Bluetooth page works through BlueZ, so `bluetoothctl` still works next to it. It needs the
 Bluetooth service running; when it isn't, the page says so and gives the command that starts it
 (`sudo systemctl enable --now bluetooth`).
 
@@ -33,12 +33,11 @@ there or in another app shows here too. Volumes and outputs are on the [Sound](/
 sends you a file, Lituus asks whether to accept it, and saves it in your Downloads folder. Files from
 devices that aren't paired with this computer are refused. **Always accept files from** that device
 skips the question next time, for files up to 1 GB; a file whose size the device doesn't give is
-still asked about, and one that comes larger than the device said is stopped. It's also a switch
-in the device's details,
-**Always accept files**, to turn it on or off there; forgetting the device turns it off. Files go
-through BlueZ's `obexd` (part of `bluez` on Arch, `bluez-obexd` on Debian and Ubuntu); without it,
-**Send files…** and **Always accept files** are greyed out, and the page updates by itself once
-it's installed.
+still asked about, and one that comes larger than the device said is stopped. The same setting is
+the **Always accept files** switch in the device's details, and forgetting the device turns it
+off. Files go through BlueZ's `obexd` (part of `bluez` on Arch, `bluez-obexd` on Debian and
+Ubuntu); without it, **Send files…** and **Always accept files** are greyed out, and the page
+updates by itself once it's installed.
 
 ## A phone's internet
 

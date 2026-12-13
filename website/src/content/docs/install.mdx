@@ -49,16 +49,19 @@ so `zypper` needs `--allow-unsigned-rpm`.
 
 The install script at the top of this page ([read it](/install.sh)) downloads the AppImage for
 your machine, checks it against the release's `SHA256SUMS`, and puts it in
-`~/.local/share/lituus/Lituus.AppImage`. `lituus` in `~/.local/bin` links to it, as the keybinds
-and the bar examples on these pages run `lituus`, and your app launcher gets Lituus's entry and
-icon. It says so when `~/.local/bin` isn't on your `PATH`, with the line that adds it.
+`~/.local/share/lituus/Lituus.AppImage`. A link to it at `~/.local/bin/lituus` lets you run it as
+`lituus`, which the keybinds and bar examples on these pages use, and your app launcher gets an
+entry and icon for it. If `~/.local/bin` isn't on your `PATH`, the script says so and shows the
+line that adds it.
 
 To update, run it again, even while Lituus runs; then quit Lituus from its tray icon and start it
-again. Through the link, AppImageLauncher doesn't offer to move it to `~/Applications`.
+again. Since it starts through that link, AppImageLauncher doesn't ask each time whether to move
+it to `~/Applications`.
 
-AppImages need FUSE to start: your distribution's `fuse3` package, which most desktops have. To
-remove it (`~/.local/share/lituus` also keeps the certificates of your VPNs, so only the AppImage
-goes):
+AppImages need FUSE to start: your distribution's `fuse3` package, which most desktops have.
+
+To remove the AppImage, delete these files. Leave the rest of `~/.local/share/lituus`: it also
+holds your VPNs' certificates.
 
 ```sh
 rm ~/.local/bin/lituus ~/.local/share/lituus/Lituus.AppImage

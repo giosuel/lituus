@@ -5,7 +5,7 @@ description: Warmer screens at night through hyprsunset, from sunset to sunrise,
 
 The Night light page warms the screens through Hyprland's **hyprsunset**. When it isn't
 installed, the page says **hyprsunset isn't installed** and its settings are greyed out. Install it
-with your package manager, and the page updates by itself. Lituus never installs it itself.
+with your package manager, and the page updates by itself; Lituus doesn't install it for you.
 
 When hyprsunset is installed but not running, Lituus starts it, as Hyprland's `exec` does: when
 Lituus starts with Night light on, and with each change on the page. If it quits at once, the

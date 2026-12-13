@@ -1,14 +1,16 @@
 ---
 title: Quick start
-description: Install Lituus, give it a window rule and its keys on Hyprland, and let Set up… do the rest.
+description: Install Lituus, add a window rule and keybinds to your Hyprland config, then press Set up… in the app.
 ---
 
 import { CardGrid, LinkCard, Steps, TabItem, Tabs } from '@astrojs/starlight/components';
 import InstallPackages from '../../components/InstallPackages.astro';
 import InstallScript from '../../components/InstallScript.astro';
 
-You need Linux on x86-64 or ARM64 with NetworkManager. Lituus is made for Hyprland; its network,
-Bluetooth, sound and printer pages work on any desktop.
+You need Linux on x86-64 or ARM64 with NetworkManager. Lituus is made for Hyprland, but only
+Displays, Keyboard, Mouse & touchpad and Shortcuts need it to open. The other pages open on any
+desktop, though some of their settings work only on Hyprland
+([Without Hyprland](/guide/hyprland/#without-hyprland)).
 
 <Steps>
 
@@ -54,21 +56,22 @@ Bluetooth, sound and printer pages work on any desktop.
    </TabItem>
    </Tabs>
 
-   With `hyprland.conf`, the quick popup needs three rules of its own; they're on
+   With `hyprland.conf`, the quick popup needs three more rules; they're on
    [Hyprland](/guide/hyprland/#hyprlandconf), and in the repository's
    [`extras/`](https://github.com/giosuel/lituus/tree/main/extras) folder with the rest.
 
-3. **Open Lituus** with <kbd>Super</kbd> <kbd>N</kbd>, or from your app launcher. It finds your
-   networks, Bluetooth devices, monitors and sound devices as they are.
+3. **Open Lituus** with <kbd>Super</kbd> <kbd>N</kbd>, or from your app launcher. There's nothing
+   to import: it reads your networks, Bluetooth devices, monitors and sound devices from the
+   services that already manage them.
 
 4. **Press Set up…** in the notice at the top of a page that writes to Hyprland, such as Displays
    or Shortcuts. It adds one line to the end of your config, which loads
    [Lituus's own file](/guide/hyprland/#lituuss-own-file), and starts Lituus at login unless you
    untick that. It shows the line before it changes anything, and keeps a copy of your config.
 
-5. **Click Lituus's icon in your bar's tray** for the quick popup: Wi-Fi, Bluetooth, your VPN, the
-   volume and the microphone in one click. <kbd>Super</kbd> <kbd>Shift</kbd> <kbd>N</kbd> opens
-   it too.
+5. **Click Lituus's icon in your bar's tray** for the quick popup, with Wi-Fi, Bluetooth, your
+   VPN, the volume and the microphone. <kbd>Super</kbd> <kbd>Shift</kbd> <kbd>N</kbd> opens it
+   too.
 
 </Steps>
 

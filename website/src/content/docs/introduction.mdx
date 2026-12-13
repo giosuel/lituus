@@ -5,23 +5,23 @@ description: What Lituus is, where to start, and how its source is laid out.
 
 import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 
-Lituus is the settings app [Hyprland](https://hypr.land) doesn't come with, and other desktops
-without one: everything you'd look for in a desktop's settings, in one native window written in
-Rust.
+Lituus is a settings app for [Hyprland](https://hypr.land) and other desktops that don't come
+with one. It's a native app written in Rust and Slint, and its sidebar has four groups of pages:
 
 - **Connections**: Wi-Fi, wired, VPNs (WireGuard, OpenVPN, Cisco AnyConnect with web sign-in), a
   hotspot, and Bluetooth with pairing, headsets and files.
-- **Devices**: monitors dragged into place with profiles that switch when you plug in, sound per
-  app, keyboards, mice and touchpads, Hyprland's shortcuts in words, power and batteries, and
-  printers.
+- **Devices**: monitors you drag into place, with profiles that switch when you plug in; sound per
+  app; keyboards, mice and touchpads; Hyprland's shortcuts, described in words; power and
+  batteries; printers.
 - **Desktop**: your apps' look, wallpaper and night light, what your launcher shows, and which app
   opens what.
 - **System**: hardware and package updates, date and language, and accessibility.
 
-It drives NetworkManager, BlueZ, PipeWire, CUPS, systemd and Hyprland directly, so their own tools
-keep working alongside it, and it writes Hyprland's settings to a file of its own instead of
-editing your config. <kbd>Ctrl</kbd> <kbd>K</kbd> finds any page, setting or action, and the tray
-icon opens a quick popup for Wi-Fi, Bluetooth and sound.
+It talks to NetworkManager, BlueZ, PipeWire, CUPS, systemd and Hyprland directly, so `nmcli`,
+`bluetoothctl` and `pavucontrol` still work next to it. Hyprland's settings go to a file of
+Lituus's own, and your config only gets the line that loads it. <kbd>Ctrl</kbd> <kbd>K</kbd>
+searches every page, setting and action, and the tray icon opens a quick popup for Wi-Fi,
+Bluetooth and sound.
 
 ## Where to start
 
@@ -48,4 +48,4 @@ lituus/
 └── website/          These pages
 ```
 
-[Development](/development/) has how to build it, run its tests, and how releases are made.
+[Development](/development/) covers building it, running the tests and making a release.

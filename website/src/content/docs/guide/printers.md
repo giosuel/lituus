@@ -4,14 +4,12 @@ description: The printers CUPS has, their queues and what they print by default;
 ---
 
 The Printers page talks to CUPS, the printing service, through its local socket
-(`/run/cups/cups.sock`), so `lpstat`, CUPS's web interface and your apps' print dialogs keep
-working alongside it. It follows CUPS as things change: a job sent from an app shows up in the
-queue at once.
+(`/run/cups/cups.sock`), so `lpstat`, CUPS's web interface and your apps' print dialogs see the
+same printers and jobs. A job sent from an app shows up in the queue at once.
 
 When CUPS isn't running, the page says so and gives the command that starts it
 (`sudo systemctl enable --now cups.socket`); when it isn't installed, it says so, and **Add a
-printer…** is greyed out.
-Lituus never installs drivers or services itself.
+printer…** is greyed out. Lituus never installs drivers or services itself.
 
 ![The Printers page: three printers, the default one's queue and its default options](../../../assets/screenshots/printers.png)
 

@@ -25,7 +25,7 @@ palette over the page. It finds:
 
 - **pages**;
 - **settings**, by their name and the words they're known by, each with its value now, so a
-  switch, a choice or a slider can be changed right there;
+  switch, a choice or a slider can be changed without leaving the palette;
 - **actions**: connect to or disconnect from a Wi-Fi network, a VPN or a Bluetooth device, update
   all packages, rename this computer, copy the system report, add a keyboard layout, a shortcut or
   an app, choose a wallpaper folder.
@@ -99,7 +99,7 @@ opens its page:
 
 **‹**, <kbd>Esc</kbd> and <kbd>Alt</kbd> <kbd>←</kbd> go back to the overview. Each page ends with
 a link to its page in Lituus. `lituus --quick wifi` (or `vpn`, `bluetooth`, `sound`,
-`microphone`) opens the popup on that page, for a bar's module of its own.
+`microphone`) opens the popup on that page, for a separate module in your bar.
 
 ![The quick popup's Wi-Fi page: the networks, one asking for its password](../../../assets/screenshots/quick-wifi.png)
 
@@ -110,8 +110,9 @@ with hyprland.conf the rules on the [Hyprland](/guide/hyprland/) page do. Each p
 as what it shows, and its lists scroll only when the screen is shorter than that. Above a bar at
 the bottom of the screen, the popup grows upwards, so it stays by the bar.
 
-With a tray, closing the window keeps Lituus running there. Both can be turned off in
-[Settings › General](/guide/settings/#general), which also starts Lituus at login.
+With a tray, closing the window keeps Lituus running there. The tray icon and closing to the tray
+can each be turned off in [Settings › General](/guide/settings/#general), where you can also have
+Lituus start at login.
 
 Waybar's own modules can open the popup on their page:
 

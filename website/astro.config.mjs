@@ -15,7 +15,7 @@ export default defineConfig({
     starlight({
       title: 'Lituus',
       description:
-        'The settings app for Hyprland and other desktops without one: network, Bluetooth, displays, sound, input, wallpaper, apps and more, written in Rust.',
+        'A settings app for Hyprland and other desktops that don’t have one, written in Rust. Network, Bluetooth, displays, sound, input, wallpaper, apps and more.',
       logo: { src: './src/assets/mark.svg' },
       favicon: '/favicon.svg',
       customCss: ['./src/styles/custom.css'],
