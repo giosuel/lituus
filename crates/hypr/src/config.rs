@@ -18,15 +18,17 @@ pub struct Later<'a> {
 }
 
 /// Whether the Hyprland running reads a Lua config: the one decision every page and Set up…
-/// go by. Hyprland 0.55 and later read hyprland.lua, or else a hyprland.conf alone with the old
-/// (hyprlang) parser, and make a hyprland.lua when there's neither; older ones read only
-/// hyprlang. `eval` works only on Lua and `keyword` only on hyprlang. A version Hyprland didn't
-/// give counts as a new one.
+/// go by. Hyprland 0.57 and later read only Lua: a hyprland.conf alone is ignored, and a
+/// hyprland.lua made in its place. 0.55 and 0.56 read hyprland.lua, or else a hyprland.conf alone
+/// with the old (hyprlang) parser, and make a hyprland.lua when there's neither; older ones read
+/// only hyprlang. `eval` works only on Lua and `keyword` only on hyprlang. Without a version (no
+/// Hyprland to ask), the files decide.
 pub fn reads_lua(version: Option<&Version>, dir: &Path) -> bool {
-    if version.is_some_and(|v| !v.lua()) {
-        return false;
+    match version {
+        Some(v) if !v.lua() => false,
+        Some(v) if !v.hyprlang() => true,
+        _ => dir.join("hyprland.lua").exists() || !dir.join("hyprland.conf").exists(),
     }
-    dir.join("hyprland.lua").exists() || !dir.join("hyprland.conf").exists()
 }
 
 /// `$XDG_CONFIG_HOME/hypr`, or `~/.config/hypr`.
@@ -193,7 +195,7 @@ impl ConfigFile {
 
 /// Whether two paths name one file, also one that isn't there yet (in a folder that is): written
 /// another way (`./lituus.conf`), or through a link to the folder or the file.
-pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
+pub fn same_file(a: &Path, b: &Path) -> bool {
     let real = |p: &Path| p.canonicalize().ok().or_else(|| Some(p.parent()?.canonicalize().ok()?.join(p.file_name()?)));
     a == b || real(a).is_some_and(|a| Some(a) == real(b))
 }
@@ -364,9 +366,12 @@ mod tests {
         std::fs::write(d.join("hyprland.lua"), "").unwrap();
         assert!(!reads_lua(Some(&version("0.54.2")), &d));
         assert!(reads_lua(Some(&version("0.57.0")), &d));
-        // 0.55 and later with only a hyprland.conf: the old parser.
+        // 0.55 and 0.56 with only a hyprland.conf: the old parser. 0.57 has none: it reads the
+        // hyprland.lua it makes.
         std::fs::remove_file(d.join("hyprland.lua")).unwrap();
-        assert!(!reads_lua(Some(&version("0.57.0")), &d));
+        assert!(!reads_lua(Some(&version("0.56.2")), &d));
+        assert!(!reads_lua(Some(&version("0.55.0")), &d));
+        assert!(reads_lua(Some(&version("0.57.0")), &d));
         assert!(!reads_lua(None, &d));
         // Neither: Hyprland makes a hyprland.lua.
         std::fs::remove_file(d.join("hyprland.conf")).unwrap();

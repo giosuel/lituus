@@ -191,12 +191,13 @@ pub fn loaded(state: &mut State, read: Read) {
             state.lituus = config
                 .binds
                 .iter()
-                .filter(|b| b.file == own)
+                .filter(|b| lituus_hypr::same_file(&b.file, &own))
                 .filter_map(|b| Some((b.clone(), lituus_hypr::page_at(&text, b.line).filter(|p| p != SECTION)?)))
                 .collect();
             let section = lituus_hypr::section(&text, SECTION);
-            config.binds.retain(|b| b.file != own);
-            config.unbinds.retain(|u| u.file != own);
+            // The same file however the config names it (`./lituus.lua`, through a link).
+            config.binds.retain(|b| !lituus_hypr::same_file(&b.file, &own));
+            config.unbinds.retain(|u| !lituus_hypr::same_file(&u.file, &own));
             let lua = state.lua();
             // Where the config loads Lituus's file, as every page asks it (`loaded_at`).
             state.loads = state.file().loaded_in(&config);
@@ -211,6 +212,21 @@ pub fn loaded(state: &mut State, read: Read) {
         Err(lituus_hypr::Error::NotRunning) => state.not_running = true,
         Err(e) => state.error = Some(e.to_string()),
     }
+}
+
+/// Lituus's part of lituus.lua has a submap's bind as Lituus 0.6.0 and before wrote it, with an
+/// option `hl.bind` doesn't have (`shortcut_edit::stale`), so the bind took its keys everywhere:
+/// the part is written again, the bind inside its submap, as Power's lid bind is when it calls
+/// another Lituus (`power::rewrite_stale_binds`). Whether it was written.
+pub(crate) fn rewrite_stale(file: &ConfigFile) -> bool {
+    if !file.lua {
+        return false;
+    }
+    let Some(old) = file.read_section(SECTION).filter(|old| shortcut_edit::stale(old, &file.path())) else {
+        return false;
+    };
+    let mine = in_file_order(shortcut_edit::parse(&old, &file.path(), true));
+    file.write_section(SECTION, &shortcut_edit::text(&mine, true)).is_ok()
 }
 
 /// Lituus's part becomes `mine`: written to its file and applied with `lua` (none: Hyprland
@@ -499,28 +515,45 @@ fn workspace(w: &Value) -> String {
     }
 }
 
-fn direction(d: &str) -> &'static str {
+/// A direction in words; none for one Lituus doesn't know, which isn't called "below".
+fn direction(d: &str) -> Option<&'static str> {
     match d {
-        "left" | "l" => "on the left",
-        "right" | "r" => "on the right",
-        "up" | "u" | "t" => "above",
-        _ => "below",
+        "left" | "l" => Some("on the left"),
+        "right" | "r" => Some("on the right"),
+        "up" | "u" | "t" => Some("above"),
+        "down" | "d" | "b" => Some("below"),
+        _ => None,
     }
 }
 
 /// What a bind does, in words.
 pub fn describe(bind: &Bind) -> Described {
-    let Action::Dispatcher { name, .. } = &bind.action else {
-        return Described {
-            group: "Other",
-            title: if bind.description.is_empty() { "Set in your config".into() } else { bind.description.clone() },
-            detail: "Lua code Lituus doesn't read".into(),
-            mono: false,
-        };
+    let name = match &bind.action {
+        Action::Dispatcher { name, .. } => name,
+        // A hyprlang dispatcher Lituus has no words (and no Lua) for: by its name, as written.
+        Action::Hyprlang { dispatcher, arg } => {
+            return with_description(
+                bind,
+                Described {
+                    group: "Other",
+                    title: capitalised(dispatcher),
+                    detail: format!("{dispatcher} {arg}").trim_end().to_owned(),
+                    mono: true,
+                },
+            );
+        }
+        Action::Unread => {
+            return Described {
+                group: "Other",
+                title: if bind.description.is_empty() { "Set in your config".into() } else { bind.description.clone() },
+                detail: "Lua code Lituus doesn't read".into(),
+                mono: false,
+            };
+        }
     };
     let field = |f: &str| bind.action.field(f);
     let text = bind.action.text().unwrap_or_default();
-    let mut d = match name.as_str() {
+    let d = match name.as_str() {
         "exec_cmd" | "exec_raw" => command(text),
         "window.close" => described("Windows", "Close window"),
         "window.kill" => described("Windows", "Force-quit the app"),
@@ -547,11 +580,14 @@ pub fn describe(bind: &Bind) -> Described {
         "window.resize" => described("Windows", "Resize window"),
         "window.swap" => described("Windows", "Swap windows"),
         "window.cycle_next" => described("Windows", "Next window"),
-        "window.move" => match (field("workspace"), field("direction").and_then(Value::as_text)) {
-            (Some(w), _) => described("Workspaces", format!("Move window to {}", workspace(w))),
-            (None, Some(dir)) => {
-                described("Windows", format!("Move window {}", direction(dir).trim_start_matches("on the ")))
-            }
+        "window.move" => match (
+            field("workspace"),
+            field("direction").and_then(Value::as_text).and_then(direction),
+            field("monitor").and_then(text_of),
+        ) {
+            (Some(w), _, _) => described("Workspaces", format!("Move window to {}", workspace(w))),
+            (None, Some(dir), _) => described("Windows", format!("Move window {}", dir.trim_start_matches("on the "))),
+            (None, None, Some(m)) => described("Windows", format!("Move window to monitor {m}")),
             _ => described("Windows", "Move window"),
         },
         "layout" if text == "togglesplit" => described("Windows", "Switch split direction"),
@@ -562,7 +598,10 @@ pub fn describe(bind: &Bind) -> Described {
         "group.lock" | "group.lock_active" => described("Windows", "Lock the group"),
         "focus" => match (field("workspace"), field("direction").and_then(Value::as_text), field("monitor")) {
             (Some(w), _, _) => described("Workspaces", format!("Go to {}", workspace(w))),
-            (None, Some(dir), _) => described("Focus", format!("Focus the window {}", direction(dir))),
+            (None, Some(dir), _) => match direction(dir) {
+                Some(dir) => described("Focus", format!("Focus the window {dir}")),
+                None => described("Focus", "Focus"),
+            },
             (None, None, Some(m)) => described("Focus", format!("Focus monitor {}", text_of(m).unwrap_or_default())),
             _ if field("last").is_some() || field("urgent_or_last").is_some() => {
                 described("Focus", "Focus the last window")
@@ -589,7 +628,16 @@ pub fn describe(bind: &Bind) -> Described {
             Described { group: "Other", title: capitalised(&last), detail: format!("hl.dsp.{other}"), mono: true }
         }
     };
-    // A description of the user's own says it best; what it runs stays below it.
+    // For another window than the one in focus (`window.close({ window = "class:mpv" })`): which.
+    let d = match field("window").and_then(text_of) {
+        Some(w) if d.detail.is_empty() => Described { detail: format!("Window {w}"), mono: true, ..d },
+        _ => d,
+    };
+    with_description(bind, d)
+}
+
+/// A description of the user's own says it best; what the bind runs stays below it.
+fn with_description(bind: &Bind, mut d: Described) -> Described {
     if !bind.description.is_empty() {
         if d.detail.is_empty() {
             d.detail = d.title.clone();
@@ -1191,6 +1239,7 @@ fn base(state: &State, d: &Dialog) -> Option<Bind> {
             line: 0,
             end_line: 0,
             submap: String::new(),
+            submap_reset: String::new(),
         },
     };
     if let Some((mods, key)) = &d.keys {
@@ -2203,9 +2252,9 @@ mod tests {
         assert_eq!(state.file(), ConfigFile::new(&d, false));
         assert_eq!(titles(&view(&state)), ["# WINDOWS", "Close window"]);
         assert_eq!(view(&state).hero.detail, d.join("hyprland.conf").display().to_string());
-        // Hyprland 0.57 and only a hyprland.conf: its old parser reads that.
+        // Hyprland 0.56 and only a hyprland.conf: its old parser reads that. (0.57 has none.)
         std::fs::remove_file(d.join("hyprland.lua")).unwrap();
-        loaded(&mut state, read_at(&d, Some(&version("0.57.0")), None));
+        loaded(&mut state, read_at(&d, Some(&version("0.56.2")), None));
         assert_eq!(state.file(), ConfigFile::new(&d, false));
         let id = row(&view(&state), "Close window").id.to_string();
         act_with(None, &mut state, "toggle", &id);
@@ -2402,5 +2451,16 @@ mod tests {
         assert_eq!(command("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle").title, "Mute or unmute");
         assert_eq!(command("pamixer --default-source -t").title, "Mute the microphone");
         assert_eq!(command("amixer sset Master toggle").title, "Mute or unmute");
+    }
+
+    /// hyprlang's `movewindow, mon:+1` moves the window to a monitor, not below; nor is a
+    /// direction Lituus doesn't know "below".
+    #[test]
+    fn a_window_moved_to_a_monitor_isnt_moved_below() {
+        let conf = |line: &str| lituus_hypr::parse_conf(line, Path::new("hyprland.conf")).binds.remove(0);
+        assert_eq!(describe(&conf("bind = SUPER SHIFT, M, movewindow, mon:+1\n")).title, "Move window to monitor +1");
+        assert_eq!(describe(&conf("bind = SUPER SHIFT, J, movewindow, d\n")).title, "Move window below");
+        let lua = |text: &str| lituus_hypr::parse_lua(text, Path::new("hyprland.lua")).binds.remove(0);
+        assert_eq!(describe(&lua(r#"hl.bind("SUPER + X", hl.dsp.focus({ direction = "sideways" }))"#)).title, "Focus");
     }
 }

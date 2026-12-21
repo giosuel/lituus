@@ -189,3 +189,112 @@ fn hyprland_accepts_the_lua_file() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A bind of a submap, as Lituus writes it (`Bind::to_lua`), is in that submap for Hyprland, and a
+/// submap defined a second time keeps the binds it had. `hl.bind` gives the bind back, and with it
+/// the submap Hyprland put it in: the config counts them and reports them as its error.
+/// (`{ submap = "resize" }`, as Lituus 0.6.0 wrote it, is no option of `hl.bind`: Hyprland ignored
+/// it, and the bind took its keys everywhere.)
+#[test]
+fn hyprland_puts_a_submaps_bind_in_its_submap() {
+    let dir = std::env::temp_dir().join(format!("lituus-verify-submap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let Some(mut verify) = hyprland(&dir) else {
+        assert!(
+            std::env::var_os("LITUUS_REQUIRE_HYPRLAND").is_none(),
+            "LITUUS_REQUIRE_HYPRLAND is set, but there's no Hyprland to check with"
+        );
+        eprintln!("no Hyprland to check with: skipped");
+        return;
+    };
+    // The user's resize submap, and Lituus's change to its Right key, as Shortcuts writes it.
+    let conf = "submap = resize\nbinde = , right, exec, notify-send wider\nsubmap = reset\n";
+    let changed = lituus_hypr::parse_conf(conf, std::path::Path::new("x.conf")).binds.remove(0);
+    let lituus = format!(
+        "-- Written by Lituus (Shortcuts). Change it in Lituus.\nhl.unbind(\"right\")\n{}\n",
+        changed.to_lua().unwrap()
+    );
+    std::fs::write(dir.join("lituus.lua"), &lituus).unwrap();
+    std::fs::write(
+        dir.join("hyprland.lua"),
+        "local bind, made = hl.bind, {}\n\
+         hl.bind = function(keys, ...)\n\
+           local b = bind(keys, ...)\n\
+           made[#made + 1] = { keys = keys, bind = b }\n\
+           return b\n\
+         end\n\
+         hl.define_submap(\"resize\", function()\n\
+           hl.bind(\"right\", hl.dsp.window.resize({ x = 10, y = 0, relative = true }), { repeating = true })\n\
+           hl.bind(\"escape\", hl.dsp.submap(\"reset\"))\n\
+         end)\n\
+         require(\"lituus\")\n\
+         local said = {}\n\
+         for _, m in ipairs(made) do\n\
+           if m.bind:is_enabled() then\n\
+             said[#said + 1] = m.keys .. \" in [\" .. tostring(m.bind.submap) .. \"]\"\n\
+           end\n\
+         end\n\
+         error(\"binds: \" .. table.concat(said, \", \") .. \".\")\n",
+    )
+    .unwrap();
+    let out = verify.output().expect("Hyprland --verify-config");
+    let report = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    // The binds Hyprland has in the end: the config's Escape (its Right was unbound by Lituus's
+    // part) and Lituus's Right, both in the submap.
+    assert!(
+        report.contains("binds: escape in [resize], right in [resize]."),
+        "Lituus's bind isn't in the submap, or the submap lost a bind:\n{report}\n{lituus}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// hyprlang's binds as Lituus carries them over to Lua (`Bind::to_lua` of what `parse_conf`
+/// reads): their arguments in the Lua forms' own fields (`window`, `monitor`, `x` and `y`, `next`,
+/// `direction`, `action`), and a one-shot submap's reset name. Hyprland loads them without an
+/// error: a field or dispatcher it doesn't have stops the rest of lituus.lua.
+#[test]
+fn hyprland_takes_the_binds_carried_over_from_hyprlang() {
+    let dir = std::env::temp_dir().join(format!("lituus-verify-carried-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let Some(mut verify) = hyprland(&dir) else {
+        assert!(
+            std::env::var_os("LITUUS_REQUIRE_HYPRLAND").is_none(),
+            "LITUUS_REQUIRE_HYPRLAND is set, but there's no Hyprland to check with"
+        );
+        eprintln!("no Hyprland to check with: skipped");
+        return;
+    };
+    let conf = "bind = SUPER, X, closewindow, class:mpv\n\
+                bind = SUPER, K, killwindow, title:^(Firefox)$\n\
+                bind = SUPER, V, togglefloating, class:mpv\n\
+                bind = SUPER, T, settiled, class:mpv\n\
+                bind = SUPER, P, pin, class:mpv\n\
+                bind = SUPER, O, pseudo, class:mpv\n\
+                bind = SUPER SHIFT, M, movewindow, mon:+1\n\
+                bind = SUPER, M, movetoworkspace, 3,class:mpv\n\
+                bind = SUPER, N, movetoworkspacesilent, name:mail\n\
+                binde = SUPER, right, resizeactive, 10 -10\n\
+                bind = SUPER, R, resizeactive, exact 800 600\n\
+                bind = ALT, Tab, cyclenext,\n\
+                bind = ALT SHIFT, Tab, cyclenext, prev\n\
+                bind = SUPER CTRL, left, swapwindow, l\n\
+                bindl = , F12, dpms, off eDP-1\n\
+                bind = SUPER, F10, pass, class:^(obs)$\n\
+                submap = open, reset\n\
+                bind = , F, exec, firefox\n\
+                submap = reset\n";
+    let binds = lituus_hypr::parse_conf(conf, std::path::Path::new("lituus.conf")).binds;
+    let lines: Vec<String> = binds.iter().map(|b| b.to_lua().unwrap_or_else(|| panic!("no Lua for {b:?}"))).collect();
+    let text = format!("-- Written by Lituus (Shortcuts). Change it in Lituus.\n{}\n", lines.join("\n"));
+    std::fs::write(dir.join("lituus.lua"), &text).unwrap();
+    std::fs::write(dir.join("hyprland.lua"), "require(\"lituus\")\n").unwrap();
+    let out = verify.output().expect("Hyprland --verify-config");
+    let report = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    let errors: Vec<&str> = report.lines().filter(|l| l.contains("lituus.lua")).collect();
+    assert!(
+        errors.is_empty() && report.contains("config ok"),
+        "Hyprland found problems ({}):\n{report}\n{text}",
+        out.status
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
