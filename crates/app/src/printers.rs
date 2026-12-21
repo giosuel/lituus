@@ -55,6 +55,9 @@ pub struct Add {
     /// known.
     pub avahi: Option<Presence>,
     pub services: Vec<Service>,
+    /// The loopback interface's index, read when the dialog opens: Avahi's services on it are
+    /// this computer's own queues (R1-10).
+    pub loopback: i32,
     /// USB printers that need a driver (admins only): the device, an installed driver for it,
     /// else the package that has one.
     pub usb: Vec<(Device, Option<String>, Option<&'static str>)>,
@@ -81,6 +84,8 @@ pub struct State {
     pub reread: bool,
     /// The worker's commands.
     pub commands: Option<UnboundedSender<Command>>,
+    /// The printer last resumed, and when (Unix time): one CUPS paused again since says so.
+    pub resumed: Option<(String, i64)>,
 }
 
 impl State {
@@ -237,6 +242,8 @@ struct Worker {
     busy: bool,
     not_running: bool,
     looking: Option<tokio::task::JoinHandle<()>>,
+    /// The local time's offset from UTC: asked when the page opens, not on every read (R1-10).
+    offset: Option<i64>,
 }
 
 impl Worker {
@@ -256,6 +263,7 @@ impl Worker {
             busy: false,
             not_running: false,
             looking: None,
+            offset: None,
         }
     }
 
@@ -293,10 +301,18 @@ impl Worker {
                         None => std::future::pending().await,
                     }
                 } => match signal {
-                    // Read once they're quiet for 150 ms.
+                    // Read once they're quiet for 150 ms, and at the latest a second after the
+                    // first: signals without end mustn't keep the worker from reading and from
+                    // its commands (R4-13).
                     Some(()) => {
                         if let Some(stream) = changes.as_mut() {
-                            while let Ok(Some(())) = tokio::time::timeout(Duration::from_millis(150), stream.next()).await {}
+                            let latest = tokio::time::Instant::now() + Duration::from_secs(1);
+                            loop {
+                                let until = latest.min(tokio::time::Instant::now() + Duration::from_millis(150));
+                                if !matches!(tokio::time::timeout_at(until, stream.next()).await, Ok(Some(()))) {
+                                    break;
+                                }
+                            }
                         }
                         self.read(false).await
                     }
@@ -373,14 +389,14 @@ impl Worker {
     /// Reads everything and hands it to the page; false when the window is gone.
     async fn read(&mut self, probe: bool) -> bool {
         self.last = Some(Instant::now());
+        if probe || self.offset.is_none() {
+            self.offset = Some(local_offset());
+        }
         let mut r = Read {
             installed: lituus_print::installed(),
             elsewhere: lituus_print::elsewhere(),
-            offset: local_offset(),
-            now: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0),
+            offset: self.offset.unwrap_or(0),
+            now: unix_now(),
             ..Read::default()
         };
         match self.client.snapshot().await {
@@ -417,6 +433,11 @@ impl Worker {
         self.not_running = r.not_running;
         deliver(&self.weak, Event::Read(Box::new(r)))
     }
+}
+
+/// Now, in seconds since 1970 (cupsd's times are too).
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 /// The local time's offset from UTC in seconds ("+0100" from `date`).
@@ -527,11 +548,9 @@ async fn run_change(client: &Client, admin: Option<&Admin>, change: &Change) -> 
     result.map_err(|e| problem(&e, admin.access() == Access::PkHelper))
 }
 
-/// After the confirmation: removes the printer.
+/// After the confirmation: removes the printer. It stays selected until it's gone: a removal
+/// that's refused leaves the page on it (R1-10); once it's gone, the default is shown.
 pub fn remove(state: &mut State, name: String) {
-    if state.selected.as_deref() == Some(name.as_str()) {
-        state.selected = None;
-    }
     change(state, Change::Remove(name));
 }
 
@@ -635,7 +654,10 @@ pub fn act(state: &mut State, verb: &str, value: i32, text: &str) {
             change(state, Change::Cancel { job: value, mine });
         }
         "test-page" => change(state, Change::TestPage(name)),
-        "resume" => change(state, Change::Resume(name)),
+        "resume" => {
+            state.resumed = Some((name.clone(), unix_now()));
+            change(state, Change::Resume(name));
+        }
         "make-default" => {
             match Client::local().set_default(&name) {
                 Ok(()) => state.read.snapshot.default = Some(name),
@@ -666,7 +688,7 @@ fn close_add(state: &mut State) {
 fn open_add(state: &mut State) {
     close_add(state);
     let generation = state.add.generation + 1;
-    state.add = Add { open: true, searching: true, generation, ..Add::default() };
+    state.add = Add { open: true, searching: true, generation, loopback: avahi::loopback_index(), ..Add::default() };
     state.send(Command::Look(generation));
 }
 
@@ -741,7 +763,7 @@ async fn look(weak: slint::Weak<MainWindow>, generation: u64, client: Client, us
 /// The dialog's rows: Avahi's printers and USB ones, each once.
 fn found(state: &State) -> Vec<Found> {
     let queues = &state.read.snapshot.printers;
-    let mut rows = avahi::printers(&state.add.services, queues, avahi::loopback_index());
+    let mut rows = avahi::printers(&state.add.services, queues, state.add.loopback);
     for (d, ppd, package) in &state.add.usb {
         let id = lituus_print::drivers::device_id(&d.id);
         let title =
@@ -766,12 +788,14 @@ fn found(state: &State) -> Vec<Found> {
     rows
 }
 
-/// The names a new queue can't have: the printers', and cupsd's temporary queues' (R1-2). A
-/// temporary queue is named as the new printer would be, and cups-pk-helper's PrinterAdd can't
-/// make it permanent: it would vanish minutes later.
+/// The names a new queue can't have: the printers', and on cups-pk-helper's way cupsd's
+/// temporary queues' too (R1-2). A temporary queue is named as the new printer would be. Through
+/// the socket the add takes it over and makes it permanent (R1-8: no "Name_2" beside it that print
+/// dialogs show twice); PrinterAdd can't, and the queue would go minutes later.
 fn taken(state: &State) -> Vec<String> {
     let snapshot = &state.read.snapshot;
-    snapshot.printers.iter().map(|p| p.name.clone()).chain(snapshot.temporary.iter().cloned()).collect()
+    let temporary = snapshot.temporary.iter().filter(|_| state.read.access != Access::Admin);
+    snapshot.printers.iter().map(|p| p.name.clone()).chain(temporary.cloned()).collect()
 }
 
 fn local_paper() -> String {
@@ -842,6 +866,11 @@ fn add_address(state: &mut State, typed: &str) {
         );
         return;
     };
+    // As the found printers are: one that's added already isn't added twice (R1-10).
+    if let Some(p) = state.read.snapshot.printers.iter().find(|p| p.device_uri == uri) {
+        state.add.error = Some(format!("That printer is added already, as “{}”.", p.title()));
+        return;
+    }
     let new = NewPrinter {
         name: lituus_print::queue_name(&host, &taken(state)),
         uri,
@@ -928,18 +957,28 @@ fn quoted(text: &str) -> String {
 /// S-413, S-414): CUPS stopped it after a job failed, someone paused it (with or without a
 /// reason), or it refuses new jobs. Resume, beside it, undoes both.
 fn pause_notice(state: &State, p: &Printer) -> Option<(String, String)> {
+    let at = |time: i64| when(time, state.read.now, state.read.offset);
     let since = |what: &str| match p.state_since {
         0 => what.to_owned(),
-        at => format!("{what} since {}", when(at, state.read.now, state.read.offset)),
+        time => format!("{what} since {}", at(time)),
     };
+    // Resumed, and paused again since (the printer still doesn't answer): said, with when, or
+    // Resume looks like it did nothing (R1-9).
+    let again = p.state_since > 0
+        && state.resumed.as_ref().is_some_and(|(name, resumed)| name == &p.name && p.state_since >= *resumed);
     if p.state == PrinterState::Stopped {
         if let Some(job) = failed_job(state, p) {
             let name = if job.name.is_empty() { format!("Job {}", job.id) } else { job.name.clone() };
             let fix = if p.networked() { "is on and on the network" } else { "is on and connected" };
+            let (title, still) = if again {
+                (format!("Paused again at {}", at(p.state_since)), " still")
+            } else {
+                ("CUPS paused it after a job failed".into(), "")
+            };
             return Some((
-                "CUPS paused it after a job failed".into(),
+                title,
                 format!(
-                    "{name} couldn't be sent: {} Resume once the printer {fix}; the job is tried again.",
+                    "{name}{still} couldn't be sent: {} Resume once the printer {fix}; the job is tried again.",
                     quoted(&p.message)
                 ),
             ));
@@ -949,7 +988,8 @@ fn pause_notice(state: &State, p: &Printer) -> Option<(String, String)> {
             None => "Someone paused it, with cupsdisable or another printer app.".into(),
         };
         let refusing = if p.accepting { "" } else { " New jobs are refused too." };
-        return Some((since("Paused"), format!("{who} Jobs wait in the queue until it's resumed.{refusing}")));
+        let title = if again { format!("Paused again at {}", at(p.state_since)) } else { since("Paused") };
+        return Some((title, format!("{who} Jobs wait in the queue until it's resumed.{refusing}")));
     }
     if !p.accepting {
         let who = match reason(p) {
@@ -1595,13 +1635,33 @@ pub(crate) mod tests {
         assert_eq!(view(&state).add_avahi, "on");
     }
 
-    /// A new printer isn't named as one of cupsd's temporary queues, which would stay temporary
-    /// and go minutes later (R1-2).
+    /// Through cups-pk-helper a new printer isn't named as one of cupsd's temporary queues, which
+    /// would stay temporary and go minutes later (R1-2); an admin's add takes it over (R1-8).
     #[test]
     fn a_new_printer_isnt_named_as_a_temporary_queue() {
         let mut state = sample();
         state.read.snapshot.temporary = vec!["Canon_TS5300_series".into()];
+        state.read.access = Access::PkHelper;
         assert_eq!(lituus_print::queue_name("Canon TS5300 series", &taken(&state)), "Canon_TS5300_series_2");
+        // An admin's add takes it over (R1-8).
+        state.read.access = Access::Admin;
+        assert_eq!(lituus_print::queue_name("Canon TS5300 series", &taken(&state)), "Canon_TS5300_series");
+    }
+
+    /// An address that's a printer's already isn't added a second time, as a found printer
+    /// that's added isn't (R1-10).
+    #[test]
+    fn an_address_thats_added_already_isnt_added_again() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = sample();
+        state.commands = Some(tx);
+        open_add(&mut state);
+        while rx.try_recv().is_ok() {}
+        act(&mut state, "add-address", 0, "hp-officejet.local");
+        assert_eq!(state.add.error.as_deref(), Some("That printer is added already, as “HP OfficeJet Pro 8020”."));
+        assert!(rx.try_recv().is_err() && state.add.adding.is_none());
+        act(&mut state, "add-address", 0, "canon.local");
+        assert!(matches!(rx.try_recv(), Ok(Command::Add { .. })));
     }
 
     /// The page's clicks become the worker's commands: one's own job is cancelled as itself,
@@ -1717,6 +1777,18 @@ pub(crate) mod tests {
         state.read.missing.insert("Brother".into());
         assert_eq!(view(&state).1.printers[0].meta, "Paused · your default");
         state.read.missing.remove("Brother");
+
+        // Resumed, and paused again by CUPS since: said, with when (R1-9). Paused before the
+        // Resume (a read from before it): as it was.
+        let now = state.read.now;
+        state.resumed = Some(("Brother".into(), now - 120));
+        state.read.snapshot.printers[0].state_since = now - 60;
+        let v = view(&state).0;
+        assert_eq!(v.paused_title, "Paused again at 02:25");
+        assert!(v.paused_text.starts_with("invoice-2026-11.pdf still couldn't be sent: "), "{}", v.paused_text);
+        state.read.snapshot.printers[0].state_since = now - 180;
+        assert_eq!(view(&state).0.paused_title, "CUPS paused it after a job failed");
+        state.resumed = None;
 
         // On USB: connected rather than on the network.
         state.read.snapshot.printers[0].device_uri = "usb://Brother/HL-L2350DW".into();

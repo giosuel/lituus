@@ -76,11 +76,14 @@ impl Admin {
         // Asked of cupsd now, not of the page's list, which may be older: an add under a
         // printer's name changes that printer (CUPS-Add-Modify-Printer and PrinterAdd both do),
         // and the helper's way removes the queue again when a later step fails (R4-14). cupsd's
-        // names don't tell case apart. Through the socket, a temporary queue cupsd made for this
-        // printer is taken over (`printer-is-temporary=false`); the helper can't clear the flag.
+        // names don't tell case apart. A temporary queue (one cupsd made on its own for a printer
+        // a print dialog found) is taken over through the socket, made permanent by
+        // `printer-is-temporary=false` (R1-8); the helper can't clear the flag, so there the
+        // queue would go minutes later, and its name is taken.
         let (printers, temporary, _) = self.client.printers_and_server().await?;
         let helper = matches!(self.way, Way::Helper(_));
-        if printers.iter().any(|p| p.name.eq_ignore_ascii_case(&new.name) && (helper || !temporary.contains(&p.name))) {
+        let mut taken = printers.iter().map(|p| &p.name).chain(temporary.iter().filter(|_| helper));
+        if taken.any(|n| n.eq_ignore_ascii_case(&new.name)) {
             return Err(Error::Exists(new.name.clone()));
         }
         match &self.way {

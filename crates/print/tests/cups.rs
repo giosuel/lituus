@@ -291,6 +291,73 @@ async fn a_driverless_printer_is_added_ready_with_the_local_paper_and_not_shared
     assert!(!c.printers().await.unwrap().iter().any(|p| p.name == "Added"));
 }
 
+/// Makes a temporary queue, as cupsd does for a printer a print dialog found: one that isn't
+/// listed and goes once it's been idle a while.
+async fn temporary_queue(name: &str, uri: &str) {
+    use ipp::model::{DelimiterTag, IppVersion, Operation};
+    use ipp::prelude::{IppAttribute, IppRequestResponse, IppValue};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let socket = std::env::var("LITUUS_CUPS_SOCKET").unwrap();
+    let mut req = IppRequestResponse::new(IppVersion::v2_0(), Operation::CupsCreateLocalPrinter, None).unwrap();
+    let attrs = req.attributes_mut();
+    let attr = |n: &str, v| IppAttribute::with_name(n, v).unwrap();
+    // cupsd wants a printer-uri (its own), and the request from a local socket.
+    attrs.add(DelimiterTag::OperationAttributes, attr("printer-uri", IppValue::new_uri("ipp://localhost/").unwrap()));
+    attrs.add(
+        DelimiterTag::OperationAttributes,
+        attr("requesting-user-name", IppValue::new_name_without_language(lituus_print::user::name()).unwrap()),
+    );
+    attrs
+        .add(DelimiterTag::PrinterAttributes, attr("printer-name", IppValue::new_name_without_language(name).unwrap()));
+    attrs.add(DelimiterTag::PrinterAttributes, attr("device-uri", IppValue::new_uri(uri).unwrap()));
+    let body = req.to_bytes().to_vec();
+    let head = format!(
+        "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/ipp\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(&body).await.unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).await.unwrap();
+    let at = answer.windows(4).position(|w| w == b"\r\n\r\n").expect("an HTTP answer") + 4;
+    let status = u16::from_be_bytes([answer[at + 2], answer[at + 3]]);
+    assert!(status < 0x0100, "CUPS-Create-Local-Printer: {status:#06x}");
+}
+
+/// A temporary queue under the name a new printer gets is taken over through the socket: made
+/// permanent, rather than a "Name_2" beside it that print dialogs show twice until the temporary
+/// one goes (R1-8). cups-pk-helper can't clear the flag, so there the name is taken.
+#[tokio::test]
+async fn an_add_takes_a_temporary_queue_over_through_the_socket() {
+    let Some(c) = client() else { return };
+    if empty() || !may_change() {
+        return;
+    }
+    // An address no queue has: cupsd otherwise answers with that queue ("already exists").
+    let (name, uri) = ("Found_Printer", "ipp://127.0.0.1:8631/ipp/print");
+    temporary_queue(name, uri).await;
+    assert!(c.snapshot().await.unwrap().temporary.iter().any(|t| t == name));
+    let new = NewPrinter {
+        name: name.into(),
+        uri: uri.into(),
+        ppd: "everywhere".into(),
+        info: "Found printer".into(),
+        location: String::new(),
+    };
+    let got = way(&c).await.add(&new, "iso_a4_210x297mm").await;
+    if helper() {
+        assert!(matches!(&got, Err(Error::Exists(n)) if n == name), "{got:?}");
+        return;
+    }
+    got.unwrap();
+    let snap = c.snapshot().await.unwrap();
+    assert!(!snap.temporary.iter().any(|t| t == name), "{:?}", snap.temporary);
+    let p = snap.printers.iter().find(|p| p.name == name).expect("listed: it's permanent now");
+    assert_eq!((p.title(), p.device_uri.as_str()), ("Found printer", uri));
+    way(&c).await.remove(name).await.unwrap();
+}
+
 /// An add under the name of a printer there is already is refused, and leaves that printer as it
 /// was, whichever way: it would have changed its address and driver, and the helper's way removed
 /// the queue when a later step failed (R4-14). Names don't tell case apart.
