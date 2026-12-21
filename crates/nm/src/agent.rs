@@ -130,7 +130,8 @@ pub fn kept_secrets(settings: &Settings) -> Vec<(String, String, String)> {
         }
         for (key, value) in values {
             let Ok(value) = <&str>::try_from(&**value) else { continue };
-            if values.contains_key(&flags_key(key)) && kept_by_agent(settings, setting, key) {
+            if is_secret(setting, key) && values.contains_key(&flags_key(key)) && kept_by_agent(settings, setting, key)
+            {
                 found.push((setting.clone(), key.clone(), value.to_owned()));
             }
         }
@@ -148,22 +149,75 @@ pub fn kept_keys(settings: &Settings) -> Vec<(String, String)> {
         let flag_keys: Vec<String> = if setting == "vpn" {
             let data = values.get("data").and_then(|v| <HashMap<String, String>>::try_from(v.clone()).ok());
             data.unwrap_or_default().into_keys().collect()
-        } else if setting == "connection" {
-            // `mptcp-flags` isn't a secret's.
-            Vec::new()
         } else {
-            values.keys().filter(|k| *k != "phase1-auth-flags").cloned().collect()
+            values.keys().cloned().collect()
         };
         for flags in flag_keys {
             let Some(key) = flags.strip_suffix("-flags") else { continue };
             let key = if key == "wep-key" { "wep-key0" } else { key };
-            if kept_by_agent(settings, setting, key) {
+            if is_secret(setting, key) && kept_by_agent(settings, setting, key) {
                 found.push((setting.clone(), key.to_owned()));
             }
         }
     }
     found.sort();
     found
+}
+
+/// Whether `key` of `setting` is one of NetworkManager's secrets (libnm's NM_SETTING_PARAM_SECRET
+/// properties, as of NetworkManager 1.60); any key of a VPN's `vpn.data` with `-flags` is its plugin's secret's. Other keys
+/// end in `-flags` too and aren't secrets' flags: `ipv4.dhcp-hostname-flags`,
+/// `connection.mptcp-flags`, `802-1x.phase1-auth-flags`, DCB's. A WireGuard peer's pre-shared key
+/// is inside `wireguard.peers`, not a key of its own.
+fn is_secret(setting: &str, key: &str) -> bool {
+    match setting {
+        "vpn" => true,
+        "802-11-wireless-security" => {
+            matches!(key, "psk" | "wep-key0" | "wep-key1" | "wep-key2" | "wep-key3" | "leap-password")
+        }
+        "802-1x" => matches!(
+            key,
+            "password"
+                | "password-raw"
+                | "pin"
+                | "private-key-password"
+                | "phase2-private-key-password"
+                | "ca-cert-password"
+                | "phase2-ca-cert-password"
+                | "client-cert-password"
+                | "phase2-client-cert-password"
+        ),
+        "wireguard" => key == "private-key",
+        "gsm" => matches!(key, "password" | "pin" | "initial-eps-bearer-password"),
+        "wifi-p2p" => key == "wps-pin",
+        "cdma" | "pppoe" | "adsl" => key == "password",
+        "macsec" => key == "mka-cak",
+        _ => false,
+    }
+}
+
+/// A secret's value, if these settings carry it (in `vpn.secrets` for VPN secrets).
+pub fn secret_value(settings: &Settings, setting: &str, key: &str) -> Option<String> {
+    let group = settings.get(setting)?;
+    if setting == "vpn" {
+        let secrets = group.get("secrets").and_then(|v| <HashMap<String, String>>::try_from(v.clone()).ok())?;
+        return secrets.get(key).cloned();
+    }
+    group.get(key).and_then(|v| <&str>::try_from(&**v).ok()).map(str::to_owned)
+}
+
+/// Puts a secret's value into these settings (in `vpn.secrets` for VPN secrets).
+pub fn put_secret(settings: &mut Settings, setting: &str, key: &str, value: &str) {
+    let group = settings.entry(setting.to_owned()).or_default();
+    let (name, value) = if setting == "vpn" {
+        let mut secrets =
+            group.get("secrets").and_then(|v| <HashMap<String, String>>::try_from(v.clone()).ok()).unwrap_or_default();
+        secrets.insert(key.to_owned(), value.to_owned());
+        ("secrets".to_owned(), Value::from(secrets))
+    } else {
+        (key.to_owned(), Value::from(value))
+    };
+    group.insert(name, OwnedValue::try_from(value).expect("no file descriptors"));
 }
 
 /// Sets a secret's flags (in `vpn.data` for VPN secrets).
@@ -563,6 +617,46 @@ mod tests {
         assert_eq!(kept_keys(&s), [pair("802-11-wireless-security", "wep-key0"), pair("802-1x", "password")]);
         let data = <HashMap<String, String>>::try_from(s["vpn"]["data"].clone()).unwrap();
         assert_eq!((data["password-flags"].as_str(), data["remote"].as_str()), ("0", "vpn.example.org"));
+    }
+
+    /// Only secrets' flags count. `ipv4.dhcp-hostname-flags` (NMDhcpHostnameFlags: 1 is
+    /// fqdn-serv-update) and DCB's `app-fcoe-flags` end in `-flags` too: taken for secrets'
+    /// flags, the DHCP hostname went to the keyring as a password, and without a keyring a save
+    /// reset its flags to 0.
+    #[test]
+    fn only_secrets_flags_count() {
+        let s = settings(&[
+            ("ipv4", &[("dhcp-hostname", "thinkpad".into()), ("dhcp-hostname-flags", 1u32.into())]),
+            ("dcb", &[("app-fcoe-flags", 1u32.into())]),
+            (
+                "802-11-wireless-security",
+                &[("key-mgmt", "wpa-psk".into()), ("psk", "secret!".into()), ("psk-flags", 1u32.into())],
+            ),
+        ]);
+        let psk = || ("802-11-wireless-security".to_owned(), "psk".to_owned());
+        assert_eq!(kept_keys(&s), [psk()]);
+        assert_eq!(kept_secrets(&s), [(psk().0, psk().1, "secret!".to_owned())]);
+        // Newer secrets count too: an LTE bearer's password (NetworkManager 1.52).
+        let lte = settings(&[("gsm", &[("initial-eps-bearer-password-flags", 1u32.into())])]);
+        assert_eq!(kept_keys(&lte), [("gsm".to_owned(), "initial-eps-bearer-password".to_owned())]);
+    }
+
+    /// A secret is put where NetworkManager reads it, and read back from there: a VPN's in
+    /// `vpn.secrets`, any other as a key of its setting.
+    #[test]
+    fn a_secret_is_put_and_read_where_networkmanager_keeps_it() {
+        let mut s = settings(&[("802-11-wireless-security", &[("psk-flags", 0u32.into())])]);
+        assert_eq!(secret_value(&s, "802-11-wireless-security", "psk"), None);
+        put_secret(&mut s, "802-11-wireless-security", "psk", "pass1234");
+        put_secret(&mut s, "vpn", "cert-pass", "key pass");
+        put_secret(&mut s, "vpn", "password", "pw");
+        assert_eq!(secret_value(&s, "802-11-wireless-security", "psk").as_deref(), Some("pass1234"));
+        assert_eq!(secret_value(&s, "vpn", "cert-pass").as_deref(), Some("key pass"));
+        assert_eq!(
+            secret_value(&s, "vpn", "password").as_deref(),
+            Some("pw"),
+            "the second VPN secret replaced the first"
+        );
     }
 
     /// A new WEP key from the password dialog goes to the keyring like a WPA one: its flags are
