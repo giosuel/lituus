@@ -1307,9 +1307,11 @@ pub fn bind_rows(window: &MainWindow) {
 pub fn render(window: &MainWindow, state: &State) {
     let (v, r) = view(state);
     window.set_printers(v);
-    PRINTERS.with(|l| rows::show(l, r.printers));
-    JOBS.with(|l| rows::show(l, r.jobs));
-    FOUND.with(|l| rows::show(l, r.found));
+    // By key: a job that's done, or a printer that's found, doesn't move a click onto its
+    // neighbour (R6-3).
+    PRINTERS.with(|l| rows::show_by(l, r.printers, |p| p.id.clone()));
+    JOBS.with(|l| rows::show_by(l, r.jobs, |j| j.id));
+    FOUND.with(|l| rows::show_by(l, r.found, |f| f.id.clone()));
 }
 
 #[cfg(test)]

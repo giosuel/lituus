@@ -788,9 +788,10 @@ pub fn quick_model() -> ModelRc<SoundApp> {
     QUICK_ROWS.with(rows::model)
 }
 
-/// The quick popup's apps.
+/// The quick popup's apps, by stream: an app that starts playing goes first, and the row being
+/// dragged stays the same app's (R6-3).
 pub fn show_quick(apps: &[SoundApp]) {
-    QUICK_ROWS.with(|l| rows::show(l, apps.to_vec()));
+    QUICK_ROWS.with(|l| rows::show_by(l, apps.to_vec(), |a| a.id.clone()));
 }
 
 pub fn render(window: &MainWindow, state: &State) {
@@ -800,8 +801,8 @@ pub fn render(window: &MainWindow, state: &State) {
         window.set_sound_tab(0);
     }
     window.set_sound(view);
-    APPS.with(|l| rows::show(l, r.apps));
-    RECORDINGS.with(|l| rows::show(l, r.recordings));
+    APPS.with(|l| rows::show_by(l, r.apps, |a| a.id.clone()));
+    RECORDINGS.with(|l| rows::show_by(l, r.recordings, |a| a.id.clone()));
 }
 
 #[cfg(test)]

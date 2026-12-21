@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use slint::{Model, ModelRc, VecModel};
 
-/// A list's model: made empty, bound once with `model()`, changed with `show`.
+/// A list's model: made empty, bound once with `model()`, changed with `show`/`show_by`.
 pub type List<T> = Rc<VecModel<T>>;
 
 /// The model to bind a rows global's property to, once.
@@ -34,6 +34,45 @@ pub fn show<T: Clone + PartialEq + 'static>(list: &List<T>, rows: Vec<T>) {
     }
 }
 
+/// `rows` in `list`, matched by `key` rather than by place: a row that stays keeps its row in the
+/// model, and with it its instance in the UI and a drag or press on it; one that's gone is
+/// removed, a new one inserted where it goes, and one that moved is taken out and put in again
+/// (a model has no move). Matched by place, rows that come and go above the one in use (an app
+/// that starts playing goes first in the quick popup) carried a drag on to another app's row
+/// (R6-3).
+pub fn show_by<T, K>(list: &List<T>, rows: Vec<T>, key: impl Fn(&T) -> K)
+where
+    T: Clone + PartialEq + 'static,
+    K: PartialEq,
+{
+    let keys: Vec<K> = rows.iter().map(&key).collect();
+    // From the end, so the places before stay right.
+    for i in (0..list.row_count()).rev() {
+        if list.row_data(i).is_none_or(|row| !keys.contains(&key(&row))) {
+            list.remove(i);
+        }
+    }
+    for (i, row) in rows.into_iter().enumerate() {
+        let at = (i..list.row_count()).find(|&j| list.row_data(j).is_some_and(|r| key(&r) == keys[i]));
+        match at {
+            Some(j) if j == i => {
+                if list.row_data(i).as_ref() != Some(&row) {
+                    list.set_row_data(i, row);
+                }
+            }
+            Some(j) => {
+                list.remove(j);
+                list.insert(i, row);
+            }
+            None => list.insert(i, row),
+        }
+    }
+    // Two rows with one key leave one behind.
+    while list.row_count() > keys.len() {
+        list.remove(list.row_count() - 1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -51,5 +90,26 @@ mod tests {
         assert_eq!(rows(&list), ["a", "c"]);
         show(&list, vec!["x"]);
         assert_eq!(rows(&list), ["x"]);
+    }
+
+    /// Rows matched by key: new ones go in where they belong, gone ones go, moved ones move,
+    /// and the model ends as the rows (R6-3).
+    #[test]
+    fn rows_by_key() {
+        let list: List<(u32, &str)> = List::default();
+        let keep = |want: Vec<(u32, &'static str)>| {
+            show_by(&list, want.clone(), |r| r.0);
+            assert_eq!(rows(&list), want);
+        };
+        keep(vec![(7, "Firefox"), (8, "mpv")]);
+        // A new one first, one changed, one gone.
+        keep(vec![(9, "Bell"), (7, "Firefox, louder")]);
+        // Moved.
+        keep(vec![(7, "Firefox, louder"), (9, "Bell"), (3, "Spotify")]);
+        keep(vec![(3, "Spotify"), (9, "Bell"), (7, "Firefox, louder")]);
+        keep(vec![]);
+        // One key twice leaves no row behind.
+        keep(vec![(1, "a"), (1, "b")]);
+        keep(vec![(1, "a")]);
     }
 }

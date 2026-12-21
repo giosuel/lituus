@@ -7388,6 +7388,132 @@ mod tests {
         super::hide_quick();
     }
 
+    /// A drag on an app's slider in the quick popup while another app starts playing: the new app
+    /// goes first (newest first), and the drag stays with its app (R6-3). `streams` are the apps
+    /// playing before; the new one is "Bell" (9), and the drag is on Firefox (7).
+    fn drag_in_the_quick_popup_while_an_app_starts(streams: &[(u32, &str)]) -> Vec<(String, f32)> {
+        let window = window();
+        let stream = |index: u32, app: &str| lituus_sound::Stream {
+            index,
+            app: app.into(),
+            device: 40,
+            volume: volume(0.2),
+            ..Default::default()
+        };
+        let streams = streams.iter().map(|&(i, app)| stream(i, app)).collect();
+        super::APP.with(|app| {
+            app.borrow_mut().sound.snapshot = Some(lituus_sound::Snapshot {
+                default_sink: Some("speakers".into()),
+                sinks: vec![lituus_sound::Device {
+                    index: 40,
+                    name: "speakers".into(),
+                    description: "Speakers".into(),
+                    volume: volume(0.5),
+                    ..Default::default()
+                }],
+                streams,
+                ..Default::default()
+            });
+        });
+        super::toggle_quick(&window, "sound");
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(250));
+        let popup = super::QUICK.with(|q| q.borrow().as_ref().map(|p| p.clone_strong())).expect("the popup");
+        let got = Rc::new(RefCell::new(Vec::<(String, f32)>::new()));
+        let (g, w) = (got.clone(), window.as_weak());
+        popup.on_app_volume_moved(move |id, v| {
+            g.borrow_mut().push((id.to_string(), v));
+            super::update(&w, |app| {
+                let snap = app.sound.snapshot.as_mut().unwrap();
+                if let Some(st) = snap.streams.iter_mut().find(|st| st.index.to_string() == id.as_str()) {
+                    st.volume = volume(v);
+                }
+            });
+        });
+        let slider = ElementHandle::find_by_accessible_label(&popup, "Firefox volume")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Slider))
+            .expect("Firefox's slider");
+        let (p, s) = (slider.absolute_position(), slider.size());
+        let at = |f: f32| LogicalPosition::new(p.x + s.width * f, p.y + s.height / 2.0);
+        let event = |e| popup.window().dispatch_event(e);
+        event(WindowEvent::PointerMoved { position: at(0.3) });
+        event(WindowEvent::PointerPressed { position: at(0.3), button: PointerEventButton::Left });
+        event(WindowEvent::PointerMoved { position: at(0.4) });
+        super::update(&window.as_weak(), |app| app.sound.snapshot.as_mut().unwrap().streams.push(stream(9, "Bell")));
+        event(WindowEvent::PointerMoved { position: at(0.6) });
+        event(WindowEvent::PointerMoved { position: at(0.8) });
+        event(WindowEvent::PointerReleased { position: at(0.8), button: PointerEventButton::Left });
+        super::hide_quick();
+        got.take()
+    }
+
+    /// The popup full (three apps shown) when a fourth starts: the rows stay three, and matched
+    /// by place the new app's row went into the one being dragged, so the drag went on as the
+    /// new app (V6 of the third review).
+    #[test]
+    fn a_drag_in_a_full_quick_popup_stays_with_its_app() {
+        let got = drag_in_the_quick_popup_while_an_app_starts(&[(5, "mpv"), (6, "Spotify"), (7, "Firefox")]);
+        assert!(got.iter().all(|(id, _)| id == "7"), "the drag went to another app: {got:?}");
+        assert!(got.last().is_some_and(|(_, v)| *v > 0.7), "the drag stopped: {got:?}");
+    }
+
+    /// One app, and a second starts: the rows went from one to two, and every row was built
+    /// again, so the drag stopped (R6-3).
+    #[test]
+    fn a_drag_in_the_quick_popup_goes_on_when_a_second_app_starts() {
+        let got = drag_in_the_quick_popup_while_an_app_starts(&[(7, "Firefox")]);
+        assert!(got.iter().all(|(id, _)| id == "7"), "the drag went to another app: {got:?}");
+        assert!(got.last().is_some_and(|(_, v)| *v > 0.7), "the drag stopped: {got:?}");
+    }
+
+    /// On the Sound page, an app above the one being dragged stops: the drag stays with its app
+    /// (V6 of the third review).
+    #[test]
+    fn a_drag_on_the_sound_page_stays_when_an_app_above_stops() {
+        let window = window();
+        let stream = |index: u32, app: &str| lituus_sound::Stream {
+            index,
+            app: app.into(),
+            volume: volume(0.2),
+            ..Default::default()
+        };
+        super::APP.with(|app| {
+            let mut app = app.borrow_mut();
+            app.ui.page = view::Page::Sound;
+            app.sound.snapshot = Some(lituus_sound::Snapshot {
+                streams: vec![stream(3, "mpv"), stream(7, "Firefox")],
+                ..Default::default()
+            });
+        });
+        window.set_sound_tab(0);
+        super::render(&window);
+        let got = Rc::new(RefCell::new(Vec::<(String, f32)>::new()));
+        let (g, w) = (got.clone(), window.as_weak());
+        window.on_sound_act(move |_, id, v| {
+            g.borrow_mut().push((id.to_string(), v));
+            super::update(&w, |app| {
+                let snap = app.sound.snapshot.as_mut().unwrap();
+                if let Some(st) = snap.streams.iter_mut().find(|st| st.index.to_string() == id.as_str()) {
+                    st.volume = volume(v);
+                }
+            });
+        });
+        let slider = control(&window, "Firefox volume", AccessibleRole::Slider);
+        let (p, s) = (slider.absolute_position(), slider.size());
+        let at = |f: f32| LogicalPosition::new(p.x + s.width * f, p.y + s.height / 2.0);
+        let event = |e| window.window().dispatch_event(e);
+        event(WindowEvent::PointerMoved { position: at(0.3) });
+        event(WindowEvent::PointerPressed { position: at(0.3), button: PointerEventButton::Left });
+        event(WindowEvent::PointerMoved { position: at(0.4) });
+        // mpv stops: its row, above Firefox's, goes.
+        super::update(&window.as_weak(), |app| app.sound.snapshot.as_mut().unwrap().streams.retain(|st| st.index != 3));
+        event(WindowEvent::PointerMoved { position: at(0.6) });
+        event(WindowEvent::PointerMoved { position: at(0.8) });
+        event(WindowEvent::PointerReleased { position: at(0.8), button: PointerEventButton::Left });
+        let got = got.borrow();
+        assert!(got.iter().all(|(id, _)| id == "7"), "the drag went to another app: {got:?}");
+        assert!(got.last().is_some_and(|(_, v)| *v > 0.7), "the drag stopped: {got:?}");
+    }
+
     /// The same for a slider in a row of the command palette.
     #[test]
     fn a_palette_slider_can_be_dragged() {
