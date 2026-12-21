@@ -424,10 +424,17 @@ fn main() -> Result<(), slint::PlatformError> {
         APP.with(|app| {
             let power = &mut app.borrow_mut().power;
             power::read_files(power, &config);
-            power::rewrite_stale_binds(power, &setup::file(), setup::command());
+            // Only with a Hyprland to ask for its PATH (`setup::command`): started in another
+            // desktop, Lituus would write its own path for Hyprland's binds by its own PATH.
+            if lituus_hypr::Hyprland::from_env().is_ok() {
+                power::rewrite_stale_binds(power, &setup::file(), setup::command());
+            }
             power::rewrite_stale_idle(power);
         });
-        login::rewrite_stale(&setup::file(), setup::command());
+        if lituus_hypr::Hyprland::from_env().is_ok() {
+            login::rewrite_stale(&setup::file(), setup::command());
+        }
+        shortcuts::rewrite_stale(&setup::file());
         login::refresh(&window.as_weak());
         APP.with(|app| {
             let night = &mut app.borrow_mut().night;

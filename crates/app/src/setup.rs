@@ -31,21 +31,31 @@ pub(crate) fn file() -> ConfigFile {
     ConfigFile::new(config_dir(), reads_lua(version.as_ref(), &config_dir()))
 }
 
-/// How the binds Lituus writes start it (the lid's `lituus --lid`, Accessibility's keys):
-/// `lituus` when that's this Lituus on PATH; otherwise its own path, which is the AppImage file
-/// or the binary wherever it was unpacked; `flatpak run` in the Flatpak. Found once per run.
+/// How the binds Lituus writes start it (the lid's `lituus --lid`, Accessibility's keys, Start
+/// at login): `lituus` when that's this Lituus on Hyprland's PATH; otherwise its own path, which
+/// is the AppImage file or the binary wherever it was unpacked; `flatpak run` in the Flatpak.
+/// Found once per run.
+///
+/// The PATH is Hyprland's, which runs the binds, never this process's: a Lituus started from a
+/// terminal has what the shell's rc file adds (`~/.local/bin`, where the install script puts
+/// it), and a Hyprland started by a display manager doesn't, so `lituus` there finds nothing.
+/// When Hyprland's can't be read (no Hyprland here, or its environment isn't readable), the
+/// full path, which works with any PATH.
 pub(crate) fn command() -> &'static str {
     static COMMAND: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     COMMAND.get_or_init(|| {
-        let on_path = std::env::var_os("PATH")
-            .and_then(|p| std::env::split_paths(&p).map(|d| d.join("lituus")).find(|p| p.is_file()));
         command_for(
             std::env::var_os("FLATPAK_ID").is_some(),
             std::env::var_os("APPIMAGE").map(PathBuf::from),
             std::env::current_exe().ok(),
-            on_path,
+            on_path(Hyprland::from_env().ok().and_then(|h| h.started_with("PATH"))),
         )
     })
+}
+
+/// The `lituus` a PATH finds, if any.
+fn on_path(path: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    std::env::split_paths(&path?).map(|d| d.join("lituus")).find(|p| p.is_file())
 }
 
 fn command_for(flatpak: bool, appimage: Option<PathBuf>, exe: Option<PathBuf>, on_path: Option<PathBuf>) -> String {
@@ -861,6 +871,26 @@ bind = SUPER ALT, S, exec, lituus --screen-reader
         assert_eq!(command_for(false, None, p("/home/me/it's/lituus"), None), r"'/home/me/it'\''s/lituus'");
         assert_eq!(command_for(true, None, p("/app/bin/lituus"), None), "flatpak run ch.giosuel.Lituus");
         assert_eq!(command_for(false, None, None, None), "lituus");
+    }
+
+    /// `lituus` by name only when Hyprland's PATH finds this Lituus; with no PATH of Hyprland's
+    /// to ask, the full path (R4-4).
+    #[test]
+    fn the_binds_call_lituus_by_name_only_on_hyprlands_path() {
+        let d = std::env::temp_dir().join(format!("lituus-on-path-{}", std::process::id()));
+        let bin = d.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("lituus"), "").unwrap();
+        let own = Some(bin.join("lituus"));
+        let path = |dirs: &[&Path]| Some(std::env::join_paths(dirs).unwrap());
+        assert_eq!(on_path(path(&[Path::new("/nonexistent"), &bin])), own);
+        assert_eq!(command_for(false, None, own.clone(), on_path(path(&[&bin]))), "lituus");
+        // Not on Hyprland's PATH, or no Hyprland to ask: the full path, whatever this process's
+        // own PATH has.
+        let full = bin.join("lituus").to_string_lossy().into_owned();
+        assert_eq!(command_for(false, None, own.clone(), on_path(path(&[Path::new("/nonexistent")]))), full);
+        assert_eq!(command_for(false, None, own, on_path(None)), full);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
