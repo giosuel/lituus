@@ -77,13 +77,14 @@ fn prompt_secret(request: &SecretRequest) -> Option<(KeyMgmt, &'static str, Stri
     match request.setting.as_str() {
         WIFI_SECURITY => wifi_secret(c).map(|(k, key)| (k, key, String::new())),
         "802-1x" => {
-            let tls = c
+            let method = c
                 .settings
                 .get("802-1x")
                 .and_then(|x| x.get("eap"))
                 .and_then(|v| <Vec<String>>::try_from(v.try_clone().ok()?).ok())
-                .is_some_and(|eap| eap.iter().any(|e| e == "tls"));
-            let key = if tls { "private-key-password" } else { "password" };
+                .and_then(|eap| eap.into_iter().next())
+                .unwrap_or_default();
+            let key = crate::editor::eap_secret(&method);
             Some((KeyMgmt::Sae, key, c.string("802-1x", "identity").unwrap_or_default().to_owned()))
         }
         // OpenVPN: the password, or the private key's password with certificates only. Other
@@ -95,8 +96,8 @@ fn prompt_secret(request: &SecretRequest) -> Option<(KeyMgmt, &'static str, Stri
                 .get("vpn")
                 .and_then(|v| v.get("data"))
                 .and_then(|d| <HashMap<String, String>>::try_from(d.clone()).ok())?;
-            let key =
-                if data.get("connection-type").map(String::as_str) == Some("tls") { "cert-pass" } else { "password" };
+            let connection_type = data.get("connection-type").map_or("password", String::as_str);
+            let key = crate::openvpn::secret_keys(connection_type).first().copied().unwrap_or("password");
             Some((KeyMgmt::Sae, key, data.get("username").cloned().unwrap_or_default()))
         }
         _ => None,

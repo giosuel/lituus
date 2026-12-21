@@ -18,6 +18,18 @@ pub const AUTH: [(&str, &str); 4] = [
     ("password-tls", "Password + certificates"),
     ("static-key", "Static key"),
 ];
+/// The secrets a `connection-type` signs in with, as their keys in `vpn.secrets`: the one place
+/// that says it, for reading a profile, writing it and answering NetworkManager. The Storage row
+/// shows the first one's; both of "password-tls" are written alike.
+pub fn secret_keys(connection_type: &str) -> &'static [&'static str] {
+    match connection_type {
+        "password" => &["password"],
+        "tls" => &["cert-pass"],
+        "password-tls" => &["password", "cert-pass"],
+        _ => &[],
+    }
+}
+
 /// How the TLS key is used, by index: (data key, label).
 pub const TLS_KEY_MODES: [(&str, &str); 3] =
     [("ta", "tls-auth"), ("tls-crypt", "tls-crypt"), ("tls-crypt-v2", "tls-crypt-v2")];
@@ -78,8 +90,14 @@ pub fn is_openvpn(s: &Settings) -> bool {
 pub fn read(s: &Settings) -> OvpnForm {
     let d = data(s);
     let get = |k: &str| d.get(k).cloned().unwrap_or_default();
-    let flags: u32 =
-        d.get("password-flags").or_else(|| d.get("cert-pass-flags")).and_then(|f| f.parse().ok()).unwrap_or(0);
+    let auth = AUTH.iter().position(|(t, _)| *t == get("connection-type")).unwrap_or(0);
+    // The storage of the secret this sign-in uses: a profile switched from a password to
+    // certificates still has its old `password-flags`.
+    let flags: u32 = secret_keys(AUTH[auth].0)
+        .first()
+        .and_then(|key| d.get(&format!("{key}-flags")))
+        .and_then(|f| f.parse().ok())
+        .unwrap_or(0);
     let (tls_key, tls_key_mode) = if !get("tls-crypt-v2").is_empty() {
         (get("tls-crypt-v2"), 2)
     } else if !get("tls-crypt").is_empty() {
@@ -96,7 +114,7 @@ pub fn read(s: &Settings) -> OvpnForm {
     OvpnForm {
         gateway: get("remote"),
         tcp: get("proto-tcp") == "yes",
-        auth: AUTH.iter().position(|(t, _)| *t == get("connection-type")).unwrap_or(0),
+        auth,
         username: get("username"),
         password: String::new(),
         key_password: String::new(),
@@ -193,22 +211,16 @@ pub fn write(s: &mut Settings, initial: Option<&OvpnForm>, f: &OvpnForm) {
         2 => "2",
         _ => "0",
     };
-    let uses_password = matches!(AUTH[f.auth].0, "password" | "password-tls");
-    let uses_cert = matches!(AUTH[f.auth].0, "tls" | "password-tls");
-    if edited!(storage) || edited!(auth) || !f.password.is_empty() || !f.key_password.is_empty() {
-        if uses_password {
-            set("password-flags", flags);
-        }
-        if uses_cert {
-            set("cert-pass-flags", flags);
+    let keys = secret_keys(AUTH[f.auth].0);
+    let typed = |key: &str| if key == "cert-pass" { &f.key_password } else { &f.password };
+    if edited!(storage) || edited!(auth) || keys.iter().any(|k| !typed(k).is_empty()) {
+        for key in keys {
+            set(&format!("{key}-flags"), flags);
         }
     }
     if f.storage != 2 {
-        if uses_password && !f.password.is_empty() {
-            secrets.insert("password".into(), f.password.clone());
-        }
-        if uses_cert && !f.key_password.is_empty() {
-            secrets.insert("cert-pass".into(), f.key_password.clone());
+        for key in keys.iter().filter(|k| !typed(k).is_empty()) {
+            secrets.insert((*key).into(), typed(key).clone());
         }
     }
     let vpn = s.entry("vpn".into()).or_default();
