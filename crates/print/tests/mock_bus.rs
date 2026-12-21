@@ -313,12 +313,12 @@ async fn avahi_that_cant_be_started_isnt_running() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A mock Avahi: ServiceBrowserPrepare gives a browser whose Start announces one printer.
-#[tokio::test]
-async fn avahi_finds_printers_and_resolves_them() {
-    use futures_util::StreamExt;
+/// A mock Avahi on a bus of its own: ServiceBrowserPrepare gives a browser for each type, whose
+/// Start runs `start` (Python, `self` the browser) on the `_ipp._tcp` one; every service resolves
+/// to canon.local. The daemon and the mock go with what's returned.
+async fn mock_avahi(start: &str) -> Option<(zbus::Connection, tokio::process::Child, tokio::process::Child)> {
     if std::env::var("LITUUS_DBUSMOCK").as_deref() != Ok("1") {
-        return;
+        return None;
     }
     let mut daemon = Command::new("dbus-daemon")
         .args(["--session", "--nofork", "--print-address=1"])
@@ -330,7 +330,7 @@ async fn avahi_finds_printers_and_resolves_them() {
     BufReader::new(daemon.stdout.take().unwrap()).read_line(&mut line).await.unwrap();
     let address = line.trim().to_owned();
     let python = std::env::var("LITUUS_PYTHON").unwrap_or_else(|_| "python3".into());
-    let _mock = Command::new(python)
+    let mock = Command::new(python)
         .args(["-m", "dbusmock", "--session", "org.freedesktop.Avahi", "/", "org.freedesktop.Avahi.Server"])
         .env("DBUS_SESSION_BUS_ADDRESS", &address)
         .stdout(Stdio::null())
@@ -351,8 +351,10 @@ async fn avahi_finds_printers_and_resolves_them() {
             conn.call_method(Some("org.freedesktop.Avahi"), "/", Some(MOCK), method, &body).await.unwrap();
         }
     };
-    // Each type's browser: one path; Start announces the printer on it (only for _ipp).
-    let start = "if self.__dbus_object_path__ == '/b/ipp':\n    self.EmitSignal('org.freedesktop.Avahi.ServiceBrowser', 'ItemNew', 'iisssu', [2, 0, 'Canon TS5300 series', '_ipp._tcp', 'local', dbus.UInt32(0)])\n    self.EmitSignal('org.freedesktop.Avahi.ServiceBrowser', 'AllForNow', '', [])";
+    let start = format!(
+        "if self.__dbus_object_path__ == '/b/ipp':\n{}",
+        start.lines().map(|l| format!("    {l}\n")).collect::<String>()
+    );
     for path in ["/b/ipp", "/b/ipps"] {
         conn.call_method(
             Some("org.freedesktop.Avahi"),
@@ -363,7 +365,7 @@ async fn avahi_finds_printers_and_resolves_them() {
                 path,
                 "org.freedesktop.Avahi.ServiceBrowser",
                 std::collections::HashMap::<String, zbus::zvariant::Value>::new(),
-                vec![("Start", "", "", start)],
+                vec![("Start", "", "", start.as_str())],
             ),
         )
         .await
@@ -393,6 +395,14 @@ async fn avahi_finds_printers_and_resolves_them() {
         ),
     )
     .await;
+    Some((conn, daemon, mock))
+}
+
+/// ServiceBrowserPrepare gives a browser whose Start announces one printer.
+#[tokio::test]
+async fn avahi_finds_printers_and_resolves_them() {
+    use futures_util::StreamExt;
+    let Some((conn, _daemon, _mock)) = mock_avahi("self.EmitSignal('org.freedesktop.Avahi.ServiceBrowser', 'ItemNew', 'iisssu', [2, 0, 'Canon TS5300 series', '_ipp._tcp', 'local', dbus.UInt32(0)])\nself.EmitSignal('org.freedesktop.Avahi.ServiceBrowser', 'AllForNow', '', [])").await else { return };
     let mut events = lituus_print::avahi::browse(&conn).await.unwrap();
     let first = tokio::time::timeout(Duration::from_secs(5), events.next()).await.unwrap().unwrap();
     let lituus_print::avahi::Event::Found(s) = first else { panic!("{first:?}") };
@@ -404,4 +414,36 @@ async fn avahi_finds_printers_and_resolves_them() {
     assert!(found[0].driverless && found[0].uri == "ipp://Canon%20TS5300%20series._ipp._tcp.local/", "{found:?}");
     let next = tokio::time::timeout(Duration::from_secs(5), events.next()).await.unwrap();
     assert_eq!(next, Some(lituus_print::avahi::Event::AllForNow));
+}
+
+/// A printer announced on two interfaces, one of which takes it back, stays: the announcement
+/// that went is the one on its interface (old R1-11). AllForNow comes after what it was for.
+#[tokio::test]
+async fn avahi_takes_back_one_announcement_of_a_printer() {
+    use futures_util::StreamExt;
+    let item = |signal: &str, interface: i32| {
+        format!(
+            "self.EmitSignal('org.freedesktop.Avahi.ServiceBrowser', '{signal}', 'iisssu', [{interface}, 0, 'Canon TS5300 series', '_ipp._tcp', 'local', dbus.UInt32(0)])"
+        )
+    };
+    let start = [
+        item("ItemNew", 2),
+        item("ItemNew", 3),
+        item("ItemRemove", 2),
+        "self.EmitSignal('org.freedesktop.Avahi.ServiceBrowser', 'AllForNow', '', [])".into(),
+    ]
+    .join("\n");
+    let Some((conn, _daemon, _mock)) = mock_avahi(&start).await else { return };
+    let mut events = lituus_print::avahi::browse(&conn).await.unwrap();
+    let mut services = Vec::new();
+    loop {
+        let e = tokio::time::timeout(Duration::from_secs(5), events.next()).await.unwrap().unwrap();
+        if e == lituus_print::avahi::Event::AllForNow {
+            break;
+        }
+        lituus_print::avahi::apply(&mut services, e);
+    }
+    let interfaces: Vec<i32> = services.iter().map(|s| s.interface).collect();
+    assert_eq!(interfaces, [3]);
+    assert_eq!(lituus_print::avahi::printers(&services, &[], 1).len(), 1);
 }

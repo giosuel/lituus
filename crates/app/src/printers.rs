@@ -731,12 +731,8 @@ async fn look(weak: slint::Weak<MainWindow>, generation: u64, client: Client, us
     loop {
         let event = tokio::time::timeout(Duration::from_millis(400), events.next()).await;
         let change: DialogChange = match event {
-            Ok(Some(AvahiEvent::Found(s))) => Box::new(move |a: &mut Add| {
-                a.services.retain(|o| !(o.name == s.name && o.kind == s.kind));
-                a.services.push(s);
-            }),
-            Ok(Some(AvahiEvent::Gone { name, kind })) => {
-                Box::new(move |a: &mut Add| a.services.retain(|o| !(o.name == name && o.kind == kind)))
+            Ok(Some(e @ (AvahiEvent::Found(_) | AvahiEvent::Gone(_)))) => {
+                Box::new(move |a: &mut Add| avahi::apply(&mut a.services, e))
             }
             Ok(Some(AvahiEvent::AllForNow)) => {
                 all_for_now += 1;
@@ -1560,6 +1556,7 @@ pub(crate) mod tests {
             host: format!("{}.local.", name.split(' ').next().unwrap().to_lowercase()),
             port: 631,
             interface: 2,
+            protocol: 0,
             txt: txt.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
         };
         state.add.services = vec![
@@ -1623,16 +1620,16 @@ pub(crate) mod tests {
         let mut state = sample();
         state.add.open = true;
         state.add.avahi = Some(Presence::NotRunning);
-        let v = view(&state);
+        let v = view(&state).0;
         assert_eq!(
             (v.add_avahi.as_str(), v.avahi_command.as_str()),
             ("off", "sudo systemctl enable --now avahi-daemon")
         );
         state.add.avahi = Some(Presence::NotInstalled);
-        let v = view(&state);
+        let v = view(&state).0;
         assert_eq!((v.add_avahi.as_str(), v.avahi_command.as_str()), ("missing", ""));
         state.add.avahi = Some(Presence::Running);
-        assert_eq!(view(&state).add_avahi, "on");
+        assert_eq!(view(&state).0.add_avahi, "on");
     }
 
     /// Through cups-pk-helper a new printer isn't named as one of cupsd's temporary queues, which
