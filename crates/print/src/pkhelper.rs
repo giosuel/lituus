@@ -2,10 +2,13 @@
 //! after polkit asks for the password, as GNOME Settings does it. Each call answers with an
 //! error text, empty when it worked. [`crate::Admin`] is what uses it.
 //!
-//! polkit asks once for a whole add, not once per call: cups-pk-helper checks every call against
-//! its "all-edit" action first, without asking, and asks only for that one, whose default
-//! (auth_admin_keep) keeps the answer for a few minutes. That's from cups-pk-helper's
-//! mechanism and policy, not checked against an installed one here.
+//! polkit asks once for a whole add, not once per call. cups-pk-helper checks each call against
+//! several actions and asks (with the prompt) only for the last, most specific one: for every
+//! call on a printer that is `printer-local-edit` (USB, parallel) or `printer-remote-edit` (all
+//! others), whose default (auth_admin_keep) keeps the answer for a few minutes. So PrinterAdd
+//! and the calls after it share one prompt. Another user's job (`job-not-owned-edit`) and the
+//! device list (`devices-get`) are actions of their own, with a prompt each. (Read from polkit's
+//! log with cups-pk-helper 0.2.7 and polkit 128, the third review's R1.)
 
 use zbus::Connection;
 use zbus::proxy::MethodFlags;
@@ -122,8 +125,16 @@ impl PkHelper {
         Ok(devices(&fields))
     }
 
-    /// New defaults: the IPP option, and the PPD's (cups-pk-helper writes those into the PPD).
+    /// New defaults: the PPD's, then the IPP options'. PrinterAddOption is what writes a default
+    /// into the PPD (for PageSize also PageRegion, ImageableArea and PaperDimension, as cupsd's
+    /// own tools do). PrinterAddOptionDefault only sets an IPP `<option>-default`, which a PPD's
+    /// own default hides: cupsd reports the PPD's after it, and apps follow the PPD. The IPP
+    /// options come last because cupsd takes print-quality-default back whenever a PPD is
+    /// written. (Checked against cups-pk-helper 0.2.7 and CUPS 2.4.21 in scripts/cups-test.sh.)
     pub async fn set_options(&self, name: &str, d: &Defaults, ppd_choices: &[(String, String)]) -> Result<(), Error> {
+        for (key, choice) in ppd_choices {
+            self.call("PrinterAddOption", &(name, key.as_str(), vec![choice.clone()])).await?;
+        }
         let ipp =
             [("media", &d.media), ("sides", &d.sides), ("print-color-mode", &d.color), ("print-quality", &d.quality)];
         for (option, value) in ipp {
@@ -135,9 +146,6 @@ impl PkHelper {
                 };
                 self.call("PrinterAddOptionDefault", &(name, option, vec![v])).await?;
             }
-        }
-        for (key, choice) in ppd_choices {
-            self.call("PrinterAddOptionDefault", &(name, key.as_str(), vec![choice.clone()])).await?;
         }
         Ok(())
     }

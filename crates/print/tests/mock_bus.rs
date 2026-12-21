@@ -61,6 +61,7 @@ async fn bus(with_helper: bool) -> Option<Bus> {
         for (name, sig, answer) in [
             ("PrinterDelete", "s", "''"),
             ("PrinterAddOptionDefault", "ssas", "''"),
+            ("PrinterAddOption", "ssas", "''"),
             ("PrinterAdd", "sssss", "''"),
             ("PrinterSetEnabled", "sb", "''"),
             ("PrinterSetAcceptJobs", "sbs", "''"),
@@ -121,9 +122,16 @@ async fn changes_go_through_cups_pk_helper() {
 
     let d = Defaults { media: Some("iso_a4_210x297mm".into()), quality: Some("high".into()), ..Defaults::default() };
     pk.set_options("Office", &d, &[("PageSize".into(), "A4".into())]).await.unwrap();
-    let set: Vec<(String, String, Vec<String>)> =
-        b.calls("PrinterAddOptionDefault").await.iter().map(|a| (text(&a[0]), text(&a[1]), texts(&a[2]))).collect();
-    let want = [("media", "iso_a4_210x297mm"), ("print-quality", "5"), ("PageSize", "A4")];
+    // The PPD's default goes through PrinterAddOption, which writes it into the PPD; the IPP
+    // options' through PrinterAddOptionDefault (what cupsd does with each: tests/cups.rs with
+    // LITUUS_CUPS_WAY=helper, against the real cups-pk-helper).
+    let options = |calls: Vec<Vec<OwnedValue>>| -> Vec<(String, String, Vec<String>)> {
+        calls.iter().map(|a| (text(&a[0]), text(&a[1]), texts(&a[2]))).collect()
+    };
+    let in_ppd = options(b.calls("PrinterAddOption").await);
+    assert_eq!(in_ppd, [("Office".to_string(), "PageSize".to_string(), vec!["A4".to_string()])]);
+    let set = options(b.calls("PrinterAddOptionDefault").await);
+    let want = [("media", "iso_a4_210x297mm"), ("print-quality", "5")];
     assert_eq!(set.len(), want.len(), "{set:?}");
     for ((printer, option, values), (o, v)) in set.iter().zip(want) {
         assert_eq!((printer.as_str(), option.as_str(), values.as_slice()), ("Office", o, &[v.to_string()][..]));
