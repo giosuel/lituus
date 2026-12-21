@@ -3,7 +3,7 @@
 //! ~/.config/hypr/lituus.lua. Without an answer within 15 seconds the old settings come back,
 //! so a black screen fixes itself.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use lituus_hypr::{
@@ -274,7 +274,7 @@ fn refresh_then(weak: &slint::Weak<MainWindow>, switch: bool) {
             version = h.version().ok();
             let lua = lituus_hypr::reads_lua(version.as_ref(), &config_dir());
             let monitors = h.monitors()?;
-            Ok::<_, lituus_hypr::Error>((h, lua, monitors))
+            Ok::<_, lituus_hypr::Error>(Read::with_config(h, &config_dir(), lua, monitors))
         })();
         let w = weak.clone();
         let _ = weak.upgrade_in_event_loop(move |_| {
@@ -357,7 +357,24 @@ fn save_store(state: &mut State) {
     }
 }
 
-fn loaded(state: &mut State, read: Result<(Hyprland, bool, Vec<Monitor>), lituus_hypr::Error>) {
+/// Hyprland's monitors, and what its config does about Lituus's file, read together off the
+/// window's thread: the config is read whole (R7-7).
+struct Read {
+    hypr: Hyprland,
+    lua: bool,
+    monitors: Vec<Monitor>,
+    around: lituus_hypr::Around,
+}
+
+impl Read {
+    /// The monitors read from `hypr`, with Hyprland's config in `dir` read now.
+    fn with_config(hypr: Hyprland, dir: &Path, lua: bool, monitors: Vec<Monitor>) -> Read {
+        let around = ConfigFile::new(dir, lua).around();
+        Read { hypr, lua, monitors, around }
+    }
+}
+
+fn loaded(state: &mut State, read: Result<Read, lituus_hypr::Error>) {
     // Read once; one that couldn't be read is tried again, so a fixed file is taken (but not in
     // the middle of an edit, which it would undo).
     let retry = state.store_error.is_some() && state.keep.is_none() && !state.dirty();
@@ -380,7 +397,7 @@ fn loaded(state: &mut State, read: Result<(Hyprland, bool, Vec<Monitor>), lituus
         state.store_read = true;
     }
     match read {
-        Ok((h, lua, mut monitors)) => {
+        Ok(Read { hypr: h, lua, mut monitors, around }) => {
             if state.read_failed {
                 state.error = None;
                 state.read_failed = false;
@@ -392,15 +409,9 @@ fn loaded(state: &mut State, read: Result<(Hyprland, bool, Vec<Monitor>), lituus
             let selected = state.monitors.get(state.selected).map(|m| m.name.clone());
             monitors.sort_by_key(|m| (m.disabled, m.x, m.y));
             let file = ConfigFile::new(state.hypr_dir.clone().unwrap_or_else(config_dir), lua);
-            let config = lituus_hypr::read_binds(&file.dir, lua);
-            state.loaded = file.loaded_in(&config).is_some();
-            state.later = file
-                .later_in(&config)
-                .settings
-                .into_iter()
-                .filter(|s| matches!(s.what, Set::Monitor(..)))
-                .cloned()
-                .collect();
+            state.loaded = around.loaded;
+            state.later = around.later.into_iter().filter(|s| matches!(s.what, Set::Monitor(..))).collect();
+            // Lituus's own file, read here: a part written after the read started is the one.
             state.saved = file.read_section(SECTION);
             state.file = Some(file);
             state.hypr = Some(h);
@@ -464,7 +475,7 @@ fn send(
         // Hyprland applies on its next frame.
         std::thread::sleep(Duration::from_millis(300));
         let h = sending.h;
-        let read = h.monitors().map(|m| (h.clone(), sending.lua, m));
+        let read = h.monitors().map(|m| Read::with_config(h.clone(), &sending.dir, sending.lua, m));
         let w = weak.clone();
         let _ = weak.upgrade_in_event_loop(move |_| {
             update(&w, move |app| {
@@ -497,6 +508,8 @@ fn worker() -> &'static std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>> {
 /// Hyprland read from it.
 struct Sending {
     h: Hyprland,
+    /// Hyprland's config folder, read again with the monitors.
+    dir: PathBuf,
     lua: bool,
     version: Option<Version>,
     rules: Vec<MonitorRule>,
@@ -507,6 +520,7 @@ struct Sending {
 fn sending(state: &State, rules: Vec<MonitorRule>, ws: Vec<StoredWorkspace>, unbind: Vec<String>) -> Option<Sending> {
     Some(Sending {
         h: state.hypr.clone()?,
+        dir: state.hypr_dir.clone().unwrap_or_else(config_dir),
         lua: state.lua(),
         version: state.version.clone(),
         rules: state.named_rules(&rules),
@@ -1743,7 +1757,8 @@ mod tests {
             serde_json::from_str(include_str!("../../hypr/tests/fixtures/monitors.json")).unwrap();
         // Not the real displays.toml or Hyprland config.
         let mut st = State { store_read: true, hypr_dir: Some("/nonexistent".into()), ..State::default() };
-        loaded(&mut st, Ok((Hyprland::at("/nonexistent"), true, monitors)));
+        let read = read_in(&st, true, monitors);
+        loaded(&mut st, Ok(read));
         st
     }
 
@@ -1764,13 +1779,21 @@ mod tests {
         std::fs::write(dir.join("hyprland.lua"), "require(\"lituus\")\n").unwrap();
         let mut st =
             State { hypr_dir: Some(dir.clone()), store_path: Some(dir.join("displays.toml")), ..State::default() };
-        loaded(&mut st, Ok((Hyprland::at("/nonexistent"), true, fixture())));
+        let read = read_in(&st, true, fixture());
+        loaded(&mut st, Ok(read));
         (st, dir)
+    }
+
+    /// Hyprland's `monitors`, with the config in the state's folder.
+    fn read_in(st: &State, lua: bool, monitors: Vec<Monitor>) -> Read {
+        let dir = st.hypr_dir.clone().unwrap_or_else(|| "/nonexistent".into());
+        Read::with_config(Hyprland::at("/nonexistent"), &dir, lua, monitors)
     }
 
     /// Hyprland's monitors read again.
     fn reread(st: &mut State, monitors: &[Monitor]) {
-        loaded(st, Ok((Hyprland::at("/nonexistent"), true, monitors.to_vec())));
+        let read = read_in(st, true, monitors.to_vec());
+        loaded(st, Ok(read));
     }
 
     /// A displays.toml Lituus can't read (a typo, or not UTF-8) isn't replaced by an empty one:
@@ -1791,7 +1814,8 @@ mod tests {
             std::fs::write(dir.join("displays.toml"), &broken).unwrap();
             let mut st =
                 State { hypr_dir: Some(dir.clone()), store_path: Some(dir.join("displays.toml")), ..State::default() };
-            loaded(&mut st, Ok((Hyprland::at("/nonexistent"), true, fixture())));
+            let read = read_in(&st, true, fixture());
+            loaded(&mut st, Ok(read));
             let w = weak();
             act(&w, &mut st, "profile-save", "Couch", 0.0);
             act(&w, &mut st, "select", "3", 0.0);
@@ -2375,6 +2399,22 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The user's config is read with the monitors, on the refresh thread (R7-7): the page takes
+    /// what that read found, and doesn't read the whole config again on the window's thread.
+    #[test]
+    fn the_config_is_read_with_the_monitors() {
+        let (mut st, dir) = state_in("around");
+        let read = read_in(&st, true, fixture());
+        assert!(read.around.loaded);
+        // Changed after the read: the page goes by the read, until the next one.
+        std::fs::write(dir.join("hyprland.lua"), "").unwrap();
+        loaded(&mut st, Ok(read));
+        assert!(st.loaded);
+        reread(&mut st, &fixture());
+        assert!(!st.loaded);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A later monitor rule is named as soon as the change it undoes is kept, not only once it
     /// has won (when Hyprland reads its config again, and the change is gone): "Everything is
     /// applied and saved" was the wrong thing to say then (R7-3).
@@ -2660,7 +2700,8 @@ mod tests {
             let input = lituus_hypr::InputSettings::default().file(lua);
             let old = format!("{comment} Written by Lituus (Displays).\n");
             std::fs::write(file.path(), format!("{comment} Mine.\n\n{old}\n{input}")).unwrap();
-            loaded(&mut st, Ok((Hyprland::at("/nonexistent"), lua, fixture())));
+            let read = read_in(&st, lua, fixture());
+            loaded(&mut st, Ok(read));
             assert_eq!(st.saved.as_deref(), Some(old.as_str()));
             assert_eq!(view(&st).0.status, "The config file has older settings than the monitors now");
             act(&weak(), &mut st, "save", "", 0.0);
@@ -2757,7 +2798,8 @@ mod tests {
         monitors[1].description = monitors[0].description.clone();
         monitors[1].serial = monitors[0].serial.clone();
         let mut st = State { store_read: true, hypr_dir: Some("/nonexistent".into()), ..State::default() };
-        loaded(&mut st, Ok((Hyprland::at("/nonexistent"), true, monitors)));
+        let read = read_in(&st, true, monitors);
+        loaded(&mut st, Ok(read));
         let named = st.named_rules(&st.live);
         assert_ne!(named[0].output, named[1].output, "both rules name the same monitor");
         st.store.name_by_description = false;
@@ -2906,7 +2948,8 @@ mod tests {
     fn hyprlang_keeps_the_reserved_area() {
         let (mut st, dir) = state_in("reserved-conf");
         std::fs::write(dir.join("hyprland.conf"), format!("source = {}\n", dir.join("lituus.conf").display())).unwrap();
-        loaded(&mut st, Ok((Hyprland::at("/nonexistent"), false, fixture())));
+        let read = read_in(&st, false, fixture());
+        loaded(&mut st, Ok(read));
         let w = weak();
         act(&w, &mut st, "select", "3", 0.0);
         act(&w, &mut st, "reserved", "0:40", 0.0);
@@ -2915,7 +2958,8 @@ mod tests {
         let file = std::fs::read_to_string(dir.join("lituus.conf")).unwrap();
         assert!(file.contains(", addreserved, 40, 0, 0, 0\n"), "{file}");
         let mut again = State { hypr_dir: st.hypr_dir.clone(), store_path: st.store_path.clone(), ..State::default() };
-        loaded(&mut again, Ok((Hyprland::at("/nonexistent"), false, fixture())));
+        let read = read_in(&again, false, fixture());
+        loaded(&mut again, Ok(read));
         assert_eq!(again.live[3].reserved, [40, 0, 0, 0]);
         std::fs::remove_dir_all(&dir).unwrap();
     }

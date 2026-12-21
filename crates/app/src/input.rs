@@ -224,6 +224,8 @@ pub struct Read {
     /// `input`'s options as Hyprland has them now.
     options: Vec<(String, Value)>,
     pointers: Vec<Pointer>,
+    /// What Hyprland's config does about Lituus's file: read here, since it's read whole (R7-7).
+    around: lituus_hypr::Around,
 }
 
 /// A change for the thread that applies and saves: the settings, and the devices whose own
@@ -356,7 +358,8 @@ fn read_hyprland() -> Result<Read, lituus_hypr::Error> {
         }
     }
     let pointers = pointers(&devices);
-    Ok(Read { hypr: h, lua, devices, options, pointers })
+    let around = ConfigFile::new(config_dir(), lua).around();
+    Ok(Read { hypr: h, lua, devices, options, pointers, around })
 }
 
 /// The pointers, told apart with what the kernel and udev say on this machine.
@@ -373,15 +376,10 @@ fn loaded(state: &mut State, read: Result<Read, lituus_hypr::Error>, older: bool
     match read {
         Ok(read) => {
             let file = ConfigFile::new(state.hypr_dir.clone().unwrap_or_else(config_dir), read.lua);
-            let config = lituus_hypr::read_binds(&file.dir, read.lua);
-            state.loaded = file.loaded_in(&config).is_some();
-            state.later = file
-                .later_in(&config)
-                .settings
-                .into_iter()
-                .filter(|s| matches!(s.what, Set::Input(..) | Set::Device(..)))
-                .cloned()
-                .collect();
+            state.loaded = read.around.loaded;
+            state.later =
+                read.around.later.into_iter().filter(|s| matches!(s.what, Set::Input(..) | Set::Device(..))).collect();
+            // Lituus's own file, read here: a part written after the read started is the one.
             state.saved = file.read_section(SECTION);
             if !older || !state.read {
                 // The devices' own settings are only in the file: Hyprland doesn't report them.
@@ -1664,7 +1662,12 @@ B: PROP=5
             ("kb_options".to_owned(), Value::Text("grp:win_space_toggle,lv3:ralt_switch".into())),
             ("repeat_delay".to_owned(), Value::Number(600.0)),
         ];
-        loaded(&mut st, Ok(Read { hypr: Hyprland::at("/nonexistent"), lua: true, devices, options, pointers }), false);
+        let around = ConfigFile::new(&dir, true).around();
+        loaded(
+            &mut st,
+            Ok(Read { hypr: Hyprland::at("/nonexistent"), lua: true, devices, options, pointers, around }),
+            false,
+        );
         // Saved only: there's no Hyprland to send the settings to.
         st.hypr = None;
         (st, dir)
@@ -1680,7 +1683,8 @@ B: PROP=5
         let devices = devices();
         let pointers = classify(&devices, &kernel_devices(PROC), &udev);
         let options = vec![("repeat_delay".to_owned(), Value::Number(600.0))];
-        let read = Read { hypr: Hyprland::at("/nonexistent"), lua: true, devices, options, pointers };
+        let around = ConfigFile::new(&dir, true).around();
+        let read = Read { hypr: Hyprland::at("/nonexistent"), lua: true, devices, options, pointers, around };
         loaded(&mut st, Ok(read), true);
         assert_eq!(st.settings.keyboard.repeat_delay, 300);
         assert!(!st.pointers.is_empty());
@@ -1926,7 +1930,14 @@ B: PROP=5
         let pointers = classify(&devices, &kernel_devices(PROC), &udev);
         loaded(
             &mut again,
-            Ok(Read { hypr: Hyprland::at("/nonexistent"), lua: true, devices, options: vec![], pointers }),
+            Ok(Read {
+                hypr: Hyprland::at("/nonexistent"),
+                lua: true,
+                devices,
+                options: vec![],
+                pointers,
+                around: ConfigFile::new(&dir, true).around(),
+            }),
             false,
         );
         assert_eq!(again.settings.devices, st.settings.devices);
@@ -2113,7 +2124,8 @@ B: PROP=5
             let devices = devices();
             let pointers = classify(&devices, &kernel_devices(PROC), &udev);
             let options = vec![("kb_layout".to_owned(), Value::Text("de".into()))];
-            let read = Read { hypr: Hyprland::at("/nonexistent"), lua: true, devices, options, pointers };
+            let around = ConfigFile::new(&dir, true).around();
+            let read = Read { hypr: Hyprland::at("/nonexistent"), lua: true, devices, options, pointers, around };
             loaded(st, Ok(read), false);
             st.last = None;
         };
@@ -2179,7 +2191,8 @@ B: PROP=5
             ("kb_options".to_owned(), Value::Text("grp:win_space_toggle,lv3:ralt_switch".into())),
             ("repeat_delay".to_owned(), Value::Number(600.0)),
         ];
-        let read = Read { hypr: Hyprland::at("/nonexistent"), lua: true, devices, options, pointers };
+        let around = ConfigFile::new(&dir, true).around();
+        let read = Read { hypr: Hyprland::at("/nonexistent"), lua: true, devices, options, pointers, around };
         loaded(&mut st, Ok(read), false);
         st.hypr = None;
         assert!(!st.settings.keyboard.numlock);

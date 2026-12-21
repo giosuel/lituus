@@ -17,6 +17,18 @@ pub struct Later<'a> {
     pub settings: Vec<&'a Setting>,
 }
 
+/// What the user's config does about Lituus's file, as the Displays and Input pages say it. It
+/// reads the whole config, so the pages read it with Hyprland's state, off the window's thread
+/// (R7-7).
+#[derive(Clone, Debug, Default)]
+pub struct Around {
+    /// The config loads Lituus's file (`ConfigFile::loaded_in`).
+    pub loaded: bool,
+    /// The settings it makes after Lituus's file, which win whenever Hyprland reads it
+    /// (`ConfigFile::later_in`).
+    pub later: Vec<Setting>,
+}
+
 /// Whether the Hyprland running reads a Lua config: the one decision every page and Set up…
 /// go by. Hyprland 0.57 and later read only Lua: a hyprland.conf alone is ignored, and a
 /// hyprland.lua made in its place. 0.55 and 0.56 read hyprland.lua, or else a hyprland.conf alone
@@ -170,6 +182,15 @@ impl ConfigFile {
         Later {
             binds: config.binds.iter().skip(ran.binds).filter(|b| theirs(&b.file)).collect(),
             settings: config.settings.iter().skip(ran.settings).filter(|s| theirs(&s.file)).collect(),
+        }
+    }
+
+    /// What the user's config does about Lituus's file (`Around`): it reads the whole config.
+    pub fn around(&self) -> Around {
+        let config = crate::binds::read(&self.dir, self.lua);
+        Around {
+            loaded: self.loaded_in(&config).is_some(),
+            later: self.later_in(&config).settings.into_iter().cloned().collect(),
         }
     }
 

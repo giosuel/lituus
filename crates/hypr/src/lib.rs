@@ -20,7 +20,8 @@ pub use binds::{
     read as read_binds, setting_value, settings_in,
 };
 pub use config::{
-    ConfigFile, Later, config_dir, page_at, reads_lua, same_file, same_lines, section, sections_of, with_section,
+    Around, ConfigFile, Later, config_dir, page_at, reads_lua, same_file, same_lines, section, sections_of,
+    with_section,
 };
 pub use input::{
     Device, DeviceSettings, Devices, InputSettings, Keyboard, KeyboardSettings, Layout, MouseSettings, OPTIONS,
