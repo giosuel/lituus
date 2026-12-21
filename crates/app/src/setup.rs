@@ -339,9 +339,11 @@ fn show_errors(window: &MainWindow, found: &[(Option<String>, String)]) {
             let errors: Vec<&str> =
                 found.iter().filter(|(p, _)| p.as_deref() == Some(page)).map(|(_, e)| e.as_str()).collect();
             if !errors.is_empty() {
+                // "line 12: expected a dispatcher", without a full stop of its own.
+                let said: Vec<&str> = errors.iter().map(|e| e.trim_end_matches('.')).collect();
                 let text = format!(
-                    "Hyprland reports an error in this page's part of Lituus's file: {} A change here writes the part again.",
-                    errors.join(" ")
+                    "Hyprland reports an error in this page's part of Lituus's file, {}. A change here writes the part again.",
+                    said.join("; ")
                 );
                 set_note(&mut notes, field, CarriedNote { tone: "warn".into(), text: text.into() });
                 if !shown.contains(&field) {
@@ -583,11 +585,14 @@ mod tests {
         let carried = Carried { done: vec!["Power".into()], ..Carried::default() };
         window.global::<Setup>().set_carried(notes(&carried));
         let power = window.global::<Setup>().get_carried().power;
-        let error = "/c/lituus.lua:4: attempt to call a nil value (field 'nothing')".to_owned();
-        show_errors(&window, &[(Some("Shortcuts".into()), error.clone()), (None, "/c/lituus.lua:1: x".into())]);
+        let error = "line 4: attempt to call a nil value (field 'nothing')".to_owned();
+        show_errors(&window, &[(Some("Shortcuts".into()), error.clone()), (None, "line 1: x".into())]);
         let n = window.global::<Setup>().get_carried();
         assert_eq!(n.shortcuts.tone, "warn");
-        assert!(n.shortcuts.text.contains(&error), "{}", n.shortcuts.text);
+        assert_eq!(
+            n.shortcuts.text,
+            "Hyprland reports an error in this page's part of Lituus's file, line 4: attempt to call a nil value (field 'nothing'). A change here writes the part again."
+        );
         assert_eq!(n.power, power);
         assert_eq!(n.displays.text, "");
         // Read without an error: the notice goes, the other stays.

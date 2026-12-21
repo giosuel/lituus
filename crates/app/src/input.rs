@@ -885,11 +885,12 @@ fn bar(state: &State) -> InputBar {
     } else if let Some((what, before)) = &state.last {
         let later = overriding(state, Some(&changed(state, before)));
         match &state.file {
-            // A later line of the config sets what changed otherwise, and undoes the change when
-            // Hyprland reads its config again: said now (R6-5, R7-3), not only once it has.
+            // A later line of the config sets what changed differently, and undoes the change when
+            // Hyprland reads its config again: said now (R6-5, R7-3), not only once it has. A
+            // warning shows its text alone, without the path.
             Some(file) if state.applied && !later.is_empty() => (
                 format!(
-                    "{what}, but {} sets it differently after Lituus's file, and wins when Hyprland reads its config again. Saved to",
+                    "{what}, but {} sets it differently after Lituus's file and wins when Hyprland reads its config again.",
                     crate::setup::lines_named(&file.dir, &later)
                 ),
                 path,
@@ -905,7 +906,7 @@ fn bar(state: &State) -> InputBar {
             // Hyprland may still have Lituus's settings, until a later line wins.
             (Some(t), Some(file)) if *t == text_now && !later.is_empty() => (
                 format!(
-                    "A later line in your config overrides this when Hyprland reads it again: {} sets them differently after Lituus's file, in",
+                    "A later line in your config overrides this when Hyprland reads it again: {} sets them differently after Lituus's file.",
                     crate::setup::lines_named(&file.dir, &later)
                 ),
                 path,
@@ -2152,12 +2153,10 @@ B: PROP=5
     fn a_later_line_is_named_as_the_change_is_made() {
         let b = numlock_with_later("later-now", "hl.config({ input = { numlock_by_default = false } })\n");
         assert_eq!(b.tone, "warn", "{}", b.text);
-        assert!(
-            b.text.starts_with(
-                "Num Lock at login applied, but input.lua, line 1 sets it differently after Lituus's file"
-            ),
-            "{}",
-            b.text
+        // The whole sentence: a warning shows no path after it.
+        assert_eq!(
+            b.text,
+            "Num Lock at login applied, but input.lua, line 1 sets it differently after Lituus's file and wins when Hyprland reads its config again."
         );
     }
 

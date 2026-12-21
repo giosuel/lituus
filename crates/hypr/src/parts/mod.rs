@@ -150,6 +150,12 @@ pub fn left_in_conf(dir: &Path, page: &str) -> bool {
 /// `require("lituus"): `, and `… lituus.conf at line 12: …` from hyprlang. None: it's in
 /// another file.
 pub fn line_of(error: &str, file: &Path) -> Option<usize> {
+    located(error, file).map(|(line, _)| line)
+}
+
+/// The line of `file` an error is on (`line_of`), and what Hyprland says about it after the
+/// file's path and the line.
+fn located<'a>(error: &'a str, file: &Path) -> Option<(usize, &'a str)> {
     let name = file.file_name()?.to_str()?;
     error.match_indices(name).find_map(|(at, _)| {
         // The file's own name, not one ending in it (`my-lituus.lua`).
@@ -158,15 +164,23 @@ pub fn line_of(error: &str, file: &Path) -> Option<usize> {
         }
         let rest = &error[at + name.len()..];
         let line = rest.strip_prefix(':').or_else(|| rest.strip_prefix(" at line "))?;
-        let digits = &line[..line.find(|c: char| !c.is_ascii_digit()).unwrap_or(line.len())];
-        digits.parse().ok()
+        let end = line.find(|c: char| !c.is_ascii_digit()).unwrap_or(line.len());
+        let said = line[end..].trim_start_matches(':').trim();
+        Some((line[..end].parse().ok()?, said))
     })
 }
 
 /// The errors Hyprland reports in Lituus's file `file` (its text `text`), each with the page
-/// whose part its line is in: "Shortcuts". An error before the first part has none.
+/// whose part its line is in ("Shortcuts"; an error before the first part has none), and as a
+/// page says it: "line 12: expected a dispatcher", without the file's path.
 pub fn errors_by_page(errors: &[String], file: &Path, text: &str) -> Vec<(Option<String>, String)> {
-    errors.iter().filter_map(|e| Some((crate::config::page_at(text, line_of(e, file)?), e.clone()))).collect()
+    errors
+        .iter()
+        .filter_map(|e| {
+            let (line, said) = located(e, file)?;
+            Some((crate::config::page_at(text, line), format!("line {line}: {said}")))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -210,6 +224,13 @@ mod tests {
         let found = errors_by_page(&errors, Path::new("/c/lituus.lua"), text);
         let pages: Vec<Option<&str>> = found.iter().map(|(p, _)| p.as_deref()).collect();
         assert_eq!(pages, [Some("Shortcuts"), Some("Power"), None]);
+        assert_eq!(found[1].1, "line 6: hl.bind: expected a dispatcher");
+        let conf = errors_by_page(
+            &["Config error in file /c/lituus.conf at line 7: invalid dispatcher".to_owned()],
+            Path::new("/c/lituus.conf"),
+            "",
+        );
+        assert_eq!(conf[0].1, "line 7: invalid dispatcher");
     }
 
     /// Start at login's part comes over to lituus.lua too, starting this Lituus.
