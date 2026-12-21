@@ -191,12 +191,13 @@ pub fn loaded(state: &mut State, read: Read) {
             state.lituus = config
                 .binds
                 .iter()
-                .filter(|b| b.file == own)
+                .filter(|b| lituus_hypr::same_file(&b.file, &own))
                 .filter_map(|b| Some((b.clone(), lituus_hypr::page_at(&text, b.line).filter(|p| p != SECTION)?)))
                 .collect();
             let section = lituus_hypr::section(&text, SECTION);
-            config.binds.retain(|b| b.file != own);
-            config.unbinds.retain(|u| u.file != own);
+            // The same file however the config names it (`./lituus.lua`, through a link).
+            config.binds.retain(|b| !lituus_hypr::same_file(&b.file, &own));
+            config.unbinds.retain(|u| !lituus_hypr::same_file(&u.file, &own));
             let lua = state.lua();
             // Where the config loads Lituus's file, as every page asks it (`loaded_at`).
             state.loads = state.file().loaded_in(&config);
@@ -2251,9 +2252,9 @@ mod tests {
         assert_eq!(state.file(), ConfigFile::new(&d, false));
         assert_eq!(titles(&view(&state)), ["# WINDOWS", "Close window"]);
         assert_eq!(view(&state).hero.detail, d.join("hyprland.conf").display().to_string());
-        // Hyprland 0.57 and only a hyprland.conf: its old parser reads that.
+        // Hyprland 0.56 and only a hyprland.conf: its old parser reads that. (0.57 has none.)
         std::fs::remove_file(d.join("hyprland.lua")).unwrap();
-        loaded(&mut state, read_at(&d, Some(&version("0.57.0")), None));
+        loaded(&mut state, read_at(&d, Some(&version("0.56.2")), None));
         assert_eq!(state.file(), ConfigFile::new(&d, false));
         let id = row(&view(&state), "Close window").id.to_string();
         act_with(None, &mut state, "toggle", &id);
