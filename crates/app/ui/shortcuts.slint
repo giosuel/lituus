@@ -30,14 +30,12 @@ export struct ShortcutDialog {
     keys: [string],
     keys-label: string,
     note: string,
-    kinds: [string],
     kind: int,
     field: string,
     follow-shown: bool,
     command: string,
     workspace: string,
     follow: bool,
-    directions: [string],
     direction: int,
     special: string,
     description: string,
@@ -75,7 +73,6 @@ export struct ShortcutsView {
     empty-text: string,
     sub: string,
     hero: HeroInfo,
-    rows: [ShortcutRow],
     count: string,
     query: string,
     editable: bool,
@@ -87,6 +84,17 @@ export struct ShortcutsView {
     dialog: ShortcutDialog,
     deleting: string,
     deleting-text: string,
+}
+
+/// The page's lists, each bound once to a list that lives as long as the app (rows.rs): set again
+/// with the view on every render, a row's change could be lost (Slint 1.18), and a row built
+/// again between a click's press and its release lost the click.
+export global ShortcutsRows {
+    /// The shortcuts and their groups' labels.
+    in property <[ShortcutRow]> rows;
+    /// The dialog's actions and directions.
+    in property <[string]> kinds;
+    in property <[string]> directions;
 }
 
 component KeyCap inherits Rectangle {
@@ -616,7 +624,7 @@ export component ShortcutEditDialog inherits Modal {
                         width: 220px;
                         select-height: Size.field;
                         label: "Action";
-                        options: root.dialog.kinds;
+                        options: ShortcutsRows.kinds;
                         selected: root.dialog.kind;
                         chosen(i) => { root.act("d-kind", "" + i); }
                     }
@@ -631,7 +639,7 @@ export component ShortcutEditDialog inherits Modal {
                             width: 160px;
                             select-height: Size.field;
                             label: "Direction";
-                            options: root.dialog.directions;
+                            options: ShortcutsRows.directions;
                             selected: root.dialog.direction;
                             chosen(i) => { root.act("d-direction", "" + i); }
                         }
@@ -812,7 +820,7 @@ export component ShortcutsPage inherits VerticalLayout {
                 // follow them.
                 min-width: 0;
                 spacing: 2px;
-                for r[i] in root.view.rows: Line { entry: r; first: i == 0; wide: table.wide; editable: root.view.editable; act(v, a) => { root.act(v, a); } }
+                for r[i] in ShortcutsRows.rows: Line { entry: r; first: i == 0; wide: table.wide; editable: root.view.editable; act(v, a) => { root.act(v, a); } }
             }
         }
     }

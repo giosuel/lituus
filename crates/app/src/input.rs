@@ -4,7 +4,6 @@
 //! which pointer is a mouse and which a touchpad, so that comes from the kernel (udev's tags).
 
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 
@@ -12,16 +11,16 @@ use lituus_hypr::{
     ConfigFile, Device, DeviceSettings, Devices, Hyprland, InputSettings, Layout, MouseSettings, OPTIONS, Set, Setting,
     TouchpadSettings, Value, config_dir, option_name,
 };
-use slint::{Model, ModelRc, SharedString, VecModel};
+use slint::{ModelRc, SharedString, VecModel};
 
 use crate::xkb::{self, Registry};
 use crate::{
-    HeroInfo, Hint, InputBar, InputRow, InputSection, KeyboardView, LayoutRow, MainWindow, MouseView, PointerSetting,
-    update,
+    HeroInfo, Hint, InputBar, InputRow, InputRows, InputSection, KeyboardView, LayoutRow, MainWindow, MouseView,
+    PointerSetting, rows, update,
 };
 
 /// The name of the Input part of Lituus's file.
-const SECTION: &str = "Input";
+const SECTION: &str = lituus_hypr::parts::INPUT;
 /// xkb switches between at most four layouts.
 pub const MAX_LAYOUTS: usize = 4;
 /// The most layouts the add dialog lists at once.
@@ -225,6 +224,8 @@ pub struct Read {
     /// `input`'s options as Hyprland has them now.
     options: Vec<(String, Value)>,
     pointers: Vec<Pointer>,
+    /// What Hyprland's config does about Lituus's file: read here, since it's read whole (R7-7).
+    around: lituus_hypr::Around,
 }
 
 /// A change for the thread that applies and saves: the settings, and the devices whose own
@@ -357,7 +358,8 @@ fn read_hyprland() -> Result<Read, lituus_hypr::Error> {
         }
     }
     let pointers = pointers(&devices);
-    Ok(Read { hypr: h, lua, devices, options, pointers })
+    let around = ConfigFile::new(config_dir(), lua).around();
+    Ok(Read { hypr: h, lua, devices, options, pointers, around })
 }
 
 /// The pointers, told apart with what the kernel and udev say on this machine.
@@ -374,15 +376,10 @@ fn loaded(state: &mut State, read: Result<Read, lituus_hypr::Error>, older: bool
     match read {
         Ok(read) => {
             let file = ConfigFile::new(state.hypr_dir.clone().unwrap_or_else(config_dir), read.lua);
-            let config = lituus_hypr::read_binds(&file.dir, read.lua);
-            state.loaded = file.loaded_in(&config).is_some();
-            state.later = file
-                .later_in(&config)
-                .settings
-                .into_iter()
-                .filter(|s| matches!(s.what, Set::Input(_) | Set::Device(..)))
-                .cloned()
-                .collect();
+            state.loaded = read.around.loaded;
+            state.later =
+                read.around.later.into_iter().filter(|s| matches!(s.what, Set::Input(..) | Set::Device(..))).collect();
+            // Lituus's own file, read here: a part written after the read started is the one.
             state.saved = file.read_section(SECTION);
             if !older || !state.read {
                 // The devices' own settings are only in the file: Hyprland doesn't report them.
@@ -885,18 +882,39 @@ fn bar(state: &State) -> InputBar {
         (note.clone(), String::new(), "warn")
     } else if state.reverted {
         ("Reverted, and saved to".to_owned(), path, "accent")
-    } else if let Some((what, _)) = &state.last {
-        if state.applied {
-            (format!("{what} and saved to"), path, "accent")
-        } else {
-            ("Applying…".to_owned(), String::new(), "accent")
+    } else if let Some((what, before)) = &state.last {
+        let later = overriding(state, Some(&changed(state, before)));
+        match &state.file {
+            // A later line of the config sets what changed differently, and undoes the change when
+            // Hyprland reads its config again: said now (R6-5, R7-3), not only once it has. A
+            // warning shows its text alone, without the path.
+            Some(file) if state.applied && !later.is_empty() => (
+                format!(
+                    "{what}, but {} sets it differently after Lituus's file and wins when Hyprland reads its config again.",
+                    crate::setup::lines_named(&file.dir, &later)
+                ),
+                path,
+                "warn",
+            ),
+            _ if state.applied => (format!("{what} and saved to"), path, "accent"),
+            _ => ("Applying…".to_owned(), String::new(), "accent"),
         }
     } else {
-        match &state.saved {
-            None => ("Changes apply at once and are saved to".to_owned(), path, "faint"),
-            Some(t) if *t == text_now => ("Your settings are in".to_owned(), path, "faint"),
+        let later = overriding(state, None);
+        match (&state.saved, &state.file) {
+            (None, _) => ("Changes apply at once and are saved to".to_owned(), path, "faint"),
+            // Hyprland may still have Lituus's settings, until a later line wins.
+            (Some(t), Some(file)) if *t == text_now && !later.is_empty() => (
+                format!(
+                    "A later line in your config overrides this when Hyprland reads it again: {} sets them differently after Lituus's file.",
+                    crate::setup::lines_named(&file.dir, &later)
+                ),
+                path,
+                "warn",
+            ),
+            (Some(t), _) if *t == text_now => ("Your settings are in".to_owned(), path, "faint"),
             // Set elsewhere in the config, after Lituus's file.
-            Some(_) => (overridden(state, &path), path, "warn"),
+            (Some(_), _) => (overridden(state, &path), path, "warn"),
         }
     };
     InputBar {
@@ -908,30 +926,52 @@ fn bar(state: &State) -> InputBar {
         // Saving what a later line set wouldn't change what wins.
         can_save: state.last.is_none()
             && state.saved.as_ref().is_some_and(|t| *t != text_now)
-            && overriding(state).is_empty(),
+            && overriding(state, None).is_empty(),
         not_loaded: state.file.is_some() && !state.loaded,
         load_line: s(state.file.as_ref().map(ConfigFile::load_line).unwrap_or_default()),
     }
 }
 
-/// The lines of the user's config that set Lituus's options or devices again after its file
-/// (R6-5): they win at every load.
-fn overriding(state: &State) -> Vec<(PathBuf, usize)> {
-    let mine = |s: &&Setting| match &s.what {
-        Set::Input(option) => OPTIONS.contains(&option.as_str()),
-        Set::Device(name, _) => state.own(name).is_some(),
-        Set::Monitor(_) => false,
-    };
-    let mut at: Vec<(PathBuf, usize)> = state.later.iter().filter(mine).map(|s| (s.file.clone(), s.line)).collect();
+/// The lines of the user's config that set Lituus's options or devices differently after its file
+/// (R6-5, R7-3): they win whenever Hyprland reads its config. `only`: of these (`Set::target`).
+fn overriding(state: &State, only: Option<&[String]>) -> Vec<(PathBuf, usize)> {
+    let (Some(file), Some(saved)) = (&state.file, state.saved.as_deref()) else { return Vec::new() };
+    let mine = lituus_hypr::settings_in(saved, &file.path(), file.lua);
+    let mut at: Vec<(PathBuf, usize)> = state
+        .later
+        .iter()
+        .filter(|s| only.is_none_or(|only| only.contains(&s.what.target())))
+        .filter(|s| mine.iter().any(|m| s.what.undoes(&m.what, file.lua)))
+        .map(|s| (s.file.clone(), s.line))
+        .collect();
     // A block's options are on one line in Lua.
     at.dedup();
     at
 }
 
+/// What the last change changed in Lituus's part, from the settings `before` it: "repeat_rate",
+/// "logitech-mx-master-3s:sensitivity" (`Set::target`).
+fn changed(state: &State, before: &InputSettings) -> Vec<String> {
+    let file = state.file.as_ref().map_or_else(|| PathBuf::from("lituus.lua"), ConfigFile::path);
+    let sets = |settings: &InputSettings| -> Vec<lituus_hypr::Set> {
+        lituus_hypr::settings_in(&settings.file(state.lua), &file, state.lua).into_iter().map(|s| s.what).collect()
+    };
+    let (was, now) = (sets(before), sets(&state.settings));
+    let mut targets: Vec<String> = was
+        .iter()
+        .filter(|s| !now.contains(s))
+        .chain(now.iter().filter(|s| !was.contains(s)))
+        .map(|s| s.target())
+        .collect();
+    targets.sort();
+    targets.dedup();
+    targets
+}
+
 /// Why Hyprland's settings differ from Lituus's file: the lines that set them after it, else
 /// only that something later does.
 fn overridden(state: &State, path: &str) -> String {
-    let at = overriding(state);
+    let at = overriding(state, None);
     match &state.file {
         Some(file) if !at.is_empty() => format!(
             "A later line in your config overrides this: {} sets them again after Lituus's file, so Hyprland's settings differ from {path}.",
@@ -974,15 +1014,16 @@ pub fn mouse_keys(state: &State) -> Vec<Hint> {
     if has_settings(state) { vec![Hint::new("↑↓", "Select")] } else { Vec::new() }
 }
 
-pub fn keyboard_view(state: &mut State) -> KeyboardView {
+/// The Keyboard page, and its layouts' rows (`rows`).
+pub fn keyboard_view(state: &mut State) -> (KeyboardView, Vec<LayoutRow>) {
     let mut v = KeyboardView::default();
     if !has_settings(state) {
         (v.state, v.empty_title, v.empty_text) = empty(state, "Keyboard");
-        return v;
+        return (v, Vec::new());
     }
     state.registry();
     let state = &*state;
-    let Some(registry) = &state.registry else { return v };
+    let Some(registry) = &state.registry else { return (v, Vec::new()) };
     v.state = s("list");
     let k = &state.settings.keyboard;
     let names: Vec<String> = k.layouts.iter().map(|l| registry.describe(&l.layout, &l.variant)).collect();
@@ -1006,26 +1047,24 @@ pub fn keyboard_view(state: &mut State) -> KeyboardView {
         detail: s(format!("{code}   {count}")),
     };
     v.can_switch = k.layouts.len() > 1;
-    v.layouts = model(
-        names
-            .iter()
-            .enumerate()
-            .map(|(i, name)| {
-                let place = if i == 0 { "first, so it's the one at login".to_owned() } else { ordinal(i) };
-                let in_use = active == Some(i);
-                LayoutRow {
-                    name: s(name),
-                    meta: s(if in_use { format!("In use · {place}") } else { capitalised(&place) }),
-                    code: s(match k.layouts[i].variant.as_str() {
-                        "" => k.layouts[i].layout.clone(),
-                        variant => format!("{} · {variant}", k.layouts[i].layout),
-                    }),
-                    active: in_use,
-                    selected: i == state.layout,
-                }
-            })
-            .collect(),
-    );
+    let layouts: Vec<LayoutRow> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let place = if i == 0 { "first, so it's the one at login".to_owned() } else { ordinal(i) };
+            let in_use = active == Some(i);
+            LayoutRow {
+                name: s(name),
+                meta: s(if in_use { format!("In use · {place}") } else { capitalised(&place) }),
+                code: s(match k.layouts[i].variant.as_str() {
+                    "" => k.layouts[i].layout.clone(),
+                    variant => format!("{} · {variant}", k.layouts[i].layout),
+                }),
+                active: in_use,
+                selected: i == state.layout,
+            }
+        })
+        .collect();
     v.can_add = k.layouts.len() < MAX_LAYOUTS;
     v.add_note = s(if v.can_add { "" } else { "Up to four: xkb switches between four layouts at most" });
     let (labels, i) = xkb::SWITCH.labels(options, registry);
@@ -1078,7 +1117,7 @@ pub fn keyboard_view(state: &mut State) -> KeyboardView {
         });
     }
     v.bar = bar(state);
-    v
+    (v, layouts)
 }
 
 /// "−0.30": the speed as the page shows it.
@@ -1319,11 +1358,13 @@ fn bluez<'a>(p: &Pointer, bt: &'a [lituus_bt::Device]) -> Option<&'a lituus_bt::
     })
 }
 
-pub fn mouse_view(state: &State, bt: &[lituus_bt::Device]) -> MouseView {
+/// The Mouse & touchpad page, and the selected entry's settings' rows (`rows`).
+pub fn mouse_view(state: &State, bt: &[lituus_bt::Device]) -> (MouseView, Vec<PointerSetting>) {
     let mut v = MouseView::default();
+    let mut list = Vec::new();
     if !has_settings(state) {
         (v.state, v.empty_title, v.empty_text) = empty(state, "Mouse & touchpad");
-        return v;
+        return (v, Vec::new());
     }
     v.state = s("list");
     let mice = state.pointers.iter().filter(|p| matches!(p.kind(), Kind::Mouse | Kind::Stick)).count();
@@ -1461,7 +1502,7 @@ pub fn mouse_view(state: &State, bt: &[lituus_bt::Device]) -> MouseView {
             });
             v.status_tone = s("muted");
             let (rows, _) = mouse_settings(m, None);
-            v.settings = model(rows);
+            list = rows;
             v.note = s("Speed, acceleration and left-handed are for touchpads too: Hyprland has one of each for both.");
         }
         Selected::Touchpads => {
@@ -1473,7 +1514,7 @@ pub fn mouse_view(state: &State, bt: &[lituus_bt::Device]) -> MouseView {
             });
             v.status_tone = s("muted");
             let (rows, _) = touchpad_settings(m.sensitivity, t, None);
-            v.settings = model(rows);
+            list = rows;
         }
         Selected::Device(name) => {
             let p = state.pointers.iter().find(|p| p.name == *name);
@@ -1499,7 +1540,7 @@ pub fn mouse_view(state: &State, bt: &[lituus_bt::Device]) -> MouseView {
                     });
                     v.status_tone = s("accent");
                     v.action = s("Use the defaults");
-                    v.settings = model(rows);
+                    list = rows;
                 }
                 None => {
                     let of = if p.is_some_and(|p| p.kind().touchpad()) { "Every touchpad" } else { "Every mouse" };
@@ -1512,7 +1553,7 @@ pub fn mouse_view(state: &State, bt: &[lituus_bt::Device]) -> MouseView {
         }
     }
     v.bar = bar(state);
-    v
+    (v, list)
 }
 
 fn shorten_home(path: &str) -> String {
@@ -1523,44 +1564,37 @@ fn shorten_home(path: &str) -> String {
 }
 
 thread_local! {
-    /// The layouts and the selected entry's settings, each kept as one model: replacing it would
-    /// rebuild the row being dragged (a layout's handle, a slider), and the drag would stop.
-    static LAYOUTS: Rc<VecModel<LayoutRow>> = Rc::new(VecModel::default());
-    static SETTINGS: Rc<VecModel<PointerSetting>> = Rc::new(VecModel::default());
+    /// The layouts and the selected entry's settings (`rows`): a layout's handle and a slider
+    /// keep their row, and a drag on them goes on, while the page renders.
+    static LAYOUTS: rows::List<LayoutRow> = rows::List::default();
+    static SETTINGS: rows::List<PointerSetting> = rows::List::default();
 }
 
-/// `rows` in `model`: the rows that changed are replaced, the others left as they are.
-pub fn kept<T: Clone + PartialEq + 'static>(model: &Rc<VecModel<T>>, rows: &ModelRc<T>) -> ModelRc<T> {
-    let rows: Vec<T> = rows.iter().collect();
-    if model.row_count() == rows.len() {
-        for (i, row) in rows.into_iter().enumerate() {
-            if model.row_data(i).as_ref() != Some(&row) {
-                model.set_row_data(i, row);
-            }
-        }
-    } else {
-        model.set_vec(rows);
-    }
-    ModelRc::from(model.clone())
+/// Binds the two pages' lists, once.
+pub fn bind_rows(window: &MainWindow) {
+    let g = slint::ComponentHandle::global::<InputRows>(window);
+    LAYOUTS.with(|l| g.set_layouts(rows::model(l)));
+    SETTINGS.with(|l| g.set_settings(rows::model(l)));
 }
 
 /// The Keyboard page, while it's open.
 pub fn render_keyboard(window: &MainWindow, state: &mut State) {
-    let mut v = keyboard_view(state);
-    v.layouts = LAYOUTS.with(|m| kept(m, &v.layouts));
+    let (v, layouts) = keyboard_view(state);
     window.set_keyboard(v);
+    LAYOUTS.with(|l| rows::show(l, layouts));
 }
 
 /// The Mouse page, while it's open.
 pub fn render_mouse(window: &MainWindow, state: &mut State, bt: Option<&lituus_bt::Snapshot>) {
-    let mut v = mouse_view(state, bt.map(|b| b.devices.as_slice()).unwrap_or_default());
-    v.settings = SETTINGS.with(|m| kept(m, &v.settings));
+    let (v, settings) = mouse_view(state, bt.map(|b| b.devices.as_slice()).unwrap_or_default());
     window.set_mouse(v);
+    SETTINGS.with(|l| rows::show(l, settings));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use slint::Model;
 
     fn devices() -> Devices {
         Devices::parse(include_str!("../../hypr/tests/fixtures/devices.json")).unwrap()
@@ -1629,7 +1663,12 @@ B: PROP=5
             ("kb_options".to_owned(), Value::Text("grp:win_space_toggle,lv3:ralt_switch".into())),
             ("repeat_delay".to_owned(), Value::Number(600.0)),
         ];
-        loaded(&mut st, Ok(Read { hypr: Hyprland::at("/nonexistent"), lua: true, devices, options, pointers }), false);
+        let around = ConfigFile::new(&dir, true).around();
+        loaded(
+            &mut st,
+            Ok(Read { hypr: Hyprland::at("/nonexistent"), lua: true, devices, options, pointers, around }),
+            false,
+        );
         // Saved only: there's no Hyprland to send the settings to.
         st.hypr = None;
         (st, dir)
@@ -1645,7 +1684,8 @@ B: PROP=5
         let devices = devices();
         let pointers = classify(&devices, &kernel_devices(PROC), &udev);
         let options = vec![("repeat_delay".to_owned(), Value::Number(600.0))];
-        let read = Read { hypr: Hyprland::at("/nonexistent"), lua: true, devices, options, pointers };
+        let around = ConfigFile::new(&dir, true).around();
+        let read = Read { hypr: Hyprland::at("/nonexistent"), lua: true, devices, options, pointers, around };
         loaded(&mut st, Ok(read), true);
         assert_eq!(st.settings.keyboard.repeat_delay, 300);
         assert!(!st.pointers.is_empty());
@@ -1703,12 +1743,12 @@ B: PROP=5
     #[test]
     fn the_keyboard_page() {
         let (mut st, dir) = state_in("keyboard");
-        let v = keyboard_view(&mut st);
+        let (v, layouts) = keyboard_view(&mut st);
         assert_eq!(v.state, "list");
         assert_eq!(v.hero.name, "German (Switzerland)");
         assert_eq!(v.hero.meta, "In use · Super + Space switches to English (US)");
         assert_eq!(v.hero.detail, "ch   2 layouts");
-        let rows: Vec<(String, String)> = v.layouts.iter().map(|r| (r.name.to_string(), r.meta.to_string())).collect();
+        let rows: Vec<(String, String)> = layouts.iter().map(|r| (r.name.to_string(), r.meta.to_string())).collect();
         assert_eq!(
             rows,
             [
@@ -1737,27 +1777,27 @@ B: PROP=5
         assert_eq!(st.settings.keyboard.repeat_delay, 300);
         let file = std::fs::read_to_string(dir.join("lituus.lua")).unwrap();
         assert!(file.contains("repeat_delay = 300,"), "{file}");
-        let v = keyboard_view(&mut st);
+        let (v, _) = keyboard_view(&mut st);
         assert_eq!(v.delay_differs, "Changed from 600 ms");
         // Hyprland isn't there to take it, but the file has it.
         assert!(v.bar.text.contains("Hyprland didn't take the change"), "{}", v.bar.text);
         st.error = None;
         st.hypr = None;
-        assert_eq!(keyboard_view(&mut st).bar.text, "Repeat delay applied and saved to");
+        assert_eq!(keyboard_view(&mut st).0.bar.text, "Repeat delay applied and saved to");
         // The hero says it for a few seconds; Revert stays until the page is left.
-        assert!(keyboard_view(&mut st).bar.recent);
+        assert!(keyboard_view(&mut st).0.bar.recent);
         st.changed_at = Some(std::time::Instant::now() - SAYS_CHANGE);
-        let v = keyboard_view(&mut st);
+        let (v, _) = keyboard_view(&mut st);
         assert!(!v.bar.recent && v.bar.can_revert);
         left(&mut st);
-        assert!(!keyboard_view(&mut st).bar.can_revert);
+        assert!(!keyboard_view(&mut st).0.bar.can_revert);
         act(&w, &mut st, "caps", "1", 0.0);
         assert_eq!(st.settings.keyboard.options, "grp:win_space_toggle,lv3:ralt_switch,ctrl:nocaps");
         act(&w, &mut st, "revert", "", 0.0);
         // Only the last change goes back.
         assert_eq!(st.settings.keyboard.options, "grp:win_space_toggle,lv3:ralt_switch");
         assert_eq!(st.settings.keyboard.repeat_delay, 300);
-        let v = keyboard_view(&mut st);
+        let (v, _) = keyboard_view(&mut st);
         assert_eq!(v.bar.text, "Reverted, and saved to");
         assert!(!v.bar.can_revert);
         assert!(!std::fs::read_to_string(dir.join("lituus.lua")).unwrap().contains("ctrl:nocaps"));
@@ -1775,13 +1815,13 @@ B: PROP=5
         assert_eq!(st.settings.mouse.accel_profile, "flat");
         act(&w, &mut st, "revert", "", 0.0);
         assert_eq!(st.settings.mouse.accel_profile, "");
-        let text = mouse_view(&st, &[]).bar.text;
+        let text = mouse_view(&st, &[]).0.bar.text;
         assert_eq!(text, "Saved; Hyprland goes back to the device's default when it starts again");
         // Loaded by the config: Hyprland reads it again, and nothing waits.
         st.loaded = true;
         act(&w, &mut st, "accel", "0", 0.0);
         act(&w, &mut st, "revert", "", 0.0);
-        assert_eq!(mouse_view(&st, &[]).bar.text, "Reverted, and saved to");
+        assert_eq!(mouse_view(&st, &[]).0.bar.text, "Reverted, and saved to");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1791,7 +1831,7 @@ B: PROP=5
         let w = weak();
         act(&w, &mut st, "add-open", "", 0.0);
         act(&w, &mut st, "add-query", "switz", 0.0);
-        let v = keyboard_view(&mut st);
+        let (v, _) = keyboard_view(&mut st);
         // German (Switzerland) is in use already.
         let found: Vec<String> = v.add_results.iter().map(|r| r.name.to_string()).collect();
         assert_eq!(found, ["French (Switzerland)"]);
@@ -1816,7 +1856,7 @@ B: PROP=5
             act(&w, &mut st, "add", "0", 0.0);
         }
         assert_eq!(st.settings.keyboard.layouts.len(), 4);
-        let v = keyboard_view(&mut st);
+        let (v, _) = keyboard_view(&mut st);
         assert!(!v.can_add && !v.add_note.is_empty());
         act(&w, &mut st, "add-open", "", 0.0);
         assert!(!st.add_open);
@@ -1835,7 +1875,7 @@ B: PROP=5
         st.registry = Some(Registry::default());
         act(&weak(), &mut st, "add-open", "", 0.0);
         act(&weak(), &mut st, "add-query", "US intl", 0.0);
-        let v = keyboard_view(&mut st);
+        let (v, _) = keyboard_view(&mut st);
         assert!(v.add_hint.contains("isn't there"), "{}", v.add_hint);
         assert_eq!(v.add_results.row_data(0).unwrap().code, "us · intl");
         act(&weak(), &mut st, "add", "0", 0.0);
@@ -1847,7 +1887,7 @@ B: PROP=5
     fn a_device_gets_its_own_settings_and_shows_what_differs() {
         let (mut st, dir) = state_in("own");
         let w = weak();
-        let v = mouse_view(&st, &[]);
+        let (v, _) = mouse_view(&st, &[]);
         let titles: Vec<String> = v.sections.iter().map(|s| s.title.to_string()).collect();
         assert_eq!(titles, ["DEFAULTS", "USING THE DEFAULTS"]);
         assert_eq!(v.sub, "1 mouse · no touchpad");
@@ -1856,18 +1896,18 @@ B: PROP=5
         // The keyboard's own pointer is in the list but isn't counted as a mouse, as above.
         assert_eq!(v.status, "Used by 1 mouse");
         act(&w, &mut st, "select", "dev:logitech-mx-master-3s", 0.0);
-        assert_eq!(mouse_view(&st, &[]).action, "Give it its own settings");
+        assert_eq!(mouse_view(&st, &[]).0.action, "Give it its own settings");
         // A device on the defaults has nothing of its own to change.
         act(&w, &mut st, "speed", "", -0.3);
         assert!(st.settings.devices.is_empty());
         act(&w, &mut st, "own", "", 0.0);
-        let v = mouse_view(&st, &[]);
+        let (v, _) = mouse_view(&st, &[]);
         assert_eq!(v.status, "Own settings · the same as Every mouse");
         act(&w, &mut st, "speed", "", -0.3);
         act(&w, &mut st, "accel", "0", 0.0);
-        let v = mouse_view(&st, &[]);
+        let (v, settings) = mouse_view(&st, &[]);
         assert_eq!(v.status, "Own settings · 2 differ from Every mouse");
-        let differs: Vec<String> = v.settings.iter().map(|r| r.differs.to_string()).collect();
+        let differs: Vec<String> = settings.iter().map(|r| r.differs.to_string()).collect();
         assert_eq!(differs, ["Every mouse: 0.00", "Every mouse: adaptive", "", "", ""]);
         assert_eq!(v.sections.row_data(1).unwrap().rows.row_data(0).unwrap().meta, "Speed −0.30 · flat · Bluetooth");
         assert_eq!(v.bar.text, "Acceleration for Logitech MX Master 3S applied and saved to");
@@ -1891,7 +1931,14 @@ B: PROP=5
         let pointers = classify(&devices, &kernel_devices(PROC), &udev);
         loaded(
             &mut again,
-            Ok(Read { hypr: Hyprland::at("/nonexistent"), lua: true, devices, options: vec![], pointers }),
+            Ok(Read {
+                hypr: Hyprland::at("/nonexistent"),
+                lua: true,
+                devices,
+                options: vec![],
+                pointers,
+                around: ConfigFile::new(&dir, true).around(),
+            }),
             false,
         );
         assert_eq!(again.settings.devices, st.settings.devices);
@@ -1913,10 +1960,10 @@ B: PROP=5
         act(&w, &mut st, "tap", "", 0.0);
         act(&w, &mut st, "click-method", "1", 0.0);
         assert!(!st.settings.touchpad.tap_to_click && st.settings.touchpad.clickfinger);
-        let v = mouse_view(&st, &[]);
+        let (v, settings) = mouse_view(&st, &[]);
         assert_eq!(v.sub, "2 mice · 1 touchpad");
         assert_eq!(v.status, "Used by 1 touchpad");
-        let ids: Vec<String> = v.settings.iter().map(|r| r.id.to_string()).collect();
+        let ids: Vec<String> = settings.iter().map(|r| r.id.to_string()).collect();
         assert_eq!(ids, ["speed", "natural", "tap", "dwt", "scroll-method", "click-method"]);
         // The touchpads' speed is the mice's: Hyprland has one for both.
         act(&w, &mut st, "speed", "", 0.5);
@@ -1924,9 +1971,9 @@ B: PROP=5
         let name = "elan0670:00-04f3:3150-touchpad";
         act(&w, &mut st, "own", name, 0.0);
         act(&w, &mut st, "speed", "", 0.2);
-        let v = mouse_view(&st, &[]);
+        let (v, settings) = mouse_view(&st, &[]);
         assert_eq!(v.title, "ELAN0670:00 04F3:3150 Touchpad");
-        assert_eq!(v.settings.row_data(0).unwrap().differs, "Every touchpad: 0.50");
+        assert_eq!(settings[0].differs, "Every touchpad: 0.50");
         assert_eq!(st.settings.devices[0].settings, DeviceSettings::Touchpad(0.2, st.settings.touchpad.clone()));
         let file = std::fs::read_to_string(dir.join("lituus.lua")).unwrap();
         assert_eq!(InputSettings::parse(&file, true), st.settings);
@@ -1965,8 +2012,8 @@ B: PROP=5
     fn no_hyprland() {
         let mut st = State::default();
         loaded(&mut st, Err(lituus_hypr::Error::NotRunning), false);
-        assert_eq!(keyboard_view(&mut st).state, "not-running");
-        let v = mouse_view(&st, &[]);
+        assert_eq!(keyboard_view(&mut st).0.state, "not-running");
+        let (v, _) = mouse_view(&st, &[]);
         assert_eq!(v.state, "not-running");
         assert_eq!(v.empty_title, "Hyprland isn't running");
         assert_eq!(status(&st), (String::new(), String::new()));
@@ -1992,7 +2039,8 @@ B: PROP=5
         let (mut st, dir) = state_in("columns");
         let window = MainWindow::new().unwrap();
         window.set_page("keyboard".into());
-        window.set_keyboard(keyboard_view(&mut st));
+        bind_rows(&window);
+        render_keyboard(&window, &mut st);
         window.show().unwrap();
         // The smallest width, tall enough that every card is in view.
         for (w, h, columns) in [(1040.0, 1400.0, 1), (1200.0, 760.0, 2), (2000.0, 1070.0, 3)] {
@@ -2045,10 +2093,11 @@ B: PROP=5
     fn the_mouse_settings_fit_the_smallest_window() {
         use slint::{ComponentHandle, LogicalSize};
         i_slint_backend_testing::init_no_event_loop();
-        let (st, dir) = state_in("small");
+        let (mut st, dir) = state_in("small");
         let window = MainWindow::new().unwrap();
         window.set_page("mouse".into());
-        window.set_mouse(mouse_view(&st, &[]));
+        bind_rows(&window);
+        render_mouse(&window, &mut st, None);
         window.window().set_size(LogicalSize::new(1040.0, 600.0));
         window.show().unwrap();
         i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
@@ -2076,7 +2125,8 @@ B: PROP=5
             let devices = devices();
             let pointers = classify(&devices, &kernel_devices(PROC), &udev);
             let options = vec![("kb_layout".to_owned(), Value::Text("de".into()))];
-            let read = Read { hypr: Hyprland::at("/nonexistent"), lua: true, devices, options, pointers };
+            let around = ConfigFile::new(&dir, true).around();
+            let read = Read { hypr: Hyprland::at("/nonexistent"), lua: true, devices, options, pointers, around };
             loaded(st, Ok(read), false);
             st.last = None;
         };
@@ -2094,6 +2144,61 @@ B: PROP=5
         reread(&mut st);
         assert!(bar(&st).text.starts_with("Hyprland's settings differ from"), "{}", bar(&st).text);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The bar names a later line of the user's config as soon as a change is made, while
+    /// Hyprland still has Lituus's setting: when Hyprland reads its config again that line wins
+    /// and the change is gone, and only then did the bar say so (R6-5, R7-3).
+    #[test]
+    fn a_later_line_is_named_as_the_change_is_made() {
+        let b = numlock_with_later("later-now", "hl.config({ input = { numlock_by_default = false } })\n");
+        assert_eq!(b.tone, "warn", "{}", b.text);
+        // The whole sentence: a warning shows no path after it.
+        assert_eq!(
+            b.text,
+            "Num Lock at login applied, but input.lua, line 1 sets it differently after Lituus's file and wins when Hyprland reads its config again."
+        );
+    }
+
+    /// Only a later line that sets what changed, and otherwise than Lituus's file, is named
+    /// (R7-3): not one for the layout when Num Lock changes, nor one that sets Num Lock the same.
+    #[test]
+    fn only_a_later_line_that_undoes_the_change_is_named() {
+        for (name, later) in [
+            ("later-other", "hl.config({ input = { kb_layout = \"de\" } })\n"),
+            ("later-same", "hl.config({ input = { numlock_by_default = true } })\n"),
+            ("later-same-words", "hl.config({ input = { numlock_by_default = \"yes\", repeat_delay = 600 } })\n"),
+        ] {
+            let b = numlock_with_later(name, later);
+            assert_eq!(b.tone, "accent", "{name}: {}", b.text);
+            assert!(b.text.ends_with(" and saved to"), "{name}: {}", b.text);
+        }
+    }
+
+    /// The bar after Num Lock is turned on, with `later` in a file Hyprland's config loads after
+    /// Lituus's.
+    fn numlock_with_later(name: &str, later: &str) -> InputBar {
+        let (mut st, dir) = state_in(name);
+        std::fs::write(dir.join("hyprland.lua"), "require(\"lituus\")\nrequire(\"input\")\n").unwrap();
+        std::fs::write(dir.join("input.lua"), later).unwrap();
+        // The config is read again; Hyprland's settings are as before.
+        let devices = devices();
+        let pointers = classify(&devices, &kernel_devices(PROC), &udev);
+        let options = vec![
+            ("kb_layout".to_owned(), Value::Text("ch,us".into())),
+            ("kb_variant".to_owned(), Value::Text(",".into())),
+            ("kb_options".to_owned(), Value::Text("grp:win_space_toggle,lv3:ralt_switch".into())),
+            ("repeat_delay".to_owned(), Value::Number(600.0)),
+        ];
+        let around = ConfigFile::new(&dir, true).around();
+        let read = Read { hypr: Hyprland::at("/nonexistent"), lua: true, devices, options, pointers, around };
+        loaded(&mut st, Ok(read), false);
+        st.hypr = None;
+        assert!(!st.settings.keyboard.numlock);
+        act(&weak(), &mut st, "numlock", "", 0.0);
+        let b = bar(&st);
+        std::fs::remove_dir_all(&dir).unwrap();
+        b
     }
 
     #[test]

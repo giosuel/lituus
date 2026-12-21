@@ -10,7 +10,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::time::SystemTime;
 
 use lituus_system::terminal::Terminal;
@@ -18,11 +17,11 @@ use lituus_xdg::Dirs;
 use lituus_xdg::desktop::{self, App};
 use lituus_xdg::edit::{self, DesktopFile, ENTRY};
 use lituus_xdg::exec;
-use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
+use slint::{Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 
 use crate::{
-    APP, AppAction, AppChoice, AppFilter, AppFix, AppProblem, AppRow, AppSection, AppWas, AppsView, ChipLine,
-    MainWindow, input, update,
+    APP, AppAction, AppChoice, AppFilter, AppFix, AppProblem, AppRow, AppWas, AppsRows, AppsView, ChipLine, MainWindow,
+    rows, update,
 };
 
 /// An icon drawn for the lists, and its file's time, to draw it again when the file changes.
@@ -1450,11 +1449,13 @@ fn problem_view(state: &mut State, app: &App, p: &Problem) -> AppProblem {
     AppProblem { id: s(&app.id), title: s(title), text: s(text), fixes: model(fixes), app: choice(state, app) }
 }
 
-pub fn view(state: &mut State) -> AppsView {
+/// The page, and its lists apart (`rows`).
+pub fn view(state: &mut State) -> (AppsView, Rows) {
+    let mut r = Rows::default();
     let mut v = AppsView::default();
     let Some(d) = &state.data else {
         v.state = s("loading");
-        return v;
+        return (v, r);
     };
     v.state = s("list");
     let apps = d.apps.clone();
@@ -1518,9 +1519,8 @@ pub fn view(state: &mut State) -> AppsView {
         .clone()
         .filter(|s| lists.iter().any(|(_, l)| l.iter().any(|a| &a.id == s)))
         .or_else(|| lists.iter().find_map(|(_, l)| l.first()).map(|a| a.id.clone()));
-    let mut sections = Vec::new();
     for (title, list) in lists {
-        let mut out = Vec::new();
+        let mut heading = title;
         for a in list {
             let p = problems.iter().find(|(i, _)| *i == a.id).map(|(_, p)| p.clone());
             let (badge, tone) = match (&p, self::changed(&differs, &a)) {
@@ -1541,7 +1541,8 @@ pub fn view(state: &mut State) -> AppsView {
                 ]),
                 _ => join(&[kind_of(&a), source(&a, &differs)]),
             };
-            out.push(AppRow {
+            r.apps.push(AppRow {
+                heading: s(std::mem::take(&mut heading)),
                 id: s(&a.id),
                 name: s(&a.name),
                 sub: s(sub),
@@ -1554,9 +1555,7 @@ pub fn view(state: &mut State) -> AppsView {
                 faint: a.no_display,
             });
         }
-        sections.push(AppSection { title: s(title), rows: model(out) });
     }
-    v.sections = model(sections);
     v.list_note = s(if filter == "hidden" { "Hidden apps still open their files and links." } else { "" });
     v.show_all = filter == "hidden" && apps.iter().any(|a| hidden_by_you(&differs, a));
     v.selecting = selecting;
@@ -1582,7 +1581,7 @@ pub fn view(state: &mut State) -> AppsView {
         } else {
             "A change makes your own copy in ~/.local/share/applications, which apps read first. The system's file stays as it is."
         });
-        return v;
+        return (v, r);
     };
     v.app = choice_large(state, &a);
     let d = state.data.as_ref().expect("loaded");
@@ -1616,15 +1615,10 @@ pub fn view(state: &mut State) -> AppsView {
     v.wayland = a.exec.contains(edit::WAYLAND_FLAG);
     let labels: Vec<String> = a.categories.iter().map(|c| category_label(c)).collect();
     v.categories = model(labels.iter().map(s).collect());
-    v.category_lines = model(
-        chip_lines(&labels, CHIP_LINE)
-            .into_iter()
-            .map(|l| ChipLine { items: model(l.iter().map(s).collect()) })
-            .collect(),
-    );
+    r.category_lines = chip_lines(&labels, CHIP_LINE).into_iter().map(|l| l.iter().map(s).collect()).collect();
     v.keywords = s(a.keywords.join("; "));
-    v.actions =
-        model(a.actions.iter().map(|(id, name, exec)| AppAction { id: s(id), name: s(name), exec: s(exec) }).collect());
+    r.actions =
+        a.actions.iter().map(|(id, name, exec)| AppAction { id: s(id), name: s(name), exec: s(exec) }).collect();
     v.wm_class = s(&a.wm_class);
     if let Some(pkg) = &a.package
         && let (Ok(p), Ok(o)) = (std::fs::read_to_string(pkg), std::fs::read_to_string(&a.path))
@@ -1675,7 +1669,7 @@ pub fn view(state: &mut State) -> AppsView {
     if let Some(p) = problem_of(d, &a.id).cloned() {
         v.problem = problem_view(state, &a, &p);
     }
-    v
+    (v, r)
 }
 
 fn icon_choice(state: &mut State, key: &str, name: &str, file: Option<&Path>) -> AppChoice {
@@ -1778,53 +1772,58 @@ fn add_view(state: &mut State, v: &mut AppsView) {
 }
 
 thread_local! {
-    /// The list's sections and each one's rows, kept as models from one render to the next: only
-    /// the rows that changed are replaced, instead of every row being built again at each render
-    /// (several a second while the page is open).
-    static LIST: Rc<VecModel<AppSection>> = Rc::new(VecModel::default());
-    static SECTION_ROWS: RefCell<Vec<Rc<VecModel<AppRow>>>> = RefCell::default();
-    /// The details' rows with a field in them, kept the same way: a row built again throws away
-    /// what's being typed in it (a quick action's command, a category being added).
-    static ACTIONS: Rc<VecModel<AppAction>> = Rc::new(VecModel::default());
-    static CATEGORY_LINES: Rc<VecModel<ChipLine>> = Rc::new(VecModel::default());
-    static CATEGORY_CHIPS: RefCell<Vec<Rc<VecModel<SharedString>>>> = RefCell::default();
+    /// The list's apps, and the details' quick actions and lines of categories (`rows`): only the
+    /// rows that changed are replaced, instead of every row being built again at each render
+    /// (several a second while the page is open), and a row with a field in it keeps what's being
+    /// typed (a quick action's command, a category being added).
+    static APPS: rows::List<AppRow> = rows::List::default();
+    static ACTIONS: rows::List<AppAction> = rows::List::default();
+    static CATEGORY_LINES: rows::List<ChipLine> = rows::List::default();
+    /// Each line's chips, a list of its own that stays from one render to the next: a line's row
+    /// is only its list, so it never changes while the line is there, and its chips' changes are
+    /// never lost (rows.rs).
+    static CATEGORY_CHIPS: RefCell<Vec<rows::List<SharedString>>> = RefCell::default();
+}
+
+/// The page's lists (`rows`), apart from its view.
+#[derive(Debug, Default)]
+pub struct Rows {
+    /// The list's apps; each section's first carries its heading.
+    pub apps: Vec<AppRow>,
+    /// The selected app's quick actions and its categories, in lines.
+    pub actions: Vec<AppAction>,
+    pub category_lines: Vec<Vec<SharedString>>,
+}
+
+/// Binds the page's lists, once.
+pub fn bind_rows(window: &MainWindow) {
+    let g = slint::ComponentHandle::global::<AppsRows>(window);
+    APPS.with(|l| g.set_apps(rows::model(l)));
+    ACTIONS.with(|l| g.set_actions(rows::model(l)));
+    CATEGORY_LINES.with(|l| g.set_category_lines(rows::model(l)));
 }
 
 /// The page, while it's open.
 pub fn render(window: &MainWindow, state: &mut State) {
-    let mut v = view(state);
-    let sections: Vec<AppSection> = SECTION_ROWS.with(|kept| {
-        let mut kept = kept.borrow_mut();
-        v.sections
-            .iter()
-            .enumerate()
-            .map(|(i, mut section)| {
-                if kept.len() <= i {
-                    kept.push(Rc::new(VecModel::default()));
-                }
-                section.rows = input::kept(&kept[i], &section.rows);
-                section
-            })
-            .collect()
-    });
-    v.sections = LIST.with(|kept| input::kept(kept, &model(sections)));
-    v.actions = ACTIONS.with(|kept| input::kept(kept, &v.actions));
-    let lines: Vec<ChipLine> = CATEGORY_CHIPS.with(|kept| {
-        let mut kept = kept.borrow_mut();
-        v.category_lines
-            .iter()
-            .enumerate()
-            .map(|(i, mut line)| {
-                if kept.len() <= i {
-                    kept.push(Rc::new(VecModel::default()));
-                }
-                line.items = input::kept(&kept[i], &line.items);
-                line
-            })
-            .collect()
-    });
-    v.category_lines = CATEGORY_LINES.with(|kept| input::kept(kept, &model(lines)));
+    let (v, r) = view(state);
     window.set_apps(v);
+    APPS.with(|l| rows::show(l, r.apps));
+    ACTIONS.with(|l| rows::show(l, r.actions));
+    let lines: Vec<ChipLine> = CATEGORY_CHIPS.with(|chips| {
+        let mut chips = chips.borrow_mut();
+        r.category_lines
+            .into_iter()
+            .enumerate()
+            .map(|(i, items)| {
+                if chips.len() <= i {
+                    chips.push(rows::List::default());
+                }
+                rows::show(&chips[i], items);
+                ChipLine { items: rows::model(&chips[i]) }
+            })
+            .collect()
+    });
+    CATEGORY_LINES.with(|l| rows::show(l, lines));
 }
 
 /// About how many characters of chips fit on a line of the details at their narrowest.
@@ -1913,15 +1912,15 @@ mod tests {
         let mut state = State { data: Some(read(dirs, 1.0, &HashMap::new())), ..Default::default() };
         let weak = slint::Weak::default();
         // bssh isn't there either: two that can't start.
-        let v = view(&mut state);
+        let v = view(&mut state).0;
         assert_eq!(v.hero_title, "3 apps in your launcher");
         assert_eq!(v.hero_problems, "· 2 problems");
         act(&weak, &mut state, "select", "obsidian.desktop");
-        let v = view(&mut state);
+        let v = view(&mut state).0;
         assert!(v.electron && !v.wayland && v.edits.is_empty());
         act(&weak, &mut state, "wayland", "");
         act(&weak, &mut state, "category-add", "Development");
-        let v = view(&mut state);
+        let v = view(&mut state).0;
         assert!(v.wayland && v.can_restore, "{:?}", v.exec);
         assert!(v.exec.contains("obsidian --ozone-platform-hint=auto %U"));
         // Wayland is a field of its own, not a change of the command.
@@ -1933,13 +1932,13 @@ mod tests {
         act(&weak, &mut state, "check", "avahi.desktop");
         assert_eq!(state.checked, ["obsidian.desktop", "avahi.desktop"]);
         act(&weak, &mut state, "hide-checked", "");
-        assert_eq!(view(&mut state).hero_title, "1 app in your launcher");
+        assert_eq!(view(&mut state).0.hero_title, "1 app in your launcher");
         act(&weak, &mut state, "filter", "hidden");
-        assert!(view(&mut state).show_all);
+        assert!(view(&mut state).0.show_all);
         act(&weak, &mut state, "show-all", "");
         act(&weak, &mut state, "select", "obsidian.desktop");
         act(&weak, &mut state, "restore", "");
-        let v = view(&mut state);
+        let v = view(&mut state).0;
         assert!(!v.can_restore && !v.wayland);
         assert!(!root.join("home/.local/share/applications/obsidian.desktop").exists());
         // Cursor added by the user can't start: removing it deletes its file.
@@ -1966,27 +1965,27 @@ mod tests {
         let mut state = State { data: Some(read(dirs, 1.0, &HashMap::new())), ..Default::default() };
         let weak = slint::Weak::default();
         let id = "org.kde.bluedevilwizard.desktop";
-        let v = view(&mut state);
+        let v = view(&mut state).0;
         assert_eq!(v.filters.row_data(1).unwrap().count, "0", "not Changed");
         assert_eq!(v.hero_line, "1 hidden");
         act(&weak, &mut state, "filter", "hidden");
-        let v = view(&mut state);
+        let (v, rows) = view(&mut state);
         assert!(!v.show_all, "Show all is for what you hid");
-        assert_eq!(v.sections.row_data(0).unwrap().rows.row_data(0).unwrap().badge, "");
+        assert_eq!(rows.apps[0].badge, "");
         act(&weak, &mut state, "select", id);
-        let v = view(&mut state);
+        let v = view(&mut state).0;
         assert!(v.shown_note.starts_with("Its package hides it"), "{}", v.shown_note);
         assert!(v.footer.contains("says the same as"), "{}", v.footer);
         assert!(v.line.ends_with("your copy, unchanged"), "{}", v.line);
         // Shown anyway: now a change, and Changed.
         act(&weak, &mut state, "shown", "");
-        let v = view(&mut state);
+        let v = view(&mut state).0;
         // Its package hides it: Show in launchers was Off.
         assert_eq!((v.was_shown.prefix.as_str(), v.was_shown.value.as_str()), ("Changed from", "Off"));
         assert_eq!(v.filters.row_data(1).unwrap().count, "1");
         // Hidden again by you: the copy says what the package says, so it's its package's doing.
         act(&weak, &mut state, "shown", "");
-        let v = view(&mut state);
+        let v = view(&mut state).0;
         assert!(v.shown_note.starts_with("Its package hides it"), "{}", v.shown_note);
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -2010,7 +2009,7 @@ mod tests {
         act(&weak, &mut state, "add-open", "");
         act(&weak, &mut state, "add-mode", "1");
         act(&weak, &mut state, "add-address", "app.todoist.com");
-        let v = view(&mut state);
+        let v = view(&mut state).0;
         assert_eq!(
             (v.add_name.as_str(), v.add_footer.as_str()),
             ("Todoist", "Runs /usr/bin/chromium --app=https://app.todoist.com")
@@ -2047,7 +2046,7 @@ mod tests {
         let mut state = State { data: Some(read(dirs, 1.0, &HashMap::new())), ..Default::default() };
         let weak = slint::Weak::default();
         act(&weak, &mut state, "select", "chromium.desktop");
-        assert!(!view(&mut state).can_remove, "a package's app");
+        assert!(!view(&mut state).0.can_remove, "a package's app");
         assert!(remove_question(&state).is_none());
         act(&weak, &mut state, "add-open", "");
         act(&weak, &mut state, "add-mode", "1");
@@ -2056,7 +2055,7 @@ mod tests {
         let id = "lituus-web-app-todoist-com.desktop";
         let file = root.join("home/.local/share/applications").join(id);
         assert!(file.is_file());
-        assert!(view(&mut state).can_remove);
+        assert!(view(&mut state).0.can_remove);
         let (title, text, asked) = remove_question(&state).unwrap();
         assert_eq!((title.as_str(), asked.as_str()), ("Remove Todoist?", id));
         assert!(text.contains(id), "{text}");
@@ -2125,6 +2124,7 @@ mod tests {
         act(&slint::Weak::default(), &mut state, "select", "blender.desktop");
         i_slint_backend_testing::init_no_event_loop();
         let window = MainWindow::new().unwrap();
+        bind_rows(&window);
         window.set_page("apps".into());
         window.window().set_size(LogicalSize::new(2000.0, 1400.0));
         window.show().unwrap();
@@ -2219,7 +2219,7 @@ mod tests {
         // A % can't be written in a program's path at all: the dialog says so.
         act(&slint::Weak::default(), &mut state, "add-open", "");
         act(&slint::Weak::default(), &mut state, "add-program", "/opt/50%off/run");
-        let v = view(&mut state);
+        let v = view(&mut state).0;
         assert!(!v.add_can_save && v.add_program_note == PERCENT_NOTE);
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -2259,7 +2259,7 @@ mod tests {
         act(&slint::Weak::default(), &mut state, "add-name", "Firefox");
         // The dialog says where it really goes.
         assert_eq!(
-            view(&mut state).add_footer,
+            view(&mut state).0.add_footer,
             format!(
                 "Saved as {}",
                 lituus_xdg::shorten_home(&root.join("home/.local/share/applications/firefox-2.desktop"))
@@ -2422,7 +2422,7 @@ mod tests {
         act(&weak, &mut state, "select", "a.desktop");
         act(&weak, &mut state, "check", "c.desktop");
         assert_eq!(shown(&state), before);
-        assert_eq!(view(&mut state).list_title, "");
+        assert_eq!(view(&mut state).0.list_title, "");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -2430,7 +2430,6 @@ mod tests {
     /// (the first app before one is selected); apps ticked to hide stay ticked.
     #[test]
     fn the_arrows_go_through_the_apps() {
-        use slint::Model as _;
         let root = test_root("arrows");
         for (id, name, category) in [("a", "Blender", "Graphics"), ("b", "Vim", "Utility"), ("c", "Files", "System")] {
             write(
@@ -2442,11 +2441,7 @@ mod tests {
         let mut state = state_in(&root);
         let weak = slint::Weak::default();
         let stops = |state: &mut State| -> Vec<String> {
-            let v = view(state);
-            v.sections
-                .iter()
-                .flat_map(|s| s.rows.iter().filter(|r| r.stop).map(|r| r.name.to_string()).collect::<Vec<_>>())
-                .collect()
+            view(state).1.apps.iter().filter(|r| r.stop).map(|r| r.name.to_string()).collect()
         };
         assert_eq!(stops(&mut state), ["Blender"]);
         // The first ↓ selects the app the stop is on, as in Network's lists.
@@ -2483,7 +2478,7 @@ mod tests {
         assert!(own.exists());
         act(&weak, &mut state, "shown", ""); // hidden, then shown again
         assert!(!own.exists());
-        let v = view(&mut state);
+        let v = view(&mut state).0;
         assert!(v.shown && !v.can_restore && v.hero_line == "0 hidden");
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -2509,7 +2504,7 @@ mod tests {
         act(&weak, &mut state, "exec", &e("env A=1 electron obsidian %U"));
         act(&weak, &mut state, "wayland", "");
         act(&weak, &mut state, "category-add", "Development");
-        let v = view(&mut state);
+        let v = view(&mut state).0;
         assert_eq!(v.exec, e("env A=1 electron --ozone-platform-hint=auto obsidian %U"));
         assert_eq!(
             (v.was_exec.prefix.as_str(), v.was_exec.value.as_str(), v.was_exec.mono),
@@ -2523,23 +2518,23 @@ mod tests {
         assert!(v.hero_line.ends_with("1 edited by you"), "{}", v.hero_line);
         // In the list: Edited, and under its filter what changed.
         act(&weak, &mut state, "filter", "changed");
-        let v = view(&mut state);
+        let (v, rows) = view(&mut state);
         assert_eq!((v.list_title.as_str(), v.filters.row_data(1).unwrap().label.as_str()), ("EDITED BY YOU", "Edited"));
-        let row = v.sections.row_data(0).unwrap().rows.row_data(0).unwrap();
+        let row = rows.apps[0].clone();
         assert_eq!((row.badge.as_str(), row.sub.as_str()), ("Edited", "Command, runs on Wayland, categories"));
         // Reset, one field at a time: Wayland takes out only its flag.
         act(&weak, &mut state, "reset", "Wayland");
-        let v = view(&mut state);
+        let v = view(&mut state).0;
         assert_eq!(
             (v.exec.as_str(), v.wayland, v.was_wayland.prefix.as_str()),
             (e("env A=1 electron obsidian %U").as_str(), false, "")
         );
         act(&weak, &mut state, "reset", "Exec");
-        assert_eq!(view(&mut state).exec, e("electron obsidian %U"));
+        assert_eq!(view(&mut state).0.exec, e("electron obsidian %U"));
         let own = root.join("home/.local/share/applications/obsidian.desktop");
         // A quick action's command: the field says so, and its Reset names what it goes back to.
         act(&weak, &mut state, "action-exec", &e("vault\u{1f}electron obsidian --vault --safe %U"));
-        let v = view(&mut state);
+        let v = view(&mut state).0;
         assert_eq!(
             (v.was_actions.prefix.as_str(), v.was_actions.value.as_str()),
             ("Changed:", "Open a vault's command changed")
@@ -2548,7 +2543,7 @@ mod tests {
         act(&weak, &mut state, "reset", "Actions");
         act(&weak, &mut state, "reset", "Categories");
         assert!(!own.exists(), "nothing changed is left: the copy goes");
-        assert!(view(&mut state).edits.is_empty());
+        assert!(view(&mut state).0.edits.is_empty());
         // The package updates its file after a change: the page puts the change on the new one.
         act(&weak, &mut state, "category-add", "Development");
         write(
@@ -2560,7 +2555,7 @@ mod tests {
         std::fs::File::options().write(true).open(&own).unwrap().set_modified(then).unwrap();
         let mut state = state_in(&root);
         act(&weak, &mut state, "select", "obsidian.desktop");
-        let v = view(&mut state);
+        let v = view(&mut state).0;
         assert_eq!((v.exec.as_str(), v.hero_problems.as_str()), (e("electron obsidian --new %U").as_str(), ""));
         assert_eq!(v.edits, "1 change. It stays when the app is updated.");
         std::fs::remove_dir_all(&root).unwrap();
@@ -2608,7 +2603,7 @@ mod tests {
         assert!(std::fs::read_to_string(&own).unwrap().contains("--my-flag"));
         // …and its result arrives after the change: the page keeps showing the change.
         landed(&mut state, started, stale);
-        assert_eq!(view(&mut state).exec, "electron obsidian --my-flag %U");
+        assert_eq!(view(&mut state).0.exec, "electron obsidian --my-flag %U");
         // A switch changes what the file has, even with a list older than the file.
         state.data = Some(older);
         act(&weak, &mut state, "wayland", "");

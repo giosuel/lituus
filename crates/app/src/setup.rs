@@ -5,7 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
-use lituus_hypr::{ConfigFile, Hyprland, config_dir, reads_lua, same_lines, section, sections_of};
+use lituus_hypr::parts::{self, Carried};
+use lituus_hypr::{ConfigFile, Hyprland, config_dir, reads_lua};
 use slint::{ComponentHandle, Model};
 
 use crate::{CarriedNote, CarriedNotes, MainWindow, Setup, SetupStep, model, update};
@@ -31,21 +32,31 @@ pub(crate) fn file() -> ConfigFile {
     ConfigFile::new(config_dir(), reads_lua(version.as_ref(), &config_dir()))
 }
 
-/// How the binds Lituus writes start it (the lid's `lituus --lid`, Accessibility's keys):
-/// `lituus` when that's this Lituus on PATH; otherwise its own path, which is the AppImage file
-/// or the binary wherever it was unpacked; `flatpak run` in the Flatpak. Found once per run.
+/// How the binds Lituus writes start it (the lid's `lituus --lid`, Accessibility's keys, Start
+/// at login): `lituus` when that's this Lituus on Hyprland's PATH; otherwise its own path, which
+/// is the AppImage file or the binary wherever it was unpacked; `flatpak run` in the Flatpak.
+/// Found once per run.
+///
+/// The PATH is Hyprland's, which runs the binds, never this process's: a Lituus started from a
+/// terminal has what the shell's rc file adds (`~/.local/bin`, where the install script puts
+/// it), and a Hyprland started by a display manager doesn't, so `lituus` there finds nothing.
+/// When Hyprland's can't be read (no Hyprland here, or its environment isn't readable), the
+/// full path, which works with any PATH.
 pub(crate) fn command() -> &'static str {
     static COMMAND: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     COMMAND.get_or_init(|| {
-        let on_path = std::env::var_os("PATH")
-            .and_then(|p| std::env::split_paths(&p).map(|d| d.join("lituus")).find(|p| p.is_file()));
         command_for(
             std::env::var_os("FLATPAK_ID").is_some(),
             std::env::var_os("APPIMAGE").map(PathBuf::from),
             std::env::current_exe().ok(),
-            on_path,
+            on_path(Hyprland::from_env().ok().and_then(|h| h.started_with("PATH"))),
         )
     })
+}
+
+/// The `lituus` a PATH finds, if any.
+fn on_path(path: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    std::env::split_paths(&path?).map(|d| d.join("lituus")).find(|p| p.is_file())
 }
 
 fn command_for(flatpak: bool, appimage: Option<PathBuf>, exe: Option<PathBuf>, on_path: Option<PathBuf>) -> String {
@@ -63,26 +74,6 @@ fn command_for(flatpak: bool, appimage: Option<PathBuf>, exe: Option<PathBuf>, o
         return "lituus".into();
     }
     shell_word(&own.to_string_lossy())
-}
-
-/// How a bind calling `lituus` with `args` reads in Lituus's file, to tell whether a part
-/// written before still calls this Lituus.
-pub(crate) fn exec_text(lua: bool, lituus: &str, args: &str) -> String {
-    let command = format!("{lituus} {args}");
-    if lua {
-        format!("exec_cmd({})", lituus_hypr::lua_string(&command))
-    } else {
-        format!("exec, {}", lituus_hypr::hyprlang_text(&command))
-    }
-}
-
-/// The Lituus a bind in a part of lituus.conf calls with `args`, as `exec_text` wrote it then:
-/// `lituus`, or a path (an AppImage since moved). None when no bind there calls one.
-pub(crate) fn called_in_conf(text: &str, args: &str) -> Option<String> {
-    text.lines().find_map(|line| {
-        let (_, command) = line.split_once(", exec, ")?;
-        Some(command.trim_end().strip_suffix(args)?.strip_suffix(' ')?.replace("##", "#"))
-    })
 }
 
 /// A path as one word for the shell that runs Hyprland's `exec`: as it is when it's plain.
@@ -283,134 +274,114 @@ fn confirm(weak: &slint::Weak<MainWindow>) {
     });
 }
 
-/// The line at the end of the user's Hyprland config, and Hyprland reading it again.
+/// The line at the end of the user's Hyprland config, and Hyprland reading it again. If Hyprland
+/// then can't read the config (a hyprland.lua that ends in `return`, R2-4), the line is taken
+/// back, Hyprland reads it again as it was, and what it said is said.
 fn add_load_line() -> Result<(), String> {
     let file = file();
     let main = shorten_home(&file.main_path().display().to_string(), &home());
+    let hyprland = Hyprland::from_env();
+    // Errors there already aren't the line's.
+    let before = hyprland.as_ref().ok().and_then(|h| h.config_errors().ok()).unwrap_or_default();
     // Added once: after a reload that failed, Set up only reloads again.
-    let added = if file.loaded() { Ok(()) } else { file.add_load_line().map(|_| ()) };
-    added.map_err(|e| format!("Couldn't add it to {main}: {e}.")).and_then(|()| {
-        Hyprland::from_env().and_then(|h| h.request("reload")).map(|_| ()).map_err(|e| {
-            format!("Added to {main}, but Hyprland didn't reload: {e}. It loads Lituus's file the next time it starts.")
-        })
-    })
+    let added = if file.loaded() { None } else { Some(file.add_load_line()) };
+    let backup = added.transpose().map_err(|e| format!("Couldn't add it to {main}: {e}."))?;
+    let reloaded = hyprland.and_then(|h| h.request("reload").map(|_| h)).map_err(|e| {
+        format!("Added to {main}, but Hyprland didn't reload: {e}. It loads Lituus's file the next time it starts.")
+    })?;
+    let new: Vec<String> =
+        reloaded.config_errors().unwrap_or_default().into_iter().filter(|e| !before.contains(e)).collect();
+    if new.is_empty() {
+        return Ok(());
+    }
+    let said = new.join(" ");
+    let Some(backup) = backup else {
+        return Err(format!("Hyprland reports an error in its config: {said}"));
+    };
+    match file.take_back_load_line(&backup) {
+        Ok(true) => {
+            let _ = reloaded.request("reload");
+            Err(format!(
+                "Hyprland couldn't read {main} with Lituus's line at its end, so Lituus took the line out again. Hyprland said: {said}"
+            ))
+        }
+        _ => Err(format!(
+            "Hyprland couldn't read {main} with Lituus's line at its end: {said} Your config as it was is in {}.",
+            shorten_home(&backup.display().to_string(), &home())
+        )),
+    }
+}
+
+/// Hyprland read its config again (`configreloaded`), or Lituus just found it: the errors it
+/// reports in Lituus's file, each on the page whose part has its line, in that page's notice
+/// about Lituus's file. Hyprland reads a page's save by itself, so this is where the page learns
+/// that Hyprland couldn't (R2-4). A notice that said so goes once the part reads.
+pub(crate) fn config_reloaded(weak: &slint::Weak<MainWindow>) {
+    let Ok(errors) = Hyprland::from_env().and_then(|h| h.config_errors()) else { return };
+    let file = file();
+    let text = std::fs::read_to_string(file.path()).unwrap_or_default();
+    let found = parts::errors_by_page(&errors, &file.path(), &text);
+    let _ = weak.upgrade_in_event_loop(move |window| show_errors(&window, &found));
+}
+
+thread_local! {
+    /// The pages whose notice says Hyprland couldn't read their part (`config_reloaded`).
+    static ERROR_SHOWN: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Hyprland's errors in Lituus's file (`parts::errors_by_page`) on their pages.
+fn show_errors(window: &MainWindow, found: &[(Option<String>, String)]) {
+    let setup = window.global::<Setup>();
+    let mut notes = setup.get_carried();
+    ERROR_SHOWN.with(|shown| {
+        let mut shown = shown.borrow_mut();
+        for (page, field) in PARTS {
+            let errors: Vec<&str> =
+                found.iter().filter(|(p, _)| p.as_deref() == Some(page)).map(|(_, e)| e.as_str()).collect();
+            if !errors.is_empty() {
+                // "line 12: expected a dispatcher", without a full stop of its own.
+                let said: Vec<&str> = errors.iter().map(|e| e.trim_end_matches('.')).collect();
+                let text = format!(
+                    "Hyprland reports an error in this page's part of Lituus's file, {}. A change here writes the part again.",
+                    said.join("; ")
+                );
+                set_note(&mut notes, field, CarriedNote { tone: "warn".into(), text: text.into() });
+                if !shown.contains(&field) {
+                    shown.push(field);
+                }
+            } else if let Some(i) = shown.iter().position(|f| *f == field) {
+                shown.remove(i);
+                set_note(&mut notes, field, CarriedNote::default());
+            }
+        }
+    });
+    setup.set_carried(notes);
 }
 
 // ---- moving to hyprland.lua --------------------------------------------------------------------
 
 /// The pages with a part in Lituus's file, and where each one's notice is (CarriedNotes).
 const PARTS: [(&str, &str); 6] = [
-    ("Displays", "displays"),
-    ("Input", "input"),
-    ("Shortcuts", "shortcuts"),
-    ("Power", "power"),
-    ("Appearance", "look"),
-    ("Accessibility", "access"),
+    (parts::DISPLAYS, "displays"),
+    (parts::INPUT, "input"),
+    (parts::shortcuts::SECTION, "shortcuts"),
+    (parts::power::SECTION, "power"),
+    (parts::cursor::SECTION, "look"),
+    (parts::access::SECTION, "access"),
 ];
 
-/// What carrying lituus.conf over to lituus.lua did: the parts written to lituus.lua, the parts
-/// left in lituus.conf (Lituus can't tell all they do), and where lituus.conf went.
-#[derive(Debug, Default, PartialEq)]
-pub(crate) struct Carried {
-    pub done: Vec<String>,
-    pub kept: Vec<String>,
-    pub backup: Option<PathBuf>,
-    pub error: Option<String>,
-}
-
-/// Hyprland moved from hyprland.conf to hyprland.lua (0.55 and later, R2-4): what Lituus had in
-/// lituus.conf (monitors, input, shortcuts, the lid, the cursor, the zoom keys) would be left
-/// unread. Each page's part comes over to lituus.lua once, written by the same page's writer
-/// for Lua, unless lituus.lua has that part already (written since). Once every part of it is
-/// over, lituus.conf is kept as lituus.conf.bak and goes; a part Lituus can't carry over (it has
-/// lines Lituus doesn't write) stays in lituus.conf, and its page says so each time, rather
-/// than it being dropped. Only once Hyprland says which version it is: a hyprland.lua written
-/// ahead of an upgrade isn't read yet. Before the pages read their parts.
+/// Hyprland moved from hyprland.conf to hyprland.lua (0.55 and later, R2-4): lituus.conf comes
+/// over to lituus.lua (`parts::carry_over`), and each page whose part it was says so. Only once
+/// Hyprland says which version it is: a hyprland.lua written ahead of an upgrade isn't read yet.
+/// Before the pages read their parts.
 pub(crate) fn carry_over(window: &MainWindow) {
     let Ok(version) = Hyprland::from_env().and_then(|h| h.version()) else { return };
     let dir = config_dir();
     if !reads_lua(Some(&version), &dir) {
         return;
     }
-    if let Some(carried) = carry_over_in(&dir, command()) {
+    if let Some(carried) = parts::carry_over(&dir, command()) {
         window.global::<Setup>().set_carried(notes(&carried));
-    }
-}
-
-/// `carry_over` in the config folder `dir`, with the binds that start Lituus calling `lituus`
-/// (`command`); None: there's no lituus.conf.
-fn carry_over_in(dir: &Path, lituus: &str) -> Option<Carried> {
-    let conf = ConfigFile::new(dir, false).path();
-    let text = match std::fs::read_to_string(&conf) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(e) => {
-            return Some(Carried { error: Some(format!("Couldn't read lituus.conf: {e}.")), ..Carried::default() });
-        }
-    };
-    let lua = ConfigFile::new(dir, true);
-    let mut carried = Carried::default();
-    let had = match lituus_fs::read_or_empty(&lua.path()) {
-        Ok(had) => had,
-        Err(e) => {
-            carried.error = Some(format!("Couldn't read lituus.lua: {e}."));
-            return Some(carried);
-        }
-    };
-    let mut own_lines = false;
-    for (page, part) in sections_of(&text) {
-        let Some(page) = page else {
-            // Lines before the first part: Set up…'s comment, or the user's own.
-            own_lines |= !same_lines(&part, "");
-            continue;
-        };
-        if section(&had, &page).is_some() {
-            continue;
-        }
-        match part_to_lua(&page, &part, &conf, lituus) {
-            Some(lua_part) => {
-                if let Err(e) = lua.write_section(&page, &lua_part) {
-                    carried.error = Some(format!("Couldn't write lituus.lua: {e}."));
-                    return Some(carried);
-                }
-                carried.done.push(page);
-            }
-            None => carried.kept.push(page),
-        }
-    }
-    if carried.kept.is_empty() && !own_lines {
-        match lituus_fs::back_up(&conf).and_then(|backup| std::fs::remove_file(&conf).map(|()| backup)) {
-            Ok(backup) => carried.backup = Some(backup),
-            Err(e) => carried.error = Some(format!("Couldn't keep lituus.conf as a copy: {e}.")),
-        }
-    }
-    Some(carried)
-}
-
-/// Whether lituus.conf, next to a hyprland.lua, still has the page's part and lituus.lua doesn't:
-/// one Lituus couldn't carry over, which only the user resolves, by setting the page again. A
-/// write a page makes by itself leaves it alone, or lituus.conf would go to .bak with it.
-pub(crate) fn left_in_conf(dir: &Path, page: &str) -> bool {
-    ConfigFile::new(dir, false).read_section(page).is_some() && ConfigFile::new(dir, true).read_section(page).is_none()
-}
-
-/// One page's part of lituus.conf as Lua, by that page's writers, its binds calling `lituus`;
-/// None when Lituus can't tell all it does.
-fn part_to_lua(page: &str, text: &str, conf: &Path, lituus: &str) -> Option<String> {
-    match page {
-        "Displays" => lituus_hypr::conf_to_lua(text),
-        "Input" => {
-            let settings = lituus_hypr::InputSettings::parse(text, false);
-            same_lines(text, &settings.file(false)).then(|| settings.file(true))
-        }
-        "Shortcuts" => crate::shortcut_edit::conf_to_lua(text, conf),
-        "Power" => crate::power::conf_to_lua(text, lituus),
-        "Appearance" => crate::appearance::conf_to_lua(text),
-        "Accessibility" => crate::accessibility::conf_to_lua(text, lituus),
-        // Start at login: it has no notice of its own (PARTS); a part Lituus can't carry over
-        // stays in lituus.conf like any other.
-        lituus_hypr::START_SECTION => lituus_hypr::start_conf_to_lua(text, lituus),
-        _ => None,
     }
 }
 
@@ -431,6 +402,19 @@ fn notes(carried: &Carried) -> CarriedNotes {
                 tone: "warn".into(),
                 text: "Hyprland now reads hyprland.lua, so this page's settings in lituus.conf no longer apply, and Lituus couldn't carry them over to lituus.lua: lituus.conf has lines in them Lituus didn't write. They stay in lituus.conf; set them again here."
                     .into(),
+            }
+        } else if let Some((_, left)) = carried.without.iter().find(|(p, _)| p == page) {
+            let kept = match &carried.backup {
+                Some(b) => format!(" lituus.conf is kept as {}.", b.file_name().unwrap_or_default().to_string_lossy()),
+                None => String::new(),
+            };
+            CarriedNote {
+                tone: "warn".into(),
+                text: format!(
+                    "Hyprland now reads hyprland.lua: this page's settings came over from lituus.conf to lituus.lua, except what Hyprland's Lua has no form for, so your config's own shortcuts on those keys apply again: {}. Set them again here.{kept}",
+                    left.join("; ")
+                )
+                .into(),
             }
         } else if carried.done.iter().any(|d| d == page) {
             let kept = match &carried.backup {
@@ -502,123 +486,11 @@ pub(crate) fn shorten_home(path: &str, home: &str) -> String {
 mod tests {
     use super::*;
 
-    /// A lituus.conf as Lituus writes it for hyprlang, with a part from each page and Set up…'s
-    /// first line.
-    const CONF: &str = "# Lituus's file: its pages add their settings here.
-
-# Written by Lituus (Displays). Change it in Lituus: edits made here are overwritten.
-# Profile: Desk
-
-monitor = desc:Dell Inc. DELL U2720Q 5KC0R83, 3840x2160@60, 0x0, 1.5
-monitor = eDP-1, 2880x1800@120, 2560x0, 2, transform, 1, cm, hdr, vrr, 1
-monitor = eDP-1, addreserved, 30, 0, 0, 0
-monitor = HDMI-A-1, disable
-
-workspace = 1, monitor:desc:Dell Inc. DELL U2720Q 5KC0R83, default:true, persistent:true
-workspace = 2, monitor:eDP-1
-
-# Written by Lituus (Input). Change it in Lituus: edits made here are overwritten.
-
-input {
-    kb_layout = ch,us
-    kb_variant = ,intl
-    kb_options = grp:win_space_toggle
-    repeat_rate = 33
-    repeat_delay = 280
-    numlock_by_default = true
-    sensitivity = -0.25
-    accel_profile = flat
-    natural_scroll = false
-    scroll_factor = 1
-    left_handed = false
-    scroll_method = 2fg
-    touchpad {
-        natural_scroll = true
-        tap-to-click = true
-        disable_while_typing = true
-        clickfinger_behavior = false
-    }
-}
-
-device {
-    name = logitech-mx-master-3s
-    sensitivity = 0.4
-    accel_profile = adaptive
-    natural_scroll = false
-    scroll_factor = 1
-    left_handed = false
-}
-
-# Written by Lituus (Shortcuts). Change it in Lituus.
-# Your config's shortcuts that Lituus changes or turns off, then its own. They take effect
-# when this file is sourced after your shortcuts.
-
-unbind = SUPER, Q
-bind = SUPER, Q, exec, kitty
-
-unbind = SUPER, J
-
-unbind = , escape
-submap = resize
-bind = , escape, submap, reset
-submap = reset
-
-bind = SUPER ALT, T, exec, foot
-# Off: bind = SUPER, B, exec, firefox
-
-# Written by Lituus (Power). Change it in Lituus: the lid and the power button.
-bindl = , switch:on:Lid Switch, exec, lituus --lid
-bindl = , XF86PowerOff, exec, systemctl suspend
-
-# Written by Lituus (Appearance). Change it in Lituus: the cursor.
-env = XCURSOR_THEME,Bibata-Modern-Ice
-env = XCURSOR_SIZE,24
-env = HYPRCURSOR_THEME,Bibata-Modern-Ice
-env = HYPRCURSOR_SIZE,24
-
-# Written by Lituus (Accessibility). Change it in Lituus: text size, motion, zoom and the screen reader.
-env = QT_FONT_DPI,120
-animations:enabled = false
-cursor:zoom_factor = 1.5
-bind = SUPER, equal, exec, lituus --zoom in
-bind = SUPER, minus, exec, lituus --zoom out
-bind = SUPER ALT, S, exec, lituus --screen-reader
-";
-
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("lituus-setup-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
-    }
-
-    /// What Hyprland makes of a config, as the readers see it: the settings Lituus's pages write
-    /// (once each) and the binds, with no file or line.
-    fn made(dir: &Path, lua: bool) -> (Vec<String>, Vec<String>) {
-        let config = lituus_hypr::read_binds(dir, lua);
-        let mut settings: Vec<String> = config.settings.iter().map(|s| format!("{:?}", s.what)).collect();
-        settings.sort();
-        settings.dedup();
-        let mut binds: Vec<String> = config
-            .binds
-            .iter()
-            .map(|b| format!("{} {:?} {} {} [{}]", b.keys(), b.action, b.flags.locked, b.description, b.submap))
-            .collect();
-        binds.sort();
-        (settings, binds)
-    }
-
-    /// Start at login's part comes over to lituus.lua too, starting this Lituus.
-    #[test]
-    fn start_at_login_comes_over_to_lua() {
-        let d = dir("carry-login");
-        let conf = ConfigFile::new(&d, false);
-        conf.set_start_at_login("/old/Lituus.AppImage", true).unwrap();
-        let carried = carry_over_in(&d, "lituus").unwrap();
-        assert_eq!((carried.done.as_slice(), carried.kept.len()), (["General".to_owned()].as_slice(), 0));
-        let lua = ConfigFile::new(&d, true);
-        assert_eq!(lua.start_command().as_deref(), Some("lituus --background"));
-        assert!(!d.join("lituus.conf").exists());
     }
 
     /// Set up…'s Start at login waits for Hyprland's load line while that one is off, and not
@@ -638,166 +510,96 @@ bind = SUPER ALT, S, exec, lituus --screen-reader
         assert!(!ready(&steps));
     }
 
-    /// Moving to hyprland.lua (R2-4): every part of lituus.conf comes over to lituus.lua, written
-    /// by its page's Lua writer, and Hyprland gets from it what it got from lituus.conf: the same
-    /// monitors, input options, devices and binds. lituus.conf is kept as lituus.conf.bak.
-    #[test]
-    fn lituus_conf_comes_over_to_lua() {
-        let d = dir("carry");
-        std::fs::write(d.join("lituus.conf"), CONF).unwrap();
-        std::fs::write(d.join("hyprland.conf"), "source = ./lituus.conf\n").unwrap();
-        let before = made(&d, false);
-        let carried = carry_over_in(&d, "lituus").unwrap();
-        assert_eq!(carried.error, None);
-        assert_eq!(carried.done, ["Displays", "Input", "Shortcuts", "Power", "Appearance", "Accessibility"]);
-        assert!(carried.kept.is_empty());
-        assert_eq!(carried.backup, Some(d.join("lituus.conf.bak")));
-        assert_eq!(std::fs::read_to_string(d.join("lituus.conf.bak")).unwrap(), CONF);
-        assert!(!d.join("lituus.conf").exists());
-        let lua = std::fs::read_to_string(d.join("lituus.lua")).unwrap();
-        for line in [
-            "hl.monitor({ output = \"desc:Dell Inc. DELL U2720Q 5KC0R83\", mode = \"3840x2160@60\", position = \"0x0\", scale = \"1.5\", transform = 0, bitdepth = 8, cm = \"srgb\", disabled = false })",
-            "hl.monitor({ output = \"eDP-1\", mode = \"2880x1800@120\", position = \"2560x0\", scale = \"2\", transform = 1, bitdepth = 8, cm = \"hdr\", vrr = 1, disabled = false, reserved_area = { top = 30, right = 0, bottom = 0, left = 0 } })",
-            "hl.monitor({ output = \"HDMI-A-1\", disabled = true })",
-            "hl.workspace_rule({ workspace = \"2\", monitor = \"eDP-1\" })",
-            "-- Profile: Desk",
-            "        kb_variant = \",intl\",",
-            "            tap_to_click = true,",
-            "    name = \"logitech-mx-master-3s\",",
-            "hl.unbind(\"SUPER + Q\")",
-            "hl.unbind(\"SUPER + J\")",
-            "-- Off: hl.bind(\"SUPER + B\", hl.dsp.exec_cmd(\"firefox\"))",
-            "hl.bind(\"switch:on:Lid Switch\", hl.dsp.exec_cmd(\"lituus --lid\"), { locked = true })",
-            "hl.env(\"XCURSOR_SIZE\", \"24\")",
-            "hl.env(\"QT_FONT_DPI\", \"120\")",
-            "hl.config({ cursor = { zoom_factor = 1.5 } })",
-            "hl.bind(\"SUPER + ALT + S\", hl.dsp.exec_cmd(\"lituus --screen-reader\"))",
-        ] {
-            assert!(lua.lines().any(|l| l == line), "no {line} in\n{lua}");
-        }
-        std::fs::write(d.join("hyprland.lua"), "require(\"lituus\")\n").unwrap();
-        assert_eq!(made(&d, true), before);
-        // Each page reads its part back as it wrote it.
-        let file = ConfigFile::new(&d, true);
-        let input = file.read_section("Input").unwrap();
-        assert_eq!(lituus_hypr::InputSettings::parse(&input, true).file(true), input);
-        let shortcuts = file.read_section("Shortcuts").unwrap();
-        let mine = crate::shortcut_edit::parse(&shortcuts, &file.path(), true);
-        assert_eq!(mine.len(), 5, "{mine:?}");
-        assert!(lua.contains("hl.bind(\"escape\", hl.dsp.submap(\"reset\"), { submap = \"resize\" })"), "{lua}");
-        // Once: there's no lituus.conf now.
-        assert_eq!(carry_over_in(&d, "lituus"), None);
-        let n = notes(&carried);
-        assert_eq!(n.displays.tone, "info");
-        assert!(n.access.text.ends_with("lituus.conf is kept as lituus.conf.bak."), "{}", n.access.text);
-        std::fs::remove_dir_all(&d).unwrap();
-    }
-
-    /// A part with a line Lituus doesn't write (an edit by hand) isn't carried over half: it stays
-    /// in lituus.conf, which stays, and its page says so each time until it's set again. A part
-    /// lituus.lua has already (written since) isn't replaced by the old one.
-    #[test]
-    fn a_part_it_cant_carry_over_stays_and_is_said() {
-        let d = dir("carry-kept");
-        let edited = CONF.replace("    repeat_rate = 33\n", "    repeat_rate = 33\n    follow_mouse = 2\n");
-        std::fs::write(d.join("lituus.conf"), &edited).unwrap();
-        let newer = "-- Written by Lituus (Displays). Change it in Lituus: edits made here are overwritten.\n\nhl.monitor({ output = \"DP-1\", disabled = true })\n";
-        ConfigFile::new(&d, true).write_section("Displays", newer).unwrap();
-        let carried = carry_over_in(&d, "lituus").unwrap();
-        assert_eq!(carried.done, ["Shortcuts", "Power", "Appearance", "Accessibility"]);
-        assert_eq!(carried.kept, ["Input"]);
-        assert_eq!((carried.backup.as_ref(), carried.error.as_ref()), (None, None));
-        assert_eq!(std::fs::read_to_string(d.join("lituus.conf")).unwrap(), edited);
-        let file = ConfigFile::new(&d, true);
-        assert_eq!(file.read_section("Displays").as_deref(), Some(newer));
-        assert_eq!(file.read_section("Input"), None);
-        let n = notes(&carried);
-        assert_eq!(n.input.tone, "warn");
-        assert!(n.input.text.contains("They stay in lituus.conf"), "{}", n.input.text);
-        assert_eq!(n.displays.text, "");
-        assert_eq!(n.shortcuts.tone, "info");
-        assert!(!n.shortcuts.text.contains(".bak"), "{}", n.shortcuts.text);
-        // The next start: nothing more comes over, and Input still says so.
-        let again = carry_over_in(&d, "lituus").unwrap();
-        assert!(again.done.is_empty());
-        assert_eq!(again.kept, ["Input"]);
-        // Once the page has written its part for Lua, lituus.conf has nothing left to carry over.
-        file.write_section("Input", &lituus_hypr::InputSettings::default().file(true)).unwrap();
-        let last = carry_over_in(&d, "lituus").unwrap();
-        assert!(last.done.is_empty() && last.kept.is_empty());
-        assert_eq!(last.backup, Some(d.join("lituus.conf.bak")));
-        std::fs::remove_dir_all(&d).unwrap();
-    }
-
     /// Accessibility writes its keys by itself once Lituus's file loads (T-153). With its part
     /// left in lituus.conf (edited by hand), it doesn't: that would count as set again, and
     /// lituus.conf would go to .bak with the user's lines after one notice. The notice stays at
     /// every start until the user sets the page again; only then does lituus.conf go.
     #[test]
     fn a_part_left_in_lituus_conf_isnt_written_over_by_itself() {
+        use lituus_hypr::parts::{access, carry_over};
         let d = dir("carry-access");
-        let edited =
-            CONF.replace("cursor:zoom_factor = 1.5\n", "cursor:zoom_factor = 1.5\ncursor:no_hardware_cursors = true\n");
+        let edited = access::part(&access::Settings { zoom: 1.5, ..Default::default() }, false, "lituus")
+            + "cursor:no_hardware_cursors = true\n";
         std::fs::write(d.join("lituus.conf"), &edited).unwrap();
         std::fs::write(d.join("hyprland.lua"), "require(\"lituus\")\n").unwrap();
         let file = ConfigFile::new(&d, true);
         for _ in 0..3 {
-            let carried = carry_over_in(&d, "lituus").unwrap();
-            assert_eq!(carried.kept, ["Accessibility"]);
+            let carried = carry_over(&d, "lituus").unwrap();
+            assert_eq!(carried.kept, [access::SECTION]);
             assert_eq!(carried.backup, None);
             assert_eq!(notes(&carried).access.tone, "warn");
             // The page's start.
             assert!(!crate::accessibility::write_keys(&file, &crate::accessibility::Choices::default(), "lituus"));
-            assert_eq!(file.read_section("Accessibility"), None);
+            assert_eq!(file.read_section(access::SECTION), None);
             assert_eq!(std::fs::read_to_string(d.join("lituus.conf")).unwrap(), edited);
         }
         // The user sets the page again: its part is written, and lituus.conf goes.
         let part = crate::accessibility::part(&crate::accessibility::Choices::default(), true, "lituus");
-        file.write_section("Accessibility", &part).unwrap();
-        let carried = carry_over_in(&d, "lituus").unwrap();
+        file.write_section(access::SECTION, &part).unwrap();
+        let carried = carry_over(&d, "lituus").unwrap();
         assert!(carried.kept.is_empty());
         assert_eq!(carried.backup, Some(d.join("lituus.conf.bak")));
         assert_eq!(std::fs::read_to_string(d.join("lituus.conf.bak")).unwrap(), edited);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
-    /// Lines of the user's own in lituus.conf, before any page's part, aren't Lituus's to carry
-    /// over or to move away: lituus.conf stays.
+    /// Each page whose part came over says so once, and says where lituus.conf went; a page whose
+    /// part stayed in lituus.conf says that, and only it.
     #[test]
-    fn own_lines_keep_lituus_conf() {
-        let d = dir("carry-own");
-        let conf = format!("$mod = SUPER\n{CONF}");
-        std::fs::write(d.join("lituus.conf"), &conf).unwrap();
-        let carried = carry_over_in(&d, "lituus").unwrap();
-        assert_eq!(carried.done.len(), 6);
-        assert_eq!(carried.backup, None);
-        assert_eq!(std::fs::read_to_string(d.join("lituus.conf")).unwrap(), conf);
-        std::fs::remove_dir_all(&d).unwrap();
+    fn the_pages_say_what_came_over() {
+        let all = Carried {
+            done: PARTS.map(|(page, _)| page.to_owned()).to_vec(),
+            backup: Some(PathBuf::from("/c/lituus.conf.bak")),
+            ..Carried::default()
+        };
+        let n = notes(&all);
+        assert_eq!(n.displays.tone, "info");
+        assert!(n.access.text.ends_with("lituus.conf is kept as lituus.conf.bak."), "{}", n.access.text);
+        let some = Carried {
+            done: ["Shortcuts", "Power", "Appearance", "Accessibility"].map(str::to_owned).to_vec(),
+            kept: vec!["Input".into()],
+            ..Carried::default()
+        };
+        let n = notes(&some);
+        assert_eq!(n.input.tone, "warn");
+        assert!(n.input.text.contains("They stay in lituus.conf"), "{}", n.input.text);
+        assert_eq!(n.displays.text, "");
+        assert_eq!(n.shortcuts.tone, "info");
+        assert!(!n.shortcuts.text.contains(".bak"), "{}", n.shortcuts.text);
+        let left = Carried {
+            done: vec!["Shortcuts".into()],
+            without: vec![("Shortcuts".into(), vec!["ALT + Tab: cyclenext visible".into()])],
+            ..Carried::default()
+        };
+        let n = notes(&left);
+        assert_eq!(n.shortcuts.tone, "warn");
+        assert!(n.shortcuts.text.contains("ALT + Tab: cyclenext visible"), "{}", n.shortcuts.text);
     }
 
-    /// Binds in lituus.conf that call another Lituus (an AppImage since moved, quoted, with a `#`
-    /// in its path) are still Lituus's: the Power and Accessibility parts come over, and in
-    /// lituus.lua they call this one (T-195).
+    /// An error Hyprland reports in a page's part of Lituus's file is said on that page, and goes
+    /// once the part reads; another page's notice stays as it was (R2-4).
     #[test]
-    fn binds_calling_another_lituus_come_over_calling_this_one() {
-        let d = dir("carry-moved");
-        let old = lituus_hypr::hyprlang_text("'/home/me/Apps #1/Lituus.AppImage'");
-        let conf = CONF.replace("exec, lituus --", &format!("exec, {old} --"));
-        assert_eq!(called_in_conf(&conf, "--lid").as_deref(), Some("'/home/me/Apps #1/Lituus.AppImage'"));
-        std::fs::write(d.join("lituus.conf"), &conf).unwrap();
-        let carried = carry_over_in(&d, "/opt/lituus/lituus").unwrap();
-        assert_eq!(carried.done.len(), 6, "{carried:?}");
-        assert!(carried.kept.is_empty());
-        let lua = std::fs::read_to_string(d.join("lituus.lua")).unwrap();
-        for line in [
-            "hl.bind(\"switch:on:Lid Switch\", hl.dsp.exec_cmd(\"/opt/lituus/lituus --lid\"), { locked = true })",
-            "hl.bind(\"SUPER + equal\", hl.dsp.exec_cmd(\"/opt/lituus/lituus --zoom in\"))",
-            "hl.bind(\"SUPER + ALT + S\", hl.dsp.exec_cmd(\"/opt/lituus/lituus --screen-reader\"))",
-        ] {
-            assert!(lua.lines().any(|l| l == line), "no {line} in\n{lua}");
-        }
-        assert!(!lua.contains("AppImage"), "{lua}");
-        std::fs::remove_dir_all(&d).unwrap();
+    fn hyprlands_errors_in_lituus_file_are_said_on_their_page() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = MainWindow::new().unwrap();
+        let carried = Carried { done: vec!["Power".into()], ..Carried::default() };
+        window.global::<Setup>().set_carried(notes(&carried));
+        let power = window.global::<Setup>().get_carried().power;
+        let error = "line 4: attempt to call a nil value (field 'nothing')".to_owned();
+        show_errors(&window, &[(Some("Shortcuts".into()), error.clone()), (None, "line 1: x".into())]);
+        let n = window.global::<Setup>().get_carried();
+        assert_eq!(n.shortcuts.tone, "warn");
+        assert_eq!(
+            n.shortcuts.text,
+            "Hyprland reports an error in this page's part of Lituus's file, line 4: attempt to call a nil value (field 'nothing'). A change here writes the part again."
+        );
+        assert_eq!(n.power, power);
+        assert_eq!(n.displays.text, "");
+        // Read without an error: the notice goes, the other stays.
+        show_errors(&window, &[]);
+        let n = window.global::<Setup>().get_carried();
+        assert_eq!(n.shortcuts.text, "");
+        assert_eq!(n.power, power);
     }
 
     #[test]
@@ -836,6 +638,26 @@ bind = SUPER ALT, S, exec, lituus --screen-reader
         assert_eq!(command_for(false, None, p("/home/me/it's/lituus"), None), r"'/home/me/it'\''s/lituus'");
         assert_eq!(command_for(true, None, p("/app/bin/lituus"), None), "flatpak run ch.giosuel.Lituus");
         assert_eq!(command_for(false, None, None, None), "lituus");
+    }
+
+    /// `lituus` by name only when Hyprland's PATH finds this Lituus; with no PATH of Hyprland's
+    /// to ask, the full path (R4-4).
+    #[test]
+    fn the_binds_call_lituus_by_name_only_on_hyprlands_path() {
+        let d = std::env::temp_dir().join(format!("lituus-on-path-{}", std::process::id()));
+        let bin = d.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("lituus"), "").unwrap();
+        let own = Some(bin.join("lituus"));
+        let path = |dirs: &[&Path]| Some(std::env::join_paths(dirs).unwrap());
+        assert_eq!(on_path(path(&[Path::new("/nonexistent"), &bin])), own);
+        assert_eq!(command_for(false, None, own.clone(), on_path(path(&[&bin]))), "lituus");
+        // Not on Hyprland's PATH, or no Hyprland to ask: the full path, whatever this process's
+        // own PATH has.
+        let full = bin.join("lituus").to_string_lossy().into_owned();
+        assert_eq!(command_for(false, None, own.clone(), on_path(path(&[Path::new("/nonexistent")]))), full);
+        assert_eq!(command_for(false, None, own, on_path(None)), full);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

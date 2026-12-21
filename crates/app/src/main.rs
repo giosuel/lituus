@@ -39,6 +39,7 @@ mod printers;
 mod profiles;
 mod qr;
 mod quick;
+mod rows;
 mod secrets;
 mod setup;
 mod shortcut_edit;
@@ -298,11 +299,22 @@ thread_local! {
     static QUICK: RefCell<Option<QuickWindow>> = const { RefCell::new(None) };
     /// Sets the popup's height once what its page shows stops changing (see `fit-changed`).
     static QUICK_FIT: slint::Timer = slint::Timer::default();
-    /// Settings' update commands and the palette's rows, each kept as one model: a new one at
-    /// each render would build the rows again, throwing away a command being typed and stopping a
-    /// slider being dragged.
-    static UPDATE_COMMANDS: std::rc::Rc<VecModel<UpdateCommand>> = std::rc::Rc::new(VecModel::default());
-    static PALETTE_ROWS: std::rc::Rc<VecModel<PaletteRow>> = std::rc::Rc::new(VecModel::default());
+    /// Settings' update commands and the palette's rows (`rows`): a row built again at each render
+    /// threw away a command being typed and stopped a slider being dragged.
+    static UPDATE_COMMANDS: rows::List<UpdateCommand> = rows::List::default();
+    static PALETTE_ROWS: rows::List<PaletteRow> = rows::List::default();
+}
+
+/// Binds every page's lists to the window, once (rows.rs).
+fn bind_rows(window: &MainWindow) {
+    input::bind_rows(window);
+    displays::bind_rows(window);
+    printers::bind_rows(window);
+    sound::bind_rows(window);
+    shortcuts::bind_rows(window);
+    apps::bind_rows(window);
+    UPDATE_COMMANDS.with(|l| window.set_update_commands(rows::model(l)));
+    PALETTE_ROWS.with(|l| window.global::<PaletteRows>().set_rows(rows::model(l)));
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -329,6 +341,7 @@ fn main() -> Result<(), slint::PlatformError> {
         return Ok(());
     }
     let window = MainWindow::new()?;
+    bind_rows(&window);
     // Needs the platform, which creating the first window sets up; takes effect when it's shown.
     slint::set_xdg_app_id(APP_ID)?;
     let weak = window.as_weak();
@@ -424,10 +437,17 @@ fn main() -> Result<(), slint::PlatformError> {
         APP.with(|app| {
             let power = &mut app.borrow_mut().power;
             power::read_files(power, &config);
-            power::rewrite_stale_binds(power, &setup::file(), setup::command());
+            // Only with a Hyprland to ask for its PATH (`setup::command`): started in another
+            // desktop, Lituus would write its own path for Hyprland's binds by its own PATH.
+            if lituus_hypr::Hyprland::from_env().is_ok() {
+                power::rewrite_stale_binds(power, &setup::file(), setup::command());
+            }
             power::rewrite_stale_idle(power);
         });
-        login::rewrite_stale(&setup::file(), setup::command());
+        if lituus_hypr::Hyprland::from_env().is_ok() {
+            login::rewrite_stale(&setup::file(), setup::command());
+        }
+        shortcuts::rewrite_stale(&setup::file());
         login::refresh(&window.as_weak());
         APP.with(|app| {
             let night = &mut app.borrow_mut().night;
@@ -808,6 +828,8 @@ fn toggle_quick(window: &MainWindow, page: &'static str) {
     let made = QUICK.with(|q| q.borrow().is_some());
     if !made {
         let Ok(popup) = QuickWindow::new() else { return };
+        // Bound once: set again on every render, an app's row could miss its change (rows.rs).
+        popup.set_apps(sound::quick_model());
         let main = window.as_weak();
         let on = move |event: tray::Event| {
             let main = main.clone();
@@ -1343,7 +1365,7 @@ fn render_quick(app: &mut App, airplane: bool) {
             popup.set_volume_max(sound.max);
             popup.set_sound_line(sound.line.as_str().into());
             popup.set_outputs(rows(&sound.outputs));
-            popup.set_apps(sound::quick_rows(&sound.apps));
+            sound::show_quick(&sound.apps);
             popup.set_apps_more(sound.more as i32);
             popup.set_inputs(rows(&sound.inputs));
         }
@@ -2313,6 +2335,8 @@ fn spawn_hyprland_watcher(weak: slint::Weak<MainWindow>) {
             if let Ok(h) = lituus_hypr::Hyprland::from_env() {
                 // `activewindow>>class,title` for the quick popup.
                 let popup = format!("{APP_ID},{QUICK_TITLE}");
+                // Errors from before Lituus started, or before Hyprland did.
+                setup::config_reloaded(&weak);
                 let _ = h.events(|name, data| {
                     match name {
                         "monitoraddedv2" | "monitorremovedv2" => displays::hotplugged(&weak),
@@ -2327,6 +2351,8 @@ fn spawn_hyprland_watcher(weak: slint::Weak<MainWindow>) {
                             displays::refresh(&weak);
                             input::refresh(&weak);
                             shortcuts::refresh(&weak);
+                            // What Hyprland couldn't read in Lituus's file (R2-4).
+                            setup::config_reloaded(&weak);
                         }
                         // A keyboard switched layouts (Super+Space, say).
                         "activelayout" => input::refresh(&weak),
@@ -2915,9 +2941,9 @@ fn render_window(window: &MainWindow, app: &mut App, page: view::Page) -> Option
     let mut hints = vec![Hint::new("Ctrl K", "Find a setting"), Hint::new("F6", "Sidebar or page")];
     hints.extend(keys);
     window.set_hints(model(hints));
-    let mut palette = palette::view(app);
-    palette.rows = PALETTE_ROWS.with(|kept| input::kept(kept, &palette.rows));
+    let (palette, palette_rows) = palette::view(app);
     window.set_palette_view(palette);
+    PALETTE_ROWS.with(|l| rows::show(l, palette_rows));
     counted
 }
 
@@ -2978,8 +3004,7 @@ fn render_settings(window: &MainWindow, app: &App) {
         ),
     ]));
     render_appearance(window, app);
-    let rows = model(system::command_rows(&app.system));
-    window.set_update_commands(UPDATE_COMMANDS.with(|kept| input::kept(kept, &rows)));
+    UPDATE_COMMANDS.with(|l| rows::show(l, system::command_rows(&app.system)));
     window.set_update_terminal(system::terminal_text(&app.system).into());
 }
 
@@ -4622,15 +4647,17 @@ mod tests {
             pre: title.into(),
             ..Default::default()
         };
-        let view = |editing: bool| super::PaletteView {
-            open: true,
-            editing,
-            rows: super::model(vec![
+        let view = |editing: bool| {
+            window.global::<super::PaletteRows>().set_rows(super::model(vec![
                 row("header", "SETTINGS · 1"),
                 super::PaletteRow { selected: true, editing, ..row("choice", "Mode") },
-            ]),
-            keys: super::model(vec![super::Hint::new("Esc", "Close")]),
-            ..Default::default()
+            ]));
+            super::PaletteView {
+                open: true,
+                editing,
+                keys: super::model(vec![super::Hint::new("Esc", "Close")]),
+                ..Default::default()
+            }
         };
         window.set_palette_view(view(false));
         for key in [Key::DownArrow, Key::UpArrow, Key::Return, Key::Escape] {
@@ -4691,6 +4718,7 @@ mod tests {
     fn window() -> MainWindow {
         i_slint_backend_testing::init_no_event_loop();
         let window = MainWindow::new().unwrap();
+        super::bind_rows(&window);
         super::connect_focus(&window);
         let entries = super::nav_entries(&super::App::default());
         window.set_nav_groups(super::model(super::nav::groups(&entries, "", "wifi", &[])));
@@ -5252,14 +5280,15 @@ mod tests {
             output: 0,
             inputs_names: names(&["Blue Yeti"]),
             input: 0,
-            apps: super::model(vec![app("7", "Firefox", 1)]),
             apps_line: "1 playing".into(),
-            recordings: super::model(vec![app("90", "Discord", 0), app("91", "OBS Studio", 1)]),
             recordings_line: "2 recording".into(),
             record_from: names(&["Blue Yeti", "Monitor of Speakers"]),
             max: 1.0,
             ..super::SoundView::default()
         });
+        let rows = window.global::<super::SoundRows>();
+        rows.set_apps(super::model(vec![app("7", "Firefox", 1)]));
+        rows.set_recordings(super::model(vec![app("90", "Discord", 0), app("91", "OBS Studio", 1)]));
         let acts = Rc::new(RefCell::new(Vec::<String>::new()));
         let a = acts.clone();
         window.on_sound_act(move |verb, id, v| a.borrow_mut().push(format!("{verb} {id} {v:.2}")));
@@ -5436,7 +5465,7 @@ mod tests {
         let window = window();
         window.set_page("printers".into());
         let mut state = super::printers::tests::sample();
-        window.set_printers(super::printers::view(&state));
+        super::printers::render(&window, &state);
         let acts = Rc::new(RefCell::new(Vec::<String>::new()));
         let a = acts.clone();
         window.on_printers_act(move |verb, value, text| a.borrow_mut().push(format!("{verb} {value} {text}")));
@@ -5457,14 +5486,14 @@ mod tests {
             .invoke_accessible_default_action();
         // A printer that isn't the user's default: Make default in its header (D-69).
         state.selected = Some("HP".into());
-        window.set_printers(super::printers::view(&state));
+        super::printers::render(&window, &state);
         control(&window, "Make default", AccessibleRole::Button).invoke_accessible_default_action();
         assert_eq!(*acts.borrow(), ["cancel 4 ", "test-page 0 ", "remove 0 ", "select 0 HP", "make-default 0 "]);
         // No CUPS: the command that starts it.
         let mut none = super::printers::State { loaded: true, ..Default::default() };
         none.read.not_running = true;
         none.read.installed = true;
-        window.set_printers(super::printers::view(&none));
+        super::printers::render(&window, &none);
         assert!(
             ElementHandle::find_by_accessible_label(&window, "sudo systemctl enable --now cups.socket")
                 .next()
@@ -6167,22 +6196,18 @@ mod tests {
             on: true,
             ..Default::default()
         };
-        window.set_shortcuts(super::ShortcutsView {
-            state: "list".into(),
-            editable: true,
-            // Enough that the list scrolls.
-            rows: super::model(
-                std::iter::once(super::ShortcutRow { label: "APPS".into(), ..Default::default() })
-                    .chain(std::iter::once(row.clone()))
-                    .chain((1..60).map(|i| super::ShortcutRow {
-                        id: format!("c{i}").into(),
-                        title: format!("Other {i}").into(),
-                        ..row.clone()
-                    }))
-                    .collect(),
-            ),
-            ..Default::default()
-        });
+        window.set_shortcuts(super::ShortcutsView { state: "list".into(), editable: true, ..Default::default() });
+        // Enough that the list scrolls.
+        window.global::<super::ShortcutsRows>().set_rows(super::model(
+            std::iter::once(super::ShortcutRow { label: "APPS".into(), ..Default::default() })
+                .chain(std::iter::once(row.clone()))
+                .chain((1..60).map(|i| super::ShortcutRow {
+                    id: format!("c{i}").into(),
+                    title: format!("Other {i}").into(),
+                    ..row.clone()
+                }))
+                .collect(),
+        ));
         mock_elapsed_time(Duration::from_millis(50));
         let title = control(&window, "Open Kitty", AccessibleRole::Text);
         let (p, size) = (title.absolute_position(), title.size());
@@ -7374,6 +7399,132 @@ mod tests {
         super::hide_quick();
     }
 
+    /// A drag on an app's slider in the quick popup while another app starts playing: the new app
+    /// goes first (newest first), and the drag stays with its app (R6-3). `streams` are the apps
+    /// playing before; the new one is "Bell" (9), and the drag is on Firefox (7).
+    fn drag_in_the_quick_popup_while_an_app_starts(streams: &[(u32, &str)]) -> Vec<(String, f32)> {
+        let window = window();
+        let stream = |index: u32, app: &str| lituus_sound::Stream {
+            index,
+            app: app.into(),
+            device: 40,
+            volume: volume(0.2),
+            ..Default::default()
+        };
+        let streams = streams.iter().map(|&(i, app)| stream(i, app)).collect();
+        super::APP.with(|app| {
+            app.borrow_mut().sound.snapshot = Some(lituus_sound::Snapshot {
+                default_sink: Some("speakers".into()),
+                sinks: vec![lituus_sound::Device {
+                    index: 40,
+                    name: "speakers".into(),
+                    description: "Speakers".into(),
+                    volume: volume(0.5),
+                    ..Default::default()
+                }],
+                streams,
+                ..Default::default()
+            });
+        });
+        super::toggle_quick(&window, "sound");
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(250));
+        let popup = super::QUICK.with(|q| q.borrow().as_ref().map(|p| p.clone_strong())).expect("the popup");
+        let got = Rc::new(RefCell::new(Vec::<(String, f32)>::new()));
+        let (g, w) = (got.clone(), window.as_weak());
+        popup.on_app_volume_moved(move |id, v| {
+            g.borrow_mut().push((id.to_string(), v));
+            super::update(&w, |app| {
+                let snap = app.sound.snapshot.as_mut().unwrap();
+                if let Some(st) = snap.streams.iter_mut().find(|st| st.index.to_string() == id.as_str()) {
+                    st.volume = volume(v);
+                }
+            });
+        });
+        let slider = ElementHandle::find_by_accessible_label(&popup, "Firefox volume")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Slider))
+            .expect("Firefox's slider");
+        let (p, s) = (slider.absolute_position(), slider.size());
+        let at = |f: f32| LogicalPosition::new(p.x + s.width * f, p.y + s.height / 2.0);
+        let event = |e| popup.window().dispatch_event(e);
+        event(WindowEvent::PointerMoved { position: at(0.3) });
+        event(WindowEvent::PointerPressed { position: at(0.3), button: PointerEventButton::Left });
+        event(WindowEvent::PointerMoved { position: at(0.4) });
+        super::update(&window.as_weak(), |app| app.sound.snapshot.as_mut().unwrap().streams.push(stream(9, "Bell")));
+        event(WindowEvent::PointerMoved { position: at(0.6) });
+        event(WindowEvent::PointerMoved { position: at(0.8) });
+        event(WindowEvent::PointerReleased { position: at(0.8), button: PointerEventButton::Left });
+        super::hide_quick();
+        got.take()
+    }
+
+    /// The popup full (three apps shown) when a fourth starts: the rows stay three, and matched
+    /// by place the new app's row went into the one being dragged, so the drag went on as the
+    /// new app (V6 of the third review).
+    #[test]
+    fn a_drag_in_a_full_quick_popup_stays_with_its_app() {
+        let got = drag_in_the_quick_popup_while_an_app_starts(&[(5, "mpv"), (6, "Spotify"), (7, "Firefox")]);
+        assert!(got.iter().all(|(id, _)| id == "7"), "the drag went to another app: {got:?}");
+        assert!(got.last().is_some_and(|(_, v)| *v > 0.7), "the drag stopped: {got:?}");
+    }
+
+    /// One app, and a second starts: the rows went from one to two, and every row was built
+    /// again, so the drag stopped (R6-3).
+    #[test]
+    fn a_drag_in_the_quick_popup_goes_on_when_a_second_app_starts() {
+        let got = drag_in_the_quick_popup_while_an_app_starts(&[(7, "Firefox")]);
+        assert!(got.iter().all(|(id, _)| id == "7"), "the drag went to another app: {got:?}");
+        assert!(got.last().is_some_and(|(_, v)| *v > 0.7), "the drag stopped: {got:?}");
+    }
+
+    /// On the Sound page, an app above the one being dragged stops: the drag stays with its app
+    /// (V6 of the third review).
+    #[test]
+    fn a_drag_on_the_sound_page_stays_when_an_app_above_stops() {
+        let window = window();
+        let stream = |index: u32, app: &str| lituus_sound::Stream {
+            index,
+            app: app.into(),
+            volume: volume(0.2),
+            ..Default::default()
+        };
+        super::APP.with(|app| {
+            let mut app = app.borrow_mut();
+            app.ui.page = view::Page::Sound;
+            app.sound.snapshot = Some(lituus_sound::Snapshot {
+                streams: vec![stream(3, "mpv"), stream(7, "Firefox")],
+                ..Default::default()
+            });
+        });
+        window.set_sound_tab(0);
+        super::render(&window);
+        let got = Rc::new(RefCell::new(Vec::<(String, f32)>::new()));
+        let (g, w) = (got.clone(), window.as_weak());
+        window.on_sound_act(move |_, id, v| {
+            g.borrow_mut().push((id.to_string(), v));
+            super::update(&w, |app| {
+                let snap = app.sound.snapshot.as_mut().unwrap();
+                if let Some(st) = snap.streams.iter_mut().find(|st| st.index.to_string() == id.as_str()) {
+                    st.volume = volume(v);
+                }
+            });
+        });
+        let slider = control(&window, "Firefox volume", AccessibleRole::Slider);
+        let (p, s) = (slider.absolute_position(), slider.size());
+        let at = |f: f32| LogicalPosition::new(p.x + s.width * f, p.y + s.height / 2.0);
+        let event = |e| window.window().dispatch_event(e);
+        event(WindowEvent::PointerMoved { position: at(0.3) });
+        event(WindowEvent::PointerPressed { position: at(0.3), button: PointerEventButton::Left });
+        event(WindowEvent::PointerMoved { position: at(0.4) });
+        // mpv stops: its row, above Firefox's, goes.
+        super::update(&window.as_weak(), |app| app.sound.snapshot.as_mut().unwrap().streams.retain(|st| st.index != 3));
+        event(WindowEvent::PointerMoved { position: at(0.6) });
+        event(WindowEvent::PointerMoved { position: at(0.8) });
+        event(WindowEvent::PointerReleased { position: at(0.8), button: PointerEventButton::Left });
+        let got = got.borrow();
+        assert!(got.iter().all(|(id, _)| id == "7"), "the drag went to another app: {got:?}");
+        assert!(got.last().is_some_and(|(_, v)| *v > 0.7), "the drag stopped: {got:?}");
+    }
+
     /// The same for a slider in a row of the command palette.
     #[test]
     fn a_palette_slider_can_be_dragged() {
@@ -7587,9 +7738,8 @@ mod tests {
         let got = Rc::new(RefCell::new(Vec::<String>::new()));
         let g = got.clone();
         window.on_palette_key(move |key| g.borrow_mut().push(key.to_string()));
-        let view = || super::PaletteView {
-            open: true,
-            rows: super::model(vec![super::PaletteRow {
+        let rows = || {
+            super::model(vec![super::PaletteRow {
                 kind: "slider".into(),
                 id: "repeat-delay".into(),
                 title: "Repeat delay".into(),
@@ -7599,15 +7749,18 @@ mod tests {
                 step: 0.1,
                 selected: true,
                 ..Default::default()
-            }]),
+            }])
+        };
+        window.set_palette_view(super::PaletteView {
+            open: true,
             keys: super::model(vec![super::Hint::new("Esc", "Close")]),
             ..Default::default()
-        };
-        window.set_palette_view(view());
+        });
+        window.global::<super::PaletteRows>().set_rows(rows());
         let w = window.as_weak();
         window.on_palette_set(move |_, _| {
             if rebuilt {
-                w.unwrap().set_palette_view(view());
+                w.unwrap().global::<super::PaletteRows>().set_rows(rows());
             }
         });
         let slider = control(&window, "Repeat delay", AccessibleRole::Slider);
@@ -7654,16 +7807,12 @@ mod tests {
             can_delete: true,
             ..Default::default()
         };
-        window.set_shortcuts(super::ShortcutsView {
-            state: "list".into(),
-            editable: true,
-            rows: super::model(vec![
-                super::ShortcutRow { label: "APPS".into(), ..Default::default() },
-                row("c0", "Open Kitty"),
-                row("c1", "Close window"),
-            ]),
-            ..Default::default()
-        });
+        window.set_shortcuts(super::ShortcutsView { state: "list".into(), editable: true, ..Default::default() });
+        window.global::<super::ShortcutsRows>().set_rows(super::model(vec![
+            super::ShortcutRow { label: "APPS".into(), ..Default::default() },
+            row("c0", "Open Kitty"),
+            row("c1", "Close window"),
+        ]));
         mock_elapsed_time(Duration::from_millis(50));
         acted
     }
@@ -7848,9 +7997,11 @@ mod tests {
         };
         window.set_apps(super::AppsView {
             filters: super::model(vec![filter("all", "All", false), filter("changed", "Edited", true)]),
-            category_lines: super::model(vec![super::ChipLine { items: super::model(vec!["Graphics".into()]) }]),
             ..an_app("blender", "Blender")
         });
+        window
+            .global::<super::AppsRows>()
+            .set_category_lines(super::model(vec![super::ChipLine { items: super::model(vec!["Graphics".into()]) }]));
         let chip = |label: &str| control(&window, label, AccessibleRole::Button);
         assert_eq!((chip("All").accessible_checkable(), chip("All").accessible_checked()), (Some(true), Some(false)));
         assert_eq!(chip("Edited").accessible_checked(), Some(true));

@@ -9,7 +9,6 @@
 //! a Notice says what to install and the changes are greyed out (D-68).
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
@@ -18,10 +17,10 @@ use lituus_print::{
     Access, Admin, Client, Defaults, Device, Driver, Error, Job, JobState, NewPrinter, Options, Printer, Snapshot,
     State as PrinterState,
 };
-use slint::{SharedString, VecModel};
+use slint::SharedString;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::{FoundRow, HeroInfo, JobRow, MainWindow, PrinterRow, PrintersView, input, model, update};
+use crate::{FoundRow, HeroInfo, JobRow, MainWindow, PrinterRow, PrintersRows, PrintersView, model, rows, update};
 
 /// What a read found.
 #[derive(Debug, Clone, Default)]
@@ -1089,7 +1088,8 @@ fn address(uri: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn add_view(state: &State, v: &mut PrintersView) {
+/// The Add dialog, and the printers it found (`out`).
+fn add_view(state: &State, v: &mut PrintersView, out: &mut Vec<FoundRow>) {
     let a = &state.add;
     v.add_open = a.open;
     if !a.open {
@@ -1097,43 +1097,42 @@ fn add_view(state: &State, v: &mut PrintersView) {
     }
     let rows = found(state);
     let mut primary = true;
-    v.add_rows = model(
-        rows.iter()
-            .map(|f| {
-                // A network printer says where it is: two of one name on two hosts look alike
-                // otherwise (S1-10).
-                let link = match (&f.link, f.host.as_str()) {
-                    (Link::Usb, _) => "USB".to_owned(),
-                    (_, "") => "Network".to_owned(),
-                    (_, host) => format!("Network · {host}"),
-                };
-                let (meta, action, note) = if f.added {
-                    (format!("{link} · already added"), "added", String::new())
-                } else if f.driverless {
-                    (format!("{link} · driverless, nothing to install"), "add", String::new())
-                } else if f.ppd.is_some() {
-                    (format!("{link} · its driver is installed"), "add", String::new())
-                } else if let Some(p) = &f.needs {
-                    (format!("{link} · needs a driver: {p}"), "install", format!("Install {p} first"))
-                } else {
-                    (format!("{link} · needs a driver"), "install", "Needs a driver".to_string())
-                };
-                let row = FoundRow {
-                    id: s(&f.id),
-                    name: s(&f.name),
-                    meta: s(meta),
-                    action: s(action),
-                    note: s(note),
-                    primary: primary && action == "add",
-                    busy: a.adding.as_deref() == Some(f.id.as_str()),
-                };
-                if action == "add" {
-                    primary = false;
-                }
-                row
-            })
-            .collect(),
-    );
+    *out = rows
+        .iter()
+        .map(|f| {
+            // A network printer says where it is: two of one name on two hosts look alike
+            // otherwise (S1-10).
+            let link = match (&f.link, f.host.as_str()) {
+                (Link::Usb, _) => "USB".to_owned(),
+                (_, "") => "Network".to_owned(),
+                (_, host) => format!("Network · {host}"),
+            };
+            let (meta, action, note) = if f.added {
+                (format!("{link} · already added"), "added", String::new())
+            } else if f.driverless {
+                (format!("{link} · driverless, nothing to install"), "add", String::new())
+            } else if f.ppd.is_some() {
+                (format!("{link} · its driver is installed"), "add", String::new())
+            } else if let Some(p) = &f.needs {
+                (format!("{link} · needs a driver: {p}"), "install", format!("Install {p} first"))
+            } else {
+                (format!("{link} · needs a driver"), "install", "Needs a driver".to_string())
+            };
+            let row = FoundRow {
+                id: s(&f.id),
+                name: s(&f.name),
+                meta: s(meta),
+                action: s(action),
+                note: s(note),
+                primary: primary && action == "add",
+                busy: a.adding.as_deref() == Some(f.id.as_str()),
+            };
+            if action == "add" {
+                primary = false;
+            }
+            row
+        })
+        .collect();
     v.add_searching = a.searching;
     v.add_avahi = s(match a.avahi {
         Some(false) => "off",
@@ -1148,7 +1147,9 @@ fn add_view(state: &State, v: &mut PrintersView) {
     v.driver_link = s(if needs_driver { lituus_print::drivers::OPENPRINTING } else { "" });
 }
 
-pub fn view(state: &State) -> PrintersView {
+/// The page, and its lists apart (`rows`).
+pub fn view(state: &State) -> (PrintersView, Rows) {
+    let mut r = Rows::default();
     let mut v = PrintersView {
         error: s(state.error.clone().or(state.read.error.clone()).unwrap_or_default()),
         ..PrintersView::default()
@@ -1156,9 +1157,9 @@ pub fn view(state: &State) -> PrintersView {
     let read = &state.read;
     if !state.loaded {
         v.state = s("loading");
-        return v;
+        return (v, r);
     }
-    add_view(state, &mut v);
+    add_view(state, &mut v, &mut r.found);
     v.elsewhere = s(read
         .elsewhere
         .as_deref()
@@ -1178,7 +1179,7 @@ pub fn view(state: &State) -> PrintersView {
             tone: s("warn"),
             detail: SharedString::default(),
         };
-        return v;
+        return (v, r);
     }
     v.sub = s(sub(state));
     v.working = state.working;
@@ -1199,25 +1200,18 @@ pub fn view(state: &State) -> PrintersView {
             tone: s("muted"),
             detail: s(&read.snapshot.server),
         };
-        return v;
+        return (v, r);
     };
     v.state = s("list");
-    v.printers = model(
-        read.snapshot
-            .printers
-            .iter()
-            .map(|q| {
-                let (meta, tone) = row_meta(state, q);
-                PrinterRow {
-                    id: s(&q.name),
-                    name: s(q.title()),
-                    meta: s(meta),
-                    tone: s(tone),
-                    selected: q.name == p.name,
-                }
-            })
-            .collect(),
-    );
+    r.printers = read
+        .snapshot
+        .printers
+        .iter()
+        .map(|q| {
+            let (meta, tone) = row_meta(state, q);
+            PrinterRow { id: s(&q.name), name: s(q.title()), meta: s(meta), tone: s(tone), selected: q.name == p.name }
+        })
+        .collect();
     let default = is_default(state, p);
     let (words, tone) = state_words(state, p);
     let queued: Vec<&Job> = read.snapshot.jobs.iter().filter(|j| j.printer == p.name && !j.state.done()).collect();
@@ -1249,18 +1243,16 @@ pub fn view(state: &State) -> PrintersView {
     v.name = s(p.title());
     v.id = s(&p.name);
     v.is_default = default;
-    v.jobs = model(
-        queued
-            .iter()
-            .map(|j| JobRow {
-                id: j.id,
-                name: s(if j.name.is_empty() { format!("Job {}", j.id) } else { j.name.clone() }),
-                meta: s(job_meta(state, j)),
-                can_cancel: j.mine || v.can_change,
-                warn: is_failed(state, j),
-            })
-            .collect(),
-    );
+    r.jobs = queued
+        .iter()
+        .map(|j| JobRow {
+            id: j.id,
+            name: s(if j.name.is_empty() { format!("Job {}", j.id) } else { j.name.clone() }),
+            meta: s(job_meta(state, j)),
+            can_cancel: j.mine || v.can_change,
+            warn: is_failed(state, j),
+        })
+        .collect();
     let o = read.options.get(&p.name).cloned().unwrap_or_default();
     let paper = papers(&o);
     v.papers = model(paper.iter().map(|(_, l)| s(l)).collect());
@@ -1284,22 +1276,42 @@ pub fn view(state: &State) -> PrintersView {
         v.paused_title = s(title);
         v.paused_text = s(text);
     }
-    v
+    (v, r)
 }
 
 thread_local! {
-    // The rows' models, kept across renders: a row replaced while it's clicked loses the click.
-    static PRINTERS: Rc<VecModel<PrinterRow>> = Rc::new(VecModel::default());
-    static JOBS: Rc<VecModel<JobRow>> = Rc::new(VecModel::default());
-    static FOUND: Rc<VecModel<FoundRow>> = Rc::new(VecModel::default());
+    // The lists (`rows`): a row replaced while it's clicked loses the click.
+    static PRINTERS: rows::List<PrinterRow> = rows::List::default();
+    static JOBS: rows::List<JobRow> = rows::List::default();
+    static FOUND: rows::List<FoundRow> = rows::List::default();
+}
+
+/// The page's lists (`rows`), apart from its view.
+#[derive(Debug, Default)]
+pub struct Rows {
+    pub printers: Vec<PrinterRow>,
+    /// The selected printer's.
+    pub jobs: Vec<JobRow>,
+    /// The Add dialog's.
+    pub found: Vec<FoundRow>,
+}
+
+/// Binds the page's lists, once.
+pub fn bind_rows(window: &MainWindow) {
+    let g = slint::ComponentHandle::global::<PrintersRows>(window);
+    PRINTERS.with(|l| g.set_printers(rows::model(l)));
+    JOBS.with(|l| g.set_jobs(rows::model(l)));
+    FOUND.with(|l| g.set_found(rows::model(l)));
 }
 
 pub fn render(window: &MainWindow, state: &State) {
-    let mut v = view(state);
-    v.printers = PRINTERS.with(|m| input::kept(m, &v.printers));
-    v.jobs = JOBS.with(|m| input::kept(m, &v.jobs));
-    v.add_rows = FOUND.with(|m| input::kept(m, &v.add_rows));
+    let (v, r) = view(state);
     window.set_printers(v);
+    // By key: a job that's done, or a printer that's found, doesn't move a click onto its
+    // neighbour (R6-3).
+    PRINTERS.with(|l| rows::show_by(l, r.printers, |p| p.id.clone()));
+    JOBS.with(|l| rows::show_by(l, r.jobs, |j| j.id));
+    FOUND.with(|l| rows::show_by(l, r.found, |f| f.id.clone()));
 }
 
 #[cfg(test)]
@@ -1377,7 +1389,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_page_shows_the_default_printer_its_queue_and_options() {
-        let v = view(&sample());
+        let (v, rows) = view(&sample());
         assert_eq!(v.state, "list");
         assert_eq!(v.sub, "2 printers and Print to PDF");
         assert_eq!(
@@ -1385,11 +1397,11 @@ pub(crate) mod tests {
             ("Brother HL-L2350DW", "Ready · your default printer · 2 in the queue")
         );
         assert_eq!(v.hero.detail, "CUPS 2.4 · driverless");
-        let rows: Vec<_> = v.printers.iter().map(|r| (r.name.to_string(), r.meta.to_string())).collect();
-        assert_eq!(rows[0], ("Brother HL-L2350DW".into(), "Ready · your default".into()));
-        assert_eq!(rows[1], ("HP OfficeJet Pro 8020".into(), "Not found on the network".into()));
-        assert_eq!(rows[2], ("Print to PDF".into(), "Ready · cups-pdf".into()));
-        let jobs: Vec<_> = v.jobs.iter().map(|j| (j.name.to_string(), j.meta.to_string())).collect();
+        let printers: Vec<_> = rows.printers.iter().map(|r| (r.name.to_string(), r.meta.to_string())).collect();
+        assert_eq!(printers[0], ("Brother HL-L2350DW".into(), "Ready · your default".into()));
+        assert_eq!(printers[1], ("HP OfficeJet Pro 8020".into(), "Not found on the network".into()));
+        assert_eq!(printers[2], ("Print to PDF".into(), "Ready · cups-pdf".into()));
+        let jobs: Vec<_> = rows.jobs.iter().map(|j| (j.name.to_string(), j.meta.to_string())).collect();
         assert_eq!(jobs[0].1, format!("Printing · page 1 of 2 · {}", when(1_795_659_060, 1_795_660_000, 0)));
         assert!(jobs[1].1.starts_with("Waiting · 12 pages · ") && jobs[1].1.ends_with(" · by anna"), "{jobs:?}");
         assert_eq!(v.papers.iter().map(|p| p.to_string()).collect::<Vec<_>>(), ["A4", "Letter"]);
@@ -1415,9 +1427,8 @@ pub(crate) mod tests {
         assert_eq!(state.selected.as_deref(), Some(names[1].as_str()));
         move_selection(&mut state, 10);
         assert_eq!(state.selected.as_ref(), names.last());
-        let v = view(&state);
-        let selected: Vec<_> =
-            slint::Model::iter(&v.printers).filter(|r| r.selected).map(|r| r.id.to_string()).collect();
+        let (_, rows) = view(&state);
+        let selected: Vec<_> = rows.printers.iter().filter(|r| r.selected).map(|r| r.id.to_string()).collect();
         assert_eq!(selected.as_slice(), &names[names.len() - 1..]);
     }
 
@@ -1425,21 +1436,21 @@ pub(crate) mod tests {
     fn another_printer_can_be_made_the_default_and_says_it_isnt_found() {
         let mut state = sample();
         state.selected = Some("HP".into());
-        let v = view(&state);
+        let (v, rows) = view(&state);
         assert!(!v.is_default);
         assert_eq!((v.hero.meta.as_str(), v.hero.tone.as_str()), ("Not found on the network", "warn"));
         assert!(v.color_enabled && v.color == 0 && v.color_note.is_empty());
-        assert_eq!(v.jobs.row_count(), 0);
+        assert_eq!(rows.jobs.len(), 0);
     }
 
     #[test]
     fn with_no_printers_the_page_says_none_yet() {
         let mut state = State { loaded: true, ..State::default() };
         state.read.snapshot.server = "CUPS 2.4".into();
-        let v = view(&state);
+        let (v, rows) = view(&state);
         assert_eq!((v.state.as_str(), v.sub.as_str()), ("empty", "No printers"));
         assert_eq!((v.hero.name.as_str(), v.hero.detail.as_str()), ("No printers yet", "CUPS 2.4"));
-        assert_eq!(v.printers.row_count(), 0);
+        assert_eq!(rows.printers.len(), 0);
         assert!(v.error.is_empty(), "{}", v.error);
         assert_eq!(status(&state), "");
     }
@@ -1449,30 +1460,30 @@ pub(crate) mod tests {
         let mut state = State { loaded: true, ..State::default() };
         state.read.not_running = true;
         state.read.installed = true;
-        let v = view(&state);
+        let v = view(&state).0;
         assert_eq!((v.state.as_str(), v.command.as_str()), ("no-cups", "sudo systemctl enable --now cups.socket"));
         assert_eq!(status(&state), "Not running");
         // Not installed: no install command (D-84), and Add a printer is greyed out.
         state.read.installed = false;
-        let v = view(&state);
+        let v = view(&state).0;
         assert_eq!((v.state.as_str(), v.command.as_str(), v.can_change), ("no-cups", "", false));
         assert_eq!(status(&state), "missing");
-        assert_eq!(view(&State::default()).state, "loading");
+        assert_eq!(view(&State::default()).0.state, "loading");
     }
 
     #[test]
     fn who_may_change_printers_shows() {
         let mut state = sample();
         state.read.access = Access::None;
-        let v = view(&state);
+        let (v, rows) = view(&state);
         assert!(!v.can_change && v.access == "none");
         // Other users' jobs need an admin; one's own never.
-        let cancel: Vec<bool> = v.jobs.iter().map(|j| j.can_cancel).collect();
+        let cancel: Vec<bool> = rows.jobs.iter().map(|j| j.can_cancel).collect();
         assert_eq!(cancel, [true, false]);
         state.read.access = Access::PkHelper;
-        assert_eq!(view(&state).access, "no-agent");
+        assert_eq!(view(&state).0.access, "no-agent");
         state.read.agent = true;
-        assert_eq!(view(&state).access, "password");
+        assert_eq!(view(&state).0.access, "password");
     }
 
     #[test]
@@ -1504,14 +1515,14 @@ pub(crate) mod tests {
             None,
             Some("splix"),
         )];
-        let v = view(&state);
-        let rows: Vec<_> = v
-            .add_rows
+        let (v, rows) = view(&state);
+        let found: Vec<_> = rows
+            .found
             .iter()
             .map(|r| (r.name.to_string(), r.meta.to_string(), r.action.to_string(), r.primary))
             .collect();
         assert_eq!(
-            rows,
+            found,
             [
                 (
                     "Canon TS5300 series".into(),
@@ -1523,7 +1534,7 @@ pub(crate) mod tests {
                 ("Samsung ML-2160 Series".into(), "USB · needs a driver: splix".into(), "install".into(), false),
             ]
         );
-        assert_eq!(v.add_rows.row_data(2).unwrap().note, "Install splix first");
+        assert_eq!(rows.found[2].note, "Install splix first");
         assert_eq!(v.driver_link, lituus_print::drivers::OPENPRINTING);
     }
 
@@ -1571,14 +1582,14 @@ pub(crate) mod tests {
     fn a_paused_printer_says_why_and_has_resume() {
         let mut state = sample();
         assert_eq!((status(&state).as_str(), paused(&state)), ("2", false));
-        assert_eq!(view(&state).paused_title, "");
+        assert_eq!(view(&state).0.paused_title, "");
         let brother = &mut state.read.snapshot.printers[0];
         brother.state = PrinterState::Stopped;
         brother.reasons = vec!["paused".into()];
         brother.message = "Paused".into();
         // 01:20 UTC, before the sample's jobs were sent.
         brother.state_since = 1_795_659_060 - 51 * 60;
-        let v = view(&state);
+        let (v, rows) = view(&state);
         assert_eq!(v.paused_title, "Paused since 01:20");
         assert_eq!(
             v.paused_text,
@@ -1589,9 +1600,9 @@ pub(crate) mod tests {
             (v.hero.meta.as_str(), v.hero.tone.as_str()),
             ("Paused · your default printer · 2 in the queue", "warn")
         );
-        assert_eq!(v.printers.row_data(0).unwrap().meta, "Paused · your default");
-        assert_eq!(v.jobs.row_data(0).unwrap().meta, "Printing · page 1 of 2 · 02:11");
-        assert!(!v.jobs.row_data(0).unwrap().warn);
+        assert_eq!(rows.printers[0].meta, "Paused · your default");
+        assert_eq!(rows.jobs[0].meta, "Printing · page 1 of 2 · 02:11");
+        assert!(!rows.jobs[0].warn);
         assert_eq!((status(&state).as_str(), paused(&state)), ("paused", true));
 
         // With a reason (cupsdisable -r), and refusing jobs too (cupsreject).
@@ -1599,7 +1610,7 @@ pub(crate) mod tests {
         brother.message = "Swapping the toner".into();
         brother.accepting = false;
         brother.state_since = 0;
-        let v = view(&state);
+        let v = view(&state).0;
         assert_eq!(v.paused_title, "Paused");
         assert_eq!(
             v.paused_text,
@@ -1611,7 +1622,7 @@ pub(crate) mod tests {
         brother.state = PrinterState::Idle;
         brother.reasons.clear();
         brother.message = "Rejecting Jobs".into();
-        let v = view(&state);
+        let v = view(&state).0;
         assert_eq!(v.paused_title, "Not taking jobs");
         assert_eq!(
             v.paused_text,
@@ -1633,7 +1644,7 @@ pub(crate) mod tests {
         brother.message = message.into();
         state.read.snapshot.jobs[0].state = JobState::Pending;
         state.read.snapshot.jobs[0].printer_message = message.into();
-        let v = view(&state);
+        let (v, rows) = view(&state);
         assert_eq!(v.paused_title, "CUPS paused it after a job failed");
         assert_eq!(
             v.paused_text,
@@ -1641,22 +1652,22 @@ pub(crate) mod tests {
              the network; the job is tried again."
         );
         assert_eq!(v.hero.meta, "Paused after a job failed · your default printer · 2 in the queue");
-        let (failed, waiting) = (v.jobs.row_data(0).unwrap(), v.jobs.row_data(1).unwrap());
+        let (failed, waiting) = (rows.jobs[0].clone(), rows.jobs[1].clone());
         assert_eq!((failed.meta.as_str(), failed.warn), ("Couldn't be sent · 2 pages · 02:11", true));
         assert_eq!((waiting.meta.as_str(), waiting.warn), ("Waiting · 12 pages · 02:12 · by anna", false));
 
         // Not answering on the network either: still Paused, in the list too.
         state.read.missing.insert("Brother".into());
-        assert_eq!(view(&state).printers.row_data(0).unwrap().meta, "Paused · your default");
+        assert_eq!(view(&state).1.printers[0].meta, "Paused · your default");
         state.read.missing.remove("Brother");
 
         // On USB: connected rather than on the network.
         state.read.snapshot.printers[0].device_uri = "usb://Brother/HL-L2350DW".into();
-        assert!(view(&state).paused_text.contains("once the printer is on and connected;"));
+        assert!(view(&state).0.paused_text.contains("once the printer is on and connected;"));
 
         // The job left the queue (cancelled): CUPS's message is quoted as a reason.
         state.read.snapshot.jobs.remove(0);
-        let v = view(&state);
+        let v = view(&state).0;
         assert_eq!(v.paused_title, "Paused");
         assert!(v.paused_text.starts_with("Someone paused it: “The printer is not responding.”"), "{}", v.paused_text);
     }

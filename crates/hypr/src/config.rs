@@ -17,16 +17,30 @@ pub struct Later<'a> {
     pub settings: Vec<&'a Setting>,
 }
 
+/// What the user's config does about Lituus's file, as the Displays and Input pages say it. It
+/// reads the whole config, so the pages read it with Hyprland's state, off the window's thread
+/// (R7-7).
+#[derive(Clone, Debug, Default)]
+pub struct Around {
+    /// The config loads Lituus's file (`ConfigFile::loaded_in`).
+    pub loaded: bool,
+    /// The settings it makes after Lituus's file, which win whenever Hyprland reads it
+    /// (`ConfigFile::later_in`).
+    pub later: Vec<Setting>,
+}
+
 /// Whether the Hyprland running reads a Lua config: the one decision every page and Set up…
-/// go by. Hyprland 0.55 and later read hyprland.lua, or else a hyprland.conf alone with the old
-/// (hyprlang) parser, and make a hyprland.lua when there's neither; older ones read only
-/// hyprlang. `eval` works only on Lua and `keyword` only on hyprlang. A version Hyprland didn't
-/// give counts as a new one.
+/// go by. Hyprland 0.57 and later read only Lua: a hyprland.conf alone is ignored, and a
+/// hyprland.lua made in its place. 0.55 and 0.56 read hyprland.lua, or else a hyprland.conf alone
+/// with the old (hyprlang) parser, and make a hyprland.lua when there's neither; older ones read
+/// only hyprlang. `eval` works only on Lua and `keyword` only on hyprlang. Without a version (no
+/// Hyprland to ask), the files decide.
 pub fn reads_lua(version: Option<&Version>, dir: &Path) -> bool {
-    if version.is_some_and(|v| !v.lua()) {
-        return false;
+    match version {
+        Some(v) if !v.lua() => false,
+        Some(v) if !v.hyprlang() => true,
+        _ => dir.join("hyprland.lua").exists() || !dir.join("hyprland.conf").exists(),
     }
-    dir.join("hyprland.lua").exists() || !dir.join("hyprland.conf").exists()
 }
 
 /// `$XDG_CONFIG_HOME/hypr`, or `~/.config/hypr`.
@@ -114,6 +128,21 @@ impl ConfigFile {
         Ok(backup)
     }
 
+    /// Takes back what `add_load_line` added, when Hyprland can't read the config with it (a
+    /// hyprland.lua that ends in `return`, R2-4): the config is cut back to its copy (`backup`),
+    /// where it is, so a link stays a link, and the copy goes. Only when it still starts as the
+    /// copy has it: otherwise it was changed since, and is left alone. Whether it was taken back.
+    pub fn take_back_load_line(&self, backup: &Path) -> std::io::Result<bool> {
+        let main = self.main_path();
+        let was = std::fs::read(backup)?;
+        if !std::fs::read(&main)?.starts_with(&was) {
+            return Ok(false);
+        }
+        std::fs::OpenOptions::new().write(true).open(&main)?.set_len(was.len() as u64)?;
+        std::fs::remove_file(backup)?;
+        Ok(true)
+    }
+
     /// Where the user's config loads Lituus's file: the file and line of the `require("lituus")`
     /// or of the `source` that names lituus.conf, in the main config or any file it loads in
     /// turn (dotfiles keep the user's own lines in one, as ML4W's conf/custom.conf). None: it
@@ -156,6 +185,15 @@ impl ConfigFile {
         }
     }
 
+    /// What the user's config does about Lituus's file (`Around`): it reads the whole config.
+    pub fn around(&self) -> Around {
+        let config = crate::binds::read(&self.dir, self.lua);
+        Around {
+            loaded: self.loaded_in(&config).is_some(),
+            later: self.later_in(&config).settings.into_iter().cloned().collect(),
+        }
+    }
+
     /// Whether the user's config loads Lituus's file (`loaded_at`).
     pub fn loaded(&self) -> bool {
         self.loaded_at().is_some()
@@ -193,7 +231,7 @@ impl ConfigFile {
 
 /// Whether two paths name one file, also one that isn't there yet (in a folder that is): written
 /// another way (`./lituus.conf`), or through a link to the folder or the file.
-pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
+pub fn same_file(a: &Path, b: &Path) -> bool {
     let real = |p: &Path| p.canonicalize().ok().or_else(|| Some(p.parent()?.canonicalize().ok()?.join(p.file_name()?)));
     a == b || real(a).is_some_and(|a| Some(a) == real(b))
 }
@@ -364,9 +402,12 @@ mod tests {
         std::fs::write(d.join("hyprland.lua"), "").unwrap();
         assert!(!reads_lua(Some(&version("0.54.2")), &d));
         assert!(reads_lua(Some(&version("0.57.0")), &d));
-        // 0.55 and later with only a hyprland.conf: the old parser.
+        // 0.55 and 0.56 with only a hyprland.conf: the old parser. 0.57 has none: it reads the
+        // hyprland.lua it makes.
         std::fs::remove_file(d.join("hyprland.lua")).unwrap();
-        assert!(!reads_lua(Some(&version("0.57.0")), &d));
+        assert!(!reads_lua(Some(&version("0.56.2")), &d));
+        assert!(!reads_lua(Some(&version("0.55.0")), &d));
+        assert!(reads_lua(Some(&version("0.57.0")), &d));
         assert!(!reads_lua(None, &d));
         // Neither: Hyprland makes a hyprland.lua.
         std::fs::remove_file(d.join("hyprland.conf")).unwrap();
@@ -450,6 +491,32 @@ mod tests {
         assert!(std::fs::read_to_string(&dotfiles).unwrap().ends_with("require(\"lituus\")\n"));
         // No config at all: nothing to add it to.
         assert!(ConfigFile::new(dir("setup-none"), true).add_load_line().is_err());
+    }
+
+    /// A load line Hyprland can't read (after a `return`, R2-4) is taken back: the config is as
+    /// it was, still a link, and its copy goes. One changed since is left alone.
+    #[test]
+    fn a_load_line_is_taken_back_where_it_was_added() {
+        let d = dir("setup-take-back");
+        let dotfiles = dir("setup-take-back-dotfiles").join("hyprland.lua");
+        let mine = "local M = {}\nreturn M";
+        std::fs::write(&dotfiles, mine).unwrap();
+        std::os::unix::fs::symlink(&dotfiles, d.join("hyprland.lua")).unwrap();
+        let file = ConfigFile::new(&d, true);
+        let backup = file.add_load_line().unwrap();
+        assert!(std::fs::read_to_string(&dotfiles).unwrap().ends_with("require(\"lituus\")\n"));
+        assert!(file.take_back_load_line(&backup).unwrap());
+        assert_eq!(std::fs::read_to_string(&dotfiles).unwrap(), mine);
+        assert!(std::fs::symlink_metadata(file.main_path()).unwrap().file_type().is_symlink());
+        assert!(!backup.exists());
+        // Changed in between: left as it is, with its copy.
+        let backup = file.add_load_line().unwrap();
+        std::fs::write(&dotfiles, "-- rewritten\n").unwrap();
+        assert!(!file.take_back_load_line(&backup).unwrap());
+        assert_eq!(std::fs::read_to_string(&dotfiles).unwrap(), "-- rewritten\n");
+        assert!(backup.exists());
+        std::fs::remove_dir_all(&d).unwrap();
+        std::fs::remove_dir_all(dotfiles.parent().unwrap()).unwrap();
     }
 
     /// Only what Hyprland runs counts. A `require("lituus")` in a Lua file hyprland.lua never
@@ -619,10 +686,14 @@ mod tests {
         assert_eq!(
             names(&later),
             [
-                (Set::Monitor("desc:Dell U2720Q".into()), "monitors.lua".into(), 1),
-                (Set::Device("mouse".into(), "sensitivity".into()), "monitors.lua".into(), 2),
-                (Set::Input("kb_layout".into()), "hyprland.lua".into(), 5),
-                (Set::Input("touchpad.tap_to_click".into()), "hyprland.lua".into(), 5),
+                (
+                    Set::Monitor("desc:Dell U2720Q".into(), vec![("mode".into(), "preferred".into())]),
+                    "monitors.lua".into(),
+                    1
+                ),
+                (Set::Device("mouse".into(), "sensitivity".into(), "1".into()), "monitors.lua".into(), 2),
+                (Set::Input("kb_layout".into(), "us".into()), "hyprland.lua".into(), 5),
+                (Set::Input("touchpad.tap_to_click".into(), "0".into()), "hyprland.lua".into(), 5),
             ]
         );
         let binds: Vec<(&str, usize)> = later.binds.iter().map(|b| (b.key.as_str(), b.line)).collect();
@@ -655,11 +726,22 @@ mod tests {
         assert_eq!(
             names(&later),
             [
-                (Set::Monitor("DP-1".into()), "after.conf".into(), 1),
-                (Set::Input("kb_layout".into()), "hyprland.conf".into(), 5),
-                (Set::Input("touchpad.tap_to_click".into()), "hyprland.conf".into(), 7),
-                (Set::Device("mouse".into(), "sensitivity".into()), "hyprland.conf".into(), 11),
-                (Set::Input("repeat_rate".into()), "hyprland.conf".into(), 14),
+                (
+                    Set::Monitor(
+                        "DP-1".into(),
+                        vec![
+                            ("mode".into(), "preferred".into()),
+                            ("position".into(), "auto".into()),
+                            ("scale".into(), "1".into())
+                        ]
+                    ),
+                    "after.conf".into(),
+                    1
+                ),
+                (Set::Input("kb_layout".into(), "de".into()), "hyprland.conf".into(), 5),
+                (Set::Input("touchpad.tap_to_click".into(), "0".into()), "hyprland.conf".into(), 7),
+                (Set::Device("mouse".into(), "sensitivity".into(), "1".into()), "hyprland.conf".into(), 11),
+                (Set::Input("repeat_rate".into(), "30".into()), "hyprland.conf".into(), 14),
             ]
         );
         let binds: Vec<(&str, usize)> = later.binds.iter().map(|b| (b.key.as_str(), b.line)).collect();

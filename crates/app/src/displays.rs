@@ -3,18 +3,20 @@
 //! ~/.config/hypr/lituus.lua. Without an answer within 15 seconds the old settings come back,
 //! so a black screen fixes itself.
 
-use std::path::PathBuf;
-use std::rc::Rc;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use lituus_hypr::{
     ConfigFile, Hyprland, Mode, Monitor, MonitorRule, Set, Setting, Version, WorkspaceRule, config_dir, scale_is_valid,
     valid_scales,
 };
-use slint::{Model, ModelRc, SharedString, VecModel};
+use slint::{ModelRc, SharedString, VecModel};
 
 use crate::profiles::{self, Profile, Store, StoredMonitor, StoredWorkspace};
-use crate::{Confirm, Confirmed, DisplaysView, DragSnap, LayoutMonitor, MainWindow, ProfileRow, WorkspaceRow, update};
+use crate::{
+    Confirm, Confirmed, DisplaysRows, DisplaysView, DragSnap, LayoutMonitor, MainWindow, ProfileRow, WorkspaceRow,
+    rows, update,
+};
 
 /// The workspaces the Workspaces tab lists.
 const WORKSPACES: usize = 10;
@@ -23,7 +25,7 @@ const WORKSPACES: usize = 10;
 pub const KEEP_FOR: Duration = Duration::from_secs(15);
 
 /// The name of the Displays part of Lituus's file.
-const SECTION: &str = "Displays";
+const SECTION: &str = lituus_hypr::parts::DISPLAYS;
 
 #[derive(Default)]
 pub struct State {
@@ -272,7 +274,7 @@ fn refresh_then(weak: &slint::Weak<MainWindow>, switch: bool) {
             version = h.version().ok();
             let lua = lituus_hypr::reads_lua(version.as_ref(), &config_dir());
             let monitors = h.monitors()?;
-            Ok::<_, lituus_hypr::Error>((h, lua, monitors))
+            Ok::<_, lituus_hypr::Error>(Read::with_config(h, &config_dir(), lua, monitors))
         })();
         let w = weak.clone();
         let _ = weak.upgrade_in_event_loop(move |_| {
@@ -313,7 +315,7 @@ fn auto_switch(weak: &slint::Weak<MainWindow>, state: &mut State) {
     // Not over a Displays part still in lituus.conf that couldn't be carried over to lituus.lua
     // (R2-4): only the user resolves that, or its lines would go to .bak behind their back.
     if let Some(file) = &state.file
-        && !(file.lua && crate::setup::left_in_conf(&file.dir, SECTION))
+        && !(file.lua && lituus_hypr::parts::left_in_conf(&file.dir, SECTION))
     {
         // The monitors the profile has off are off by choice.
         let off: Vec<String> = rules.iter().filter(|r| r.disabled).map(|r| r.output.clone()).collect();
@@ -355,7 +357,24 @@ fn save_store(state: &mut State) {
     }
 }
 
-fn loaded(state: &mut State, read: Result<(Hyprland, bool, Vec<Monitor>), lituus_hypr::Error>) {
+/// Hyprland's monitors, and what its config does about Lituus's file, read together off the
+/// window's thread: the config is read whole (R7-7).
+struct Read {
+    hypr: Hyprland,
+    lua: bool,
+    monitors: Vec<Monitor>,
+    around: lituus_hypr::Around,
+}
+
+impl Read {
+    /// The monitors read from `hypr`, with Hyprland's config in `dir` read now.
+    fn with_config(hypr: Hyprland, dir: &Path, lua: bool, monitors: Vec<Monitor>) -> Read {
+        let around = ConfigFile::new(dir, lua).around();
+        Read { hypr, lua, monitors, around }
+    }
+}
+
+fn loaded(state: &mut State, read: Result<Read, lituus_hypr::Error>) {
     // Read once; one that couldn't be read is tried again, so a fixed file is taken (but not in
     // the middle of an edit, which it would undo).
     let retry = state.store_error.is_some() && state.keep.is_none() && !state.dirty();
@@ -378,7 +397,7 @@ fn loaded(state: &mut State, read: Result<(Hyprland, bool, Vec<Monitor>), lituus
         state.store_read = true;
     }
     match read {
-        Ok((h, lua, mut monitors)) => {
+        Ok(Read { hypr: h, lua, mut monitors, around }) => {
             if state.read_failed {
                 state.error = None;
                 state.read_failed = false;
@@ -390,15 +409,9 @@ fn loaded(state: &mut State, read: Result<(Hyprland, bool, Vec<Monitor>), lituus
             let selected = state.monitors.get(state.selected).map(|m| m.name.clone());
             monitors.sort_by_key(|m| (m.disabled, m.x, m.y));
             let file = ConfigFile::new(state.hypr_dir.clone().unwrap_or_else(config_dir), lua);
-            let config = lituus_hypr::read_binds(&file.dir, lua);
-            state.loaded = file.loaded_in(&config).is_some();
-            state.later = file
-                .later_in(&config)
-                .settings
-                .into_iter()
-                .filter(|s| matches!(s.what, Set::Monitor(_)))
-                .cloned()
-                .collect();
+            state.loaded = around.loaded;
+            state.later = around.later.into_iter().filter(|s| matches!(s.what, Set::Monitor(..))).collect();
+            // Lituus's own file, read here: a part written after the read started is the one.
             state.saved = file.read_section(SECTION);
             state.file = Some(file);
             state.hypr = Some(h);
@@ -462,7 +475,7 @@ fn send(
         // Hyprland applies on its next frame.
         std::thread::sleep(Duration::from_millis(300));
         let h = sending.h;
-        let read = h.monitors().map(|m| (h.clone(), sending.lua, m));
+        let read = h.monitors().map(|m| Read::with_config(h.clone(), &sending.dir, sending.lua, m));
         let w = weak.clone();
         let _ = weak.upgrade_in_event_loop(move |_| {
             update(&w, move |app| {
@@ -495,6 +508,8 @@ fn worker() -> &'static std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>> {
 /// Hyprland read from it.
 struct Sending {
     h: Hyprland,
+    /// Hyprland's config folder, read again with the monitors.
+    dir: PathBuf,
     lua: bool,
     version: Option<Version>,
     rules: Vec<MonitorRule>,
@@ -505,6 +520,7 @@ struct Sending {
 fn sending(state: &State, rules: Vec<MonitorRule>, ws: Vec<StoredWorkspace>, unbind: Vec<String>) -> Option<Sending> {
     Some(Sending {
         h: state.hypr.clone()?,
+        dir: state.hypr_dir.clone().unwrap_or_else(config_dir),
         lua: state.lua(),
         version: state.version.clone(),
         rules: state.named_rules(&rules),
@@ -1329,19 +1345,28 @@ fn names(output: &str, m: &Monitor) -> bool {
     }
 }
 
-/// The lines of the user's config that set a monitor of Lituus's file again after it, as the
-/// status says it; none when nothing does.
+/// The lines of the user's config that set a monitor of Lituus's file again after it, otherwise
+/// than Lituus's file does (R7-3), as the status says it; none when nothing does.
 fn overridden(state: &State) -> Option<String> {
     let file = state.file.as_ref()?;
-    let mine = lituus_hypr::unreported(state.saved.as_deref()?);
+    let mine = lituus_hypr::settings_in(state.saved.as_deref()?, &file.path(), file.lua);
     let mut monitors = Vec::new();
     let at: Vec<(PathBuf, usize)> = state
         .later
         .iter()
         .filter_map(|s| {
-            let Set::Monitor(output) = &s.what else { return None };
+            let Set::Monitor(output, _) = &s.what else { return None };
             let m = state.monitors.iter().find(|m| names(output, m))?;
-            mine.iter().any(|w| names(&w.output, m)).then(|| {
+            // Lituus's rules for the monitor, their fields together.
+            let fields: Vec<(String, String)> = mine
+                .iter()
+                .filter_map(|w| match &w.what {
+                    Set::Monitor(o, fields) if names(o, m) => Some(fields.clone()),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            (!fields.is_empty() && s.what.undoes(&Set::Monitor(output.clone(), fields), file.lua)).then(|| {
                 if !monitors.contains(&m.name) {
                     monitors.push(m.name.clone());
                 }
@@ -1358,20 +1383,22 @@ fn overridden(state: &State) -> Option<String> {
     })
 }
 
-pub fn view(state: &State) -> DisplaysView {
+/// The page, and its lists apart (`rows`).
+pub fn view(state: &State) -> (DisplaysView, Rows) {
     let mut v = DisplaysView::default();
+    let mut rows = Rows::default();
     if state.not_running {
         v.state = s("not-running");
         // The card says why; the hero's line only the state.
         v.sub = s("Not running");
         v.empty_title = s("Hyprland isn't running");
         v.empty_text = s("The Displays page sets up monitors through Hyprland. Open Lituus inside a Hyprland session.");
-        return v;
+        return (v, rows);
     }
     if state.monitors.is_empty() {
         v.state = s("loading");
         v.empty_title = s(state.error.clone().unwrap_or_else(|| "Reading Hyprland's monitors…".into()));
-        return v;
+        return (v, rows);
     }
     v.state = s("list");
     let on = state.edit.iter().filter(|r| !r.disabled).count();
@@ -1447,11 +1474,11 @@ pub fn view(state: &State) -> DisplaysView {
     v.bounds_w = (right - bx).max(1) as f32;
     v.bounds_h = (by2 - by).max(1) as f32;
     v.logical = s(format!("Layout pixels · {} × {} · drag to move, hold Shift not to snap", bx2 - bx, by2 - by));
-    v.monitors = ModelRc::new(VecModel::from(layout));
+    rows.monitors = layout;
 
     // The selected monitor.
     let i = state.selected;
-    let (Some(r), Some(m)) = (state.edit.get(i), state.monitors.get(i)) else { return v };
+    let (Some(r), Some(m)) = (state.edit.get(i), state.monitors.get(i)) else { return (v, rows) };
     let live = state.live.get(i);
     v.sel_n = i as i32 + 1;
     v.sel_title = s(format!("{} {}", short_make(&m.make), m.model).trim());
@@ -1534,7 +1561,7 @@ pub fn view(state: &State) -> DisplaysView {
     v.vrr_options = strings(VRR.iter().map(|x| (*x).to_owned()));
     v.vrr = r.vrr.map_or(0, |x| i32::from(x) + 1);
     v.vrr_capable = m.hardware_details.vrr_capable;
-    v.reserved = strings((0..4).map(|k| field(&format!("reserved:{k}"), r.reserved[k])));
+    rows.reserved = (0..4).map(|k| SharedString::from(field(&format!("reserved:{k}"), r.reserved[k]))).collect();
     let bad: Vec<bool> = (0..4).map(|k| state.draft(&format!("reserved:{k}")).is_some()).collect();
     v.reserved_hint = s(if bad.contains(&true) {
         "Type whole numbers of pixels, 0 or more"
@@ -1569,14 +1596,16 @@ pub fn view(state: &State) -> DisplaysView {
     } else if state.saved.is_none() {
         // Lituus hasn't written its file yet, and nothing changed.
         ("No changes".to_owned(), "faint")
+    } else if let Some(over) = overridden(state) {
+        // The user's config sets these monitors otherwise after Lituus's file (R6-5, R7-3): said
+        // as soon as it's saved, while Hyprland may still have Lituus's settings, which that line
+        // undoes when Hyprland reads its config again; and then not as "older settings".
+        (over, "warn")
     } else if saved && not_loaded {
         // Written, but Hyprland's config doesn't read it (the banner above says so).
         ("Applied; lost when Hyprland restarts".to_owned(), "warn")
     } else if saved {
         ("Everything is applied and saved".to_owned(), "muted")
-    } else if let Some(over) = overridden(state) {
-        // Not older: the user's config sets these monitors again after Lituus's file (R6-5).
-        (over, "warn")
     } else {
         // Changed outside Lituus, or by "Name monitors by description".
         ("The config file has older settings than the monitors now".to_owned(), "warn")
@@ -1608,22 +1637,20 @@ pub fn view(state: &State) -> DisplaysView {
         std::iter::once("Any monitor".to_owned())
             .chain(state.monitors.iter().map(|m| format!("{} · {}", m.name, m.model))),
     );
-    v.workspaces = ModelRc::new(VecModel::from(
-        (1..=WORKSPACES)
-            .map(|n| {
-                let w = state.ws_edit.iter().find(|w| w.workspace == n.to_string());
-                WorkspaceRow {
-                    name: s(n.to_string()),
-                    monitor: w
-                        .and_then(|w| state.monitors.iter().position(|m| m.selector(&state.monitors) == w.monitor))
-                        .map_or(0, |p| p as i32 + 1),
-                    bound: w.is_some(),
-                    default: w.is_some_and(|w| w.default),
-                    persistent: w.is_some_and(|w| w.persistent),
-                }
-            })
-            .collect::<Vec<_>>(),
-    ));
+    rows.workspaces = (1..=WORKSPACES)
+        .map(|n| {
+            let w = state.ws_edit.iter().find(|w| w.workspace == n.to_string());
+            WorkspaceRow {
+                name: s(n.to_string()),
+                monitor: w
+                    .and_then(|w| state.monitors.iter().position(|m| m.selector(&state.monitors) == w.monitor))
+                    .map_or(0, |p| p as i32 + 1),
+                bound: w.is_some(),
+                default: w.is_some_and(|w| w.default),
+                persistent: w.is_some_and(|w| w.persistent),
+            }
+        })
+        .collect::<Vec<_>>();
     // Profiles.
     if let Some(e) = &state.store_error {
         let path = shorten_home(&state.store_path.clone().unwrap_or_else(profiles::path).display().to_string());
@@ -1632,28 +1659,26 @@ pub fn view(state: &State) -> DisplaysView {
     }
     let active = state.store.active(&state.live);
     v.switch_hotplug = options.hotplug;
-    v.profiles = ModelRc::new(VecModel::from(
-        state
-            .store
-            .profiles
-            .iter()
-            .enumerate()
-            .map(|(k, p)| {
-                let (auto, exec) = options.profile(p);
-                ProfileRow {
-                    name: s(&p.name),
-                    summary: s(p.summary()),
-                    active: active == Some(k),
-                    auto,
-                    exec_hint: s(if exec != p.exec { "Not applied yet" } else { "" }),
-                    exec: s(exec),
-                }
-            })
-            .collect::<Vec<_>>(),
-    ));
+    rows.profiles = state
+        .store
+        .profiles
+        .iter()
+        .enumerate()
+        .map(|(k, p)| {
+            let (auto, exec) = options.profile(p);
+            ProfileRow {
+                name: s(&p.name),
+                summary: s(p.summary()),
+                active: active == Some(k),
+                auto,
+                exec_hint: s(if exec != p.exec { "Not applied yet" } else { "" }),
+                exec: s(exec),
+            }
+        })
+        .collect::<Vec<_>>();
     v.profile = s(active.map(|k| state.store.profiles[k].name.clone()).unwrap_or_default());
     v.config_text = s(state.text(&state.edit));
-    v
+    (v, rows)
 }
 
 /// Why a scale can't be used at w × h.
@@ -1687,46 +1712,53 @@ thread_local! {
     /// layout mid-drag, and the drop would land somewhere else. The same for the workspace and
     /// profile rows and the reserved area, whose fields would lose the focus and what's being
     /// typed in them.
-    static LAYOUT: Rc<VecModel<LayoutMonitor>> = Rc::new(VecModel::default());
-    static WORKSPACE_ROWS: Rc<VecModel<WorkspaceRow>> = Rc::new(VecModel::default());
-    static PROFILE_ROWS: Rc<VecModel<ProfileRow>> = Rc::new(VecModel::default());
-    static RESERVED: Rc<VecModel<SharedString>> = Rc::new(VecModel::default());
+    static LAYOUT: rows::List<LayoutMonitor> = rows::List::default();
+    static WORKSPACE_ROWS: rows::List<WorkspaceRow> = rows::List::default();
+    static PROFILE_ROWS: rows::List<ProfileRow> = rows::List::default();
+    static RESERVED: rows::List<SharedString> = rows::List::default();
 }
 
-/// `rows` in `model`, changing only the rows that differ.
-fn kept<T: Clone + PartialEq + 'static>(model: &Rc<VecModel<T>>, rows: &ModelRc<T>) -> ModelRc<T> {
-    let rows: Vec<T> = rows.iter().collect();
-    if model.row_count() == rows.len() {
-        for (i, row) in rows.into_iter().enumerate() {
-            if model.row_data(i).as_ref() != Some(&row) {
-                model.set_row_data(i, row);
-            }
-        }
-    } else {
-        model.set_vec(rows);
-    }
-    ModelRc::from(model.clone())
+/// The page's lists (`rows`), apart from its view.
+#[derive(Debug, Default)]
+pub struct Rows {
+    pub monitors: Vec<LayoutMonitor>,
+    pub workspaces: Vec<WorkspaceRow>,
+    pub profiles: Vec<ProfileRow>,
+    /// The selected monitor's reserved area's four fields.
+    pub reserved: Vec<SharedString>,
+}
+
+/// Binds the page's lists, once.
+pub fn bind_rows(window: &MainWindow) {
+    let g = slint::ComponentHandle::global::<DisplaysRows>(window);
+    LAYOUT.with(|l| g.set_monitors(rows::model(l)));
+    WORKSPACE_ROWS.with(|l| g.set_workspaces(rows::model(l)));
+    PROFILE_ROWS.with(|l| g.set_profiles(rows::model(l)));
+    RESERVED.with(|l| g.set_reserved(rows::model(l)));
 }
 
 pub fn render(window: &MainWindow, state: &State) {
-    let mut v = view(state);
-    v.monitors = LAYOUT.with(|model| kept(model, &v.monitors));
-    v.workspaces = WORKSPACE_ROWS.with(|model| kept(model, &v.workspaces));
-    v.profiles = PROFILE_ROWS.with(|model| kept(model, &v.profiles));
-    v.reserved = RESERVED.with(|model| kept(model, &v.reserved));
+    let (v, r) = view(state);
     window.set_displays(v);
+    LAYOUT.with(|l| rows::show(l, r.monitors));
+    WORKSPACE_ROWS.with(|l| rows::show(l, r.workspaces));
+    PROFILE_ROWS.with(|l| rows::show(l, r.profiles));
+    RESERVED.with(|l| rows::show(l, r.reserved));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use slint::Model;
+    use std::rc::Rc;
 
     fn state() -> State {
         let monitors: Vec<Monitor> =
             serde_json::from_str(include_str!("../../hypr/tests/fixtures/monitors.json")).unwrap();
         // Not the real displays.toml or Hyprland config.
         let mut st = State { store_read: true, hypr_dir: Some("/nonexistent".into()), ..State::default() };
-        loaded(&mut st, Ok((Hyprland::at("/nonexistent"), true, monitors)));
+        let read = read_in(&st, true, monitors);
+        loaded(&mut st, Ok(read));
         st
     }
 
@@ -1747,13 +1779,21 @@ mod tests {
         std::fs::write(dir.join("hyprland.lua"), "require(\"lituus\")\n").unwrap();
         let mut st =
             State { hypr_dir: Some(dir.clone()), store_path: Some(dir.join("displays.toml")), ..State::default() };
-        loaded(&mut st, Ok((Hyprland::at("/nonexistent"), true, fixture())));
+        let read = read_in(&st, true, fixture());
+        loaded(&mut st, Ok(read));
         (st, dir)
+    }
+
+    /// Hyprland's `monitors`, with the config in the state's folder.
+    fn read_in(st: &State, lua: bool, monitors: Vec<Monitor>) -> Read {
+        let dir = st.hypr_dir.clone().unwrap_or_else(|| "/nonexistent".into());
+        Read::with_config(Hyprland::at("/nonexistent"), &dir, lua, monitors)
     }
 
     /// Hyprland's monitors read again.
     fn reread(st: &mut State, monitors: &[Monitor]) {
-        loaded(st, Ok((Hyprland::at("/nonexistent"), true, monitors.to_vec())));
+        let read = read_in(st, true, monitors.to_vec());
+        loaded(st, Ok(read));
     }
 
     /// A displays.toml Lituus can't read (a typo, or not UTF-8) isn't replaced by an empty one:
@@ -1774,7 +1814,8 @@ mod tests {
             std::fs::write(dir.join("displays.toml"), &broken).unwrap();
             let mut st =
                 State { hypr_dir: Some(dir.clone()), store_path: Some(dir.join("displays.toml")), ..State::default() };
-            loaded(&mut st, Ok((Hyprland::at("/nonexistent"), true, fixture())));
+            let read = read_in(&st, true, fixture());
+            loaded(&mut st, Ok(read));
             let w = weak();
             act(&w, &mut st, "profile-save", "Couch", 0.0);
             act(&w, &mut st, "select", "3", 0.0);
@@ -1785,10 +1826,10 @@ mod tests {
             assert_eq!(std::fs::read(dir.join("displays.toml")).unwrap(), broken, "{name}: the file was replaced");
             // Lituus's own file is written all the same.
             assert!(std::fs::read_to_string(dir.join("lituus.lua")).unwrap().contains("hl.monitor"));
-            let v = view(&st);
+            let (v, rows) = view(&st);
             assert!(v.status.starts_with("Couldn't read displays.toml ("), "{name}: {}", v.status);
             assert!(v.store_error.contains("saves no profiles until it's fixed"), "{name}: {}", v.store_error);
-            assert_eq!(v.profiles.row_count(), 0);
+            assert_eq!(rows.profiles.len(), 0);
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }
@@ -1804,7 +1845,7 @@ mod tests {
         std::fs::write(dir.join("displays.toml"), "[[profile]]\nname = \"Desk\"\n").unwrap();
         reread(&mut st, &fixture());
         assert_eq!((st.store_error.as_deref(), st.store.profiles.len()), (None, 1));
-        assert_eq!(view(&st).store_error, "");
+        assert_eq!(view(&st).0.store_error, "");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1813,13 +1854,13 @@ mod tests {
         let st = state();
         let ports: Vec<String> = st.monitors.iter().map(|m| m.name.clone()).collect();
         assert_eq!(ports, ["DP-3", "HDMI-A-3", "DP-5", "DP-4"]);
-        let v = view(&st);
+        let (v, rows) = view(&st);
         assert_eq!(v.state, "list");
         assert_eq!(v.sub, "4 monitors");
         assert_eq!((v.bounds_w, v.bounds_h), (7680.0, 2880.0));
-        assert_eq!(v.monitors.row_data(2).unwrap().sub, "3840 × 2160 · 240 Hz");
+        assert_eq!(rows.monitors[2].sub, "3840 × 2160 · 240 Hz");
         // 239.76 Hz, rounded on the layout.
-        assert_eq!(v.monitors.row_data(0).unwrap().sub, "2560 × 1440 · 240 Hz");
+        assert_eq!(rows.monitors[0].sub, "2560 × 1440 · 240 Hz");
     }
 
     /// A small tile's text shrinks with it, the port elides instead of running past the edge,
@@ -1830,6 +1871,7 @@ mod tests {
         use slint::{ComponentHandle, LogicalSize};
         i_slint_backend_testing::init_no_event_loop();
         let window = crate::MainWindow::new().unwrap();
+        bind_rows(&window);
         window.window().set_size(LogicalSize::new(1040.0, 600.0));
         window.set_page("displays".into());
         // One monitor far off to the right, so that the layout draws them all small.
@@ -1837,10 +1879,9 @@ mod tests {
         monitors.iter_mut().find(|m| m.name == "DP-4").unwrap().x += 14000;
         let mut st = state();
         reread(&mut st, &monitors);
-        window.set_displays(view(&st));
+        render(&window, &st);
         window.show().unwrap();
-        let v = view(&st);
-        for m in v.monitors.iter() {
+        for m in view(&st).1.monitors.iter() {
             let label = format!("{}, {}, {}", m.port, m.name, m.sub);
             let tile = ElementHandle::find_by_accessible_label(&window, &label).next().unwrap();
             let (t, ts) = (tile.absolute_position(), tile.size());
@@ -1872,18 +1913,18 @@ mod tests {
         let mut st = state();
         let w = weak();
         act(&w, &mut st, "select", "2", 0.0);
-        assert_eq!(view(&st).sel_title, "Samsung Odyssey G81SF");
+        assert_eq!(view(&st).0.sel_title, "Samsung Odyssey G81SF");
         // 160 %, the next scale up that 3840 × 2160 divides into whole pixels.
         act(&w, &mut st, "scale", "5", 0.0);
         assert!((st.edit[2].scale - 1.6).abs() < 1e-9);
-        let v = view(&st);
+        let v = view(&st).0;
         assert!(v.can_apply && v.can_revert);
         assert_eq!(v.status, "1 change not applied");
         assert_eq!(v.scale_hint, "Looks like 2400 × 1350 · not applied yet");
         // 133 % makes the G8 bigger than the gap to DP-4.
         act(&w, &mut st, "scale", "3", 0.0);
         assert!((st.edit[2].scale - 4.0 / 3.0).abs() < 1e-9);
-        assert!(view(&st).status.contains("overlap"));
+        assert!(view(&st).0.status.contains("overlap"));
         act(&w, &mut st, "revert", "", 0.0);
         assert_eq!(st.edit, st.live);
     }
@@ -1895,7 +1936,7 @@ mod tests {
         let mut st = state();
         let w = weak();
         act(&w, &mut st, "select", "2", 0.0);
-        let v = view(&st);
+        let v = view(&st).0;
         let scales: Vec<String> = v.scales.iter().map(|s| s.to_string()).collect();
         assert_eq!(scales, ["100 %", "120 %", "125 %", "133 %", "150 %", "160 %", "167 %", "200 %", "Other…"]);
         assert_eq!(v.scale_details.row_data(3).unwrap(), "Looks like 2880 × 1620");
@@ -1904,33 +1945,33 @@ mod tests {
 
         // "Other…" shows the field with the scale in use; an odd scale Hyprland takes goes in.
         act(&w, &mut st, "scale", "8", 0.0);
-        let v = view(&st);
+        let v = view(&st).0;
         assert_eq!((v.scale, v.scale_other, v.scale_text.as_str()), (8, true, "1.5"));
         act(&w, &mut st, "scale-text", "1.875", 0.0);
         assert!((st.edit[2].scale - 1.875).abs() < 1e-9);
-        assert_eq!(view(&st).scale_hint, "Looks like 2048 × 1152 · not applied yet");
+        assert_eq!(view(&st).0.scale_hint, "Looks like 2048 × 1152 · not applied yet");
         // As a percentage too, and to the exact scale.
         act(&w, &mut st, "scale-text", "133.3 %", 0.0);
         assert!((st.edit[2].scale - 4.0 / 3.0).abs() < 1e-9);
-        assert_eq!(view(&st).scale, 8, "still under Other… while it's chosen");
+        assert_eq!(view(&st).0.scale, 8, "still under Other… while it's chosen");
 
         // One it doesn't take stays in the field, marked, and the monitor keeps its scale.
         act(&w, &mut st, "scale-text", "1.3", 0.0);
-        let v = view(&st);
+        let v = view(&st).0;
         assert!((st.edit[2].scale - 4.0 / 3.0).abs() < 1e-9);
         assert_eq!(v.scale_text, "1.3");
         assert!(!v.scale_valid);
         assert_eq!(v.scale_hint, "Hyprland can't use 1.3 at 3840 × 2160; 1.333 is the nearest");
         act(&w, &mut st, "scale-text", "big", 0.0);
-        assert_eq!(view(&st).scale_hint, "Type a scale, such as 1.25 or 125 %");
+        assert_eq!(view(&st).0.scale_hint, "Type a scale, such as 1.25 or 125 %");
         // Picking from the list again forgets it.
         act(&w, &mut st, "scale", "0", 0.0);
-        let v = view(&st);
+        let v = view(&st).0;
         assert_eq!((v.scale, v.scale_other, v.scale_valid), (0, false, true));
         assert_eq!(st.edit[2].scale, 1.0);
         // An odd scale in use shows as Other… by itself.
         st.edit[2].scale = 1.875;
-        assert_eq!((view(&st).scale, view(&st).scale_other), (8, true));
+        assert_eq!((view(&st).0.scale, view(&st).0.scale_other), (8, true));
     }
 
     /// Text that isn't a number stays in its field, marked, and changes nothing; the next
@@ -1941,31 +1982,31 @@ mod tests {
         let w = weak();
         act(&w, &mut st, "select", "3", 0.0);
         act(&w, &mut st, "x", "65oo", 0.0);
-        let v = view(&st);
+        let v = view(&st).0;
         assert_eq!((v.x_text.as_str(), v.x_bad, v.y_bad), ("65oo", true, false));
         assert_eq!(v.position_hint, "Type whole numbers of layout pixels");
         assert_eq!(st.edit, st.live);
         assert_eq!(v.status, "No changes");
         act(&w, &mut st, "x", " 6400 ", 0.0);
-        let v = view(&st);
+        let v = view(&st).0;
         assert_eq!((v.x_text.as_str(), v.x_bad), ("6400", false));
         assert_eq!(v.position_hint, "Not applied yet");
 
         act(&w, &mut st, "reserved", "2:-4", 0.0);
-        let v = view(&st);
-        assert_eq!(v.reserved.row_data(2).unwrap(), "-4");
+        let (v, rows) = view(&st);
+        assert_eq!(rows.reserved[2], "-4");
         assert_eq!(v.reserved_bad.row_data(2), Some(true));
         assert_eq!(v.reserved_hint, "Type whole numbers of pixels, 0 or more");
         act(&w, &mut st, "reserved", "2:40", 0.0);
         assert_eq!(st.edit[3].reserved, [0, 0, 40, 0]);
-        assert_eq!(view(&st).reserved_hint, "Not applied yet");
+        assert_eq!(view(&st).0.reserved_hint, "Not applied yet");
         // Another monitor, or Revert, forgets the text.
         act(&w, &mut st, "x", "x", 0.0);
         act(&w, &mut st, "select", "2", 0.0);
         act(&w, &mut st, "select", "3", 0.0);
-        assert!(!view(&st).x_bad);
+        assert!(!view(&st).0.x_bad);
         act(&w, &mut st, "revert", "", 0.0);
-        assert_eq!(view(&st).position_hint, "");
+        assert_eq!(view(&st).0.position_hint, "");
     }
 
     #[test]
@@ -1974,13 +2015,13 @@ mod tests {
         let w = weak();
         // A scale that isn't valid (from a profile, say).
         st.edit[3].scale = 1.3;
-        assert!(view(&st).status.contains("can't use scale 1.3"));
-        assert!(!view(&st).can_apply);
+        assert!(view(&st).0.status.contains("can't use scale 1.3"));
+        assert!(!view(&st).0.can_apply);
         act(&w, &mut st, "revert", "", 0.0);
         // DP-4 moved onto the G8.
         act(&w, &mut st, "select", "3", 0.0);
         act(&w, &mut st, "x", "4000", 0.0);
-        assert!(view(&st).status.contains("overlap"), "{}", view(&st).status);
+        assert!(view(&st).0.status.contains("overlap"), "{}", view(&st).0.status);
     }
 
     // The fixture's monitors, all 2560 × 1440 in layout pixels: DP-3 at 1218, 2393, HDMI-A-3 at
@@ -2034,7 +2075,7 @@ mod tests {
         // DP-4 dropped 538 px into the G8: it goes back against its right edge, at the same height.
         drop(&mut st, 3, 5800.0, 2300.0);
         assert_eq!((st.edit[3].x, st.edit[3].y), (6338, 2300));
-        assert!(!view(&st).status.contains("overlap"));
+        assert!(!view(&st).0.status.contains("overlap"));
         // Dropped onto DP-3 and the G8 at once, nearest their bottom edges: under them.
         drop(&mut st, 3, 2400.0, 3300.0);
         assert_eq!((st.edit[3].x, st.edit[3].y), (2400, 3833));
@@ -2075,9 +2116,9 @@ mod tests {
         use slint::platform::{PointerEventButton, WindowEvent};
         use slint::{ComponentHandle, LogicalPosition, LogicalSize};
         use std::cell::RefCell;
-        use std::rc::Rc;
         i_slint_backend_testing::init_no_event_loop();
         let window = crate::MainWindow::new().unwrap();
+        bind_rows(&window);
         window.window().set_size(LogicalSize::new(1200.0, 760.0));
         window.set_page("displays".into());
         let st = state();
@@ -2100,7 +2141,7 @@ mod tests {
         let c = calls.clone();
         window.on_displays_act(move |verb, arg, _| c.borrow_mut().push(format!("{verb} {arg}")));
 
-        let m = view(&st).monitors.row_data(3).unwrap();
+        let m = view(&st).1.monitors[3].clone();
         let label = format!("{}, {}, {}", m.port, m.name, m.sub);
         let tile = || ElementHandle::find_by_accessible_label(&window, &label).next().unwrap();
         let (start, size) = (tile().absolute_position(), tile().size());
@@ -2148,9 +2189,9 @@ mod tests {
         use slint::platform::{Key, PointerEventButton, WindowEvent};
         use slint::{ComponentHandle, LogicalPosition, LogicalSize, SharedString};
         use std::cell::RefCell;
-        use std::rc::Rc;
         i_slint_backend_testing::init_no_event_loop();
         let window = crate::MainWindow::new().unwrap();
+        bind_rows(&window);
         window.window().set_size(LogicalSize::new(1200.0, 760.0));
         window.set_page("displays".into());
         render(&window, &state());
@@ -2238,10 +2279,10 @@ mod tests {
         let defaults: Vec<(&str, bool)> = st.ws_edit.iter().map(|w| (w.workspace.as_str(), w.default)).collect();
         assert_eq!(defaults, [("1", false), ("2", true)]);
         assert!(st.ws_edit.iter().all(|w| w.monitor == g8));
-        let v = view(&st);
+        let (v, rows) = view(&st);
         assert_eq!(v.status, "2 changes not applied");
         assert!(v.can_apply);
-        assert_eq!(v.monitors.row_data(2).unwrap().workspaces, "1  2★");
+        assert_eq!(rows.monitors[2].workspaces, "1  2★");
         act(&w, &mut st, "ws-monitor", "0", 0.0);
         assert_eq!(st.ws_edit.len(), 1);
     }
@@ -2304,7 +2345,7 @@ mod tests {
     #[test]
     fn nothing_to_save_before_lituus_wrote_its_file() {
         let (st, dir) = state_in("first");
-        let v = view(&st);
+        let v = view(&st).0;
         assert_eq!(v.status, "No changes");
         assert!(!v.can_save && !v.can_apply && !v.can_revert);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2343,7 +2384,7 @@ mod tests {
         let mut moved = fixture();
         moved[1].scale = 2.0;
         reread(&mut st, &moved);
-        let v = view(&st);
+        let v = view(&st).0;
         assert_eq!(
             v.status,
             "A later line in your config overrides this: monitors.lua, line 1 sets DP-5 again after Lituus's file"
@@ -2352,9 +2393,78 @@ mod tests {
         // Loaded before Lituus's file, it doesn't win: Lituus's file is older after all.
         std::fs::write(dir.join("hyprland.lua"), "require(\"monitors\")\nrequire(\"lituus\")\n").unwrap();
         reread(&mut st, &moved);
-        let v = view(&st);
+        let v = view(&st).0;
         assert_eq!(v.status, "The config file has older settings than the monitors now");
         assert!(v.can_save);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The user's config is read with the monitors, on the refresh thread (R7-7): the page takes
+    /// what that read found, and doesn't read the whole config again on the window's thread.
+    #[test]
+    fn the_config_is_read_with_the_monitors() {
+        let (mut st, dir) = state_in("around");
+        let read = read_in(&st, true, fixture());
+        assert!(read.around.loaded);
+        // Changed after the read: the page goes by the read, until the next one.
+        std::fs::write(dir.join("hyprland.lua"), "").unwrap();
+        loaded(&mut st, Ok(read));
+        assert!(st.loaded);
+        reread(&mut st, &fixture());
+        assert!(!st.loaded);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A later monitor rule is named as soon as the change it undoes is kept, not only once it
+    /// has won (when Hyprland reads its config again, and the change is gone): "Everything is
+    /// applied and saved" was the wrong thing to say then (R7-3).
+    #[test]
+    fn a_later_rule_is_named_right_after_keep() {
+        let (mut st, dir) = state_in("later-keep");
+        std::fs::write(dir.join("hyprland.lua"), "require(\"lituus\")\nrequire(\"monitors\")\n").unwrap();
+        std::fs::write(
+            dir.join("monitors.lua"),
+            "hl.monitor({ output = \"desc:Samsung Electric Company Odyssey G81SF\", mode = \"preferred\", scale = 2 })\n",
+        )
+        .unwrap();
+        reread(&mut st, &fixture());
+        let w = weak();
+        let dp5 = st.monitors.iter().position(|m| m.name == "DP-5").unwrap();
+        act(&w, &mut st, "select", &dp5.to_string(), 0.0);
+        act(&w, &mut st, "rate", "1", 0.0);
+        act(&w, &mut st, "apply", "", 0.0);
+        act(&w, &mut st, "keep", "", 0.0);
+        let mut applied = fixture();
+        applied.iter_mut().find(|m| m.name == "DP-5").unwrap().refresh_rate = 144.0;
+        reread(&mut st, &applied);
+        assert_eq!(
+            view(&st).0.status,
+            "A later line in your config overrides this: monitors.lua, line 1 sets DP-5 again after Lituus's file"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A later rule that sets a monitor as Lituus's file does changes nothing, so it isn't named:
+    /// with Lua it's merged into Lituus's rule, and only the fields it gives count (R7-3).
+    #[test]
+    fn a_later_rule_that_agrees_isnt_named() {
+        let (mut st, dir) = state_in("later-agrees");
+        act(&weak(), &mut st, "save", "", 0.0);
+        std::fs::write(dir.join("hyprland.lua"), "require(\"lituus\")\nrequire(\"monitors\")\n").unwrap();
+        let later = |rule: &str| {
+            std::fs::write(dir.join("monitors.lua"), format!("hl.monitor({{ output = \"DP-5\", {rule} }})\n")).unwrap();
+        };
+        for same in ["scale = 1.50", "scale = \"1.5\", vrr = 1", "sdr_min_luminance = 0.005"] {
+            later(same);
+            reread(&mut st, &fixture());
+            assert_eq!(view(&st).0.status, "Everything is applied and saved", "{same}");
+        }
+        later("scale = 2");
+        reread(&mut st, &fixture());
+        assert_eq!(
+            view(&st).0.status,
+            "A later line in your config overrides this: monitors.lua, line 1 sets DP-5 again after Lituus's file"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2363,11 +2473,11 @@ mod tests {
         let (mut st, dir) = state_in("older");
         std::fs::write(dir.join("lituus.lua"), "-- Written by Lituus (Displays).\n").unwrap();
         reread(&mut st, &fixture());
-        let v = view(&st);
+        let v = view(&st).0;
         assert_eq!(v.status, "The config file has older settings than the monitors now");
         assert!(v.can_save);
         act(&weak(), &mut st, "save", "", 0.0);
-        let v = view(&st);
+        let v = view(&st).0;
         assert_eq!(v.status, "Everything is applied and saved");
         assert!(!v.can_save);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2475,7 +2585,7 @@ mod tests {
         act(&w, &mut st, "select", "3", 0.0);
         act(&w, &mut st, "rate", "0", 0.0);
         act(&w, &mut st, "vrr", "2", 0.0);
-        assert_eq!(view(&st).status, "1 change not applied");
+        assert_eq!(view(&st).0.status, "1 change not applied");
         act(&w, &mut st, "apply", "", 0.0);
         assert!(st.keep_pending());
         // Hyprland reports the mode it listed as 239.76 Hz as 239.757, and not the VRR setting.
@@ -2484,7 +2594,7 @@ mod tests {
         reread(&mut st, &after);
         act(&w, &mut st, "keep", "", 0.0);
         reread(&mut st, &after);
-        let v = view(&st);
+        let v = view(&st).0;
         assert_eq!(v.status, "Everything is applied and saved");
         assert!(!v.can_apply && !v.can_save);
         assert_eq!(st.live[3].vrr, Some(1));
@@ -2492,7 +2602,7 @@ mod tests {
         let mut again = State { hypr_dir: st.hypr_dir.clone(), store_path: st.store_path.clone(), ..State::default() };
         reread(&mut again, &after);
         assert_eq!(again.live[3].vrr, Some(1));
-        assert_eq!(view(&again).status, "Everything is applied and saved");
+        assert_eq!(view(&again).0.status, "Everything is applied and saved");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2511,11 +2621,11 @@ mod tests {
         assert!(text.contains(r#"output = "desc:Samsung Electric Company Odyssey G61SH HNAL600836""#), "{text}");
         assert!(text.contains(r#"mirror = "desc:Samsung Electric Company Odyssey G61SH HNAL600836""#), "{text}");
         assert!(text.contains(r#"monitor = "desc:Samsung Electric Company Odyssey G81SF HNAY500052""#), "{text}");
-        assert_eq!(view(&st).status, "Everything is applied and saved");
+        assert_eq!(view(&st).0.status, "Everything is applied and saved");
 
         // It waits for Apply, like everything on the page.
         act(&w, &mut st, "name-by-description", "", 0.0);
-        let v = view(&st);
+        let v = view(&st).0;
         assert!(!v.by_description);
         assert_eq!(v.status, "1 change not applied");
         assert!(st.text(&st.edit).contains("desc:"));
@@ -2528,7 +2638,7 @@ mod tests {
         assert!(text.contains(r#"hl.workspace_rule({ workspace = "1", monitor = "DP-5" })"#), "{text}");
         assert!(text.contains("-- Profile: Desk"), "{text}");
         assert_eq!(std::fs::read_to_string(dir.join("lituus.lua")).unwrap(), text);
-        assert_eq!(view(&st).status, "Everything is applied and saved");
+        assert_eq!(view(&st).0.status, "Everything is applied and saved");
         // Profiles still match the monitors, and the setting is remembered.
         let connected: Vec<String> = st.monitors.iter().map(|m| m.selector(&st.monitors)).collect();
         assert_eq!(st.store.matching(&connected).map(|p| p.name.as_str()), Some("Desk"));
@@ -2549,9 +2659,9 @@ mod tests {
         act(&w, &mut st, "switch-hotplug", "", 0.0);
         act(&w, &mut st, "profile-auto", "0", 0.0);
         act(&w, &mut st, "profile-exec", "0:pkill -SIGUSR2 waybar", 0.0);
-        let v = view(&st);
+        let (v, rows) = view(&st);
         assert!(!v.switch_hotplug);
-        let row = v.profiles.row_data(0).unwrap();
+        let row = rows.profiles[0].clone();
         assert!(!row.auto);
         assert_eq!((row.exec.as_str(), row.exec_hint.as_str()), ("pkill -SIGUSR2 waybar", "Not applied yet"));
         assert_eq!(v.status, "2 changes not applied");
@@ -2560,8 +2670,8 @@ mod tests {
         let saved = profiles::load(&dir.join("displays.toml")).unwrap();
         assert!(saved.switch_on_hotplug && saved.profiles[0].auto && saved.profiles[0].exec.is_empty());
         act(&w, &mut st, "revert", "", 0.0);
-        assert!(view(&st).switch_hotplug);
-        assert!(view(&st).profiles.row_data(0).unwrap().auto);
+        assert!(view(&st).0.switch_hotplug);
+        assert!(view(&st).1.profiles[0].auto);
 
         // Applied: saved, with no Keep to wait for.
         act(&w, &mut st, "switch-hotplug", "", 0.0);
@@ -2571,9 +2681,9 @@ mod tests {
         let saved = profiles::load(&dir.join("displays.toml")).unwrap();
         assert!(!saved.switch_on_hotplug);
         assert_eq!(saved.profiles[0].exec, "notify-send Desk");
-        let v = view(&st);
+        let (v, rows) = view(&st);
         assert_eq!(v.status, "Everything is applied and saved");
-        assert_eq!(v.profiles.row_data(0).unwrap().exec_hint, "");
+        assert_eq!(rows.profiles[0].exec_hint, "");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2590,14 +2700,15 @@ mod tests {
             let input = lituus_hypr::InputSettings::default().file(lua);
             let old = format!("{comment} Written by Lituus (Displays).\n");
             std::fs::write(file.path(), format!("{comment} Mine.\n\n{old}\n{input}")).unwrap();
-            loaded(&mut st, Ok((Hyprland::at("/nonexistent"), lua, fixture())));
+            let read = read_in(&st, lua, fixture());
+            loaded(&mut st, Ok(read));
             assert_eq!(st.saved.as_deref(), Some(old.as_str()));
-            assert_eq!(view(&st).status, "The config file has older settings than the monitors now");
+            assert_eq!(view(&st).0.status, "The config file has older settings than the monitors now");
             act(&weak(), &mut st, "save", "", 0.0);
             let text = st.text(&st.live);
             assert!(text.contains(if lua { "hl.monitor(" } else { "monitor = " }), "{text}");
             assert_eq!(file.read().unwrap(), format!("{comment} Mine.\n\n{text}\n{input}"));
-            assert_eq!(view(&st).status, "Everything is applied and saved");
+            assert_eq!(view(&st).0.status, "Everything is applied and saved");
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }
@@ -2610,7 +2721,7 @@ mod tests {
         let file = ConfigFile::new(&dir, true);
         file.write_section("Input", &lituus_hypr::InputSettings::default().file(true)).unwrap();
         reread(&mut st, &fixture());
-        let v = view(&st);
+        let v = view(&st).0;
         assert_eq!(v.status, "Everything is applied and saved");
         assert!(!v.can_save);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2656,7 +2767,7 @@ mod tests {
         assert_eq!(file.read_section(SECTION), None);
         assert_eq!(file.read_section("Input").as_deref(), Some(input.as_str()));
         assert_eq!(std::fs::read_to_string(dir.join("lituus.conf")).unwrap(), conf);
-        assert!(crate::setup::left_in_conf(&dir, SECTION));
+        assert!(lituus_hypr::parts::left_in_conf(&dir, SECTION));
         // With nothing left in lituus.conf, it's written as before.
         std::fs::remove_file(dir.join("lituus.conf")).unwrap();
         reread(&mut st, &moved);
@@ -2672,7 +2783,7 @@ mod tests {
         std::fs::remove_file(dir.join("hyprland.lua")).unwrap();
         act(&weak(), &mut st, "save", "", 0.0);
         reread(&mut st, &fixture());
-        let v = view(&st);
+        let v = view(&st).0;
         assert!(v.not_loaded);
         assert_eq!(v.status, "Applied; lost when Hyprland restarts");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2687,7 +2798,8 @@ mod tests {
         monitors[1].description = monitors[0].description.clone();
         monitors[1].serial = monitors[0].serial.clone();
         let mut st = State { store_read: true, hypr_dir: Some("/nonexistent".into()), ..State::default() };
-        loaded(&mut st, Ok((Hyprland::at("/nonexistent"), true, monitors)));
+        let read = read_in(&st, true, monitors);
+        loaded(&mut st, Ok(read));
         let named = st.named_rules(&st.live);
         assert_ne!(named[0].output, named[1].output, "both rules name the same monitor");
         st.store.name_by_description = false;
@@ -2726,7 +2838,7 @@ mod tests {
         reread(&mut st, &off);
         assert_eq!(rule("HNAL600234"), "", "{}", file());
         assert!(rule("HNAY500052").contains("vrr = 1"), "{}", file());
-        assert_eq!(view(&st).status, "Everything is applied and saved");
+        assert_eq!(view(&st).0.status, "Everything is applied and saved");
 
         // DP-3 switched off in Lituus: saved off.
         select(&mut st, "DP-3");
@@ -2773,7 +2885,7 @@ mod tests {
         let mut after = fixture();
         after[2].refresh_rate = 239.757;
         reread(&mut st, &after);
-        assert_eq!(view(&st).status, "Everything is applied and saved");
+        assert_eq!(view(&st).0.status, "Everything is applied and saved");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2817,7 +2929,7 @@ mod tests {
         assert!(!st.keep_pending());
         let file = std::fs::read_to_string(dir.join("lituus.lua")).unwrap();
         assert!(!file.contains("workspace = \"3\""), "{file}");
-        assert_eq!(view(&st).status, "Everything is applied and saved");
+        assert_eq!(view(&st).0.status, "Everything is applied and saved");
         // Not loaded by the config: nothing reads it, and the page says so.
         std::fs::remove_file(dir.join("hyprland.lua")).unwrap();
         reread(&mut st, &fixture());
@@ -2827,7 +2939,7 @@ mod tests {
         act(&w, &mut st, "ws-monitor", "2", 0.0);
         act(&w, &mut st, "apply", "", 0.0);
         assert!(!st.keep_pending());
-        assert_eq!(view(&st).status, "Saved; the workspaces change when Hyprland reads Lituus's file again");
+        assert_eq!(view(&st).0.status, "Saved; the workspaces change when Hyprland reads Lituus's file again");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2836,7 +2948,8 @@ mod tests {
     fn hyprlang_keeps_the_reserved_area() {
         let (mut st, dir) = state_in("reserved-conf");
         std::fs::write(dir.join("hyprland.conf"), format!("source = {}\n", dir.join("lituus.conf").display())).unwrap();
-        loaded(&mut st, Ok((Hyprland::at("/nonexistent"), false, fixture())));
+        let read = read_in(&st, false, fixture());
+        loaded(&mut st, Ok(read));
         let w = weak();
         act(&w, &mut st, "select", "3", 0.0);
         act(&w, &mut st, "reserved", "0:40", 0.0);
@@ -2845,7 +2958,8 @@ mod tests {
         let file = std::fs::read_to_string(dir.join("lituus.conf")).unwrap();
         assert!(file.contains(", addreserved, 40, 0, 0, 0\n"), "{file}");
         let mut again = State { hypr_dir: st.hypr_dir.clone(), store_path: st.store_path.clone(), ..State::default() };
-        loaded(&mut again, Ok((Hyprland::at("/nonexistent"), false, fixture())));
+        let read = read_in(&again, false, fixture());
+        loaded(&mut again, Ok(read));
         assert_eq!(again.live[3].reserved, [40, 0, 0, 0]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2869,12 +2983,12 @@ mod tests {
         let mut st = state();
         st.edit[0].mirror = Some(st.edit[2].output.clone());
         st.edit[2].mirror = Some(st.edit[0].output.clone());
-        let v = view(&st);
+        let v = view(&st).0;
         assert_eq!(v.status, "DP-3 mirrors DP-5, which mirrors another monitor, so Apply is off");
         assert!(!v.can_apply);
         st.edit[2].mirror = None;
         st.edit[2].disabled = true;
-        assert_eq!(view(&st).status, "DP-3 mirrors DP-5, which is off, so Apply is off");
+        assert_eq!(view(&st).0.status, "DP-3 mirrors DP-5, which is off, so Apply is off");
     }
 
     /// Every monitor off leaves nothing to see Keep on: Apply stays off, as for an overlap (R8-6).
@@ -2887,12 +3001,12 @@ mod tests {
             act(&w, &mut st, "enabled", "", 0.0);
         }
         assert!(st.edit.iter().all(|r| r.disabled));
-        let v = view(&st);
+        let v = view(&st).0;
         assert!(!v.can_apply);
         assert_eq!(v.status, "Every monitor would be off, so Apply is off");
         // One back on: Apply again.
         act(&w, &mut st, "enabled", "", 0.0);
-        assert!(view(&st).can_apply);
+        assert!(view(&st).0.can_apply);
     }
 
     /// Saving the layout under a profile's name asks first, as its Update does.
@@ -2917,16 +3031,16 @@ mod tests {
     fn a_good_read_clears_a_failed_ones_error() {
         let mut st = state();
         loaded(&mut st, Err(lituus_hypr::Error::Refused("no answer".into())));
-        assert_eq!(view(&st).status, "no answer");
+        assert_eq!(view(&st).0.status, "no answer");
         reread(&mut st, &fixture());
-        assert_eq!(view(&st).status, "No changes");
+        assert_eq!(view(&st).0.status, "No changes");
     }
 
     #[test]
     fn no_hyprland() {
         let mut st = State { store_read: true, ..State::default() };
         loaded(&mut st, Err(lituus_hypr::Error::NotRunning));
-        assert_eq!(view(&st).state, "not-running");
+        assert_eq!(view(&st).0.state, "not-running");
         assert_eq!(status(&st), "Not running");
     }
 }

@@ -122,17 +122,37 @@ main() {
       fi
       ;;
     *)
+      # Hyprland is started by the login, and its keybinds run `lituus` with the PATH it got
+      # then: the line goes in the file a login reads, not the one each terminal reads (.bashrc,
+      # .zshrc). The full path works with any PATH, so it comes first.
       say ""
-      say "$(short "$bin") isn't on your PATH, so \`lituus\` won't be found by name. To add it:"
+      say "$(short "$bin") isn't on your PATH, so \`lituus\` won't be found by name."
+      say "In keybinds and bars, its full path always works: $(short "$target")"
       case $bin in
         "$HOME"/*) path_bin="\$HOME/${bin#"$HOME"/}" ;;
         *) path_bin=$bin ;;
       esac
       shell=${SHELL:-sh}
       case ${shell##*/} in
-        fish) say "  fish_add_path $(short "$bin")" ;;
-        zsh) say "  echo 'export PATH=\"$path_bin:\$PATH\"' >> ~/.zshrc" ;;
-        *) say "  echo 'export PATH=\"$path_bin:\$PATH\"' >> ~/.bashrc" ;;
+        fish)
+          say "To find it by name in terminals:"
+          say "  fish_add_path $(short "$bin")"
+          ;;
+        *)
+          case ${shell##*/} in
+            zsh) profile=.zprofile ;;
+            bash)
+              # bash reads the first of these that's there, at login.
+              profile=.profile
+              for f in .bash_login .bash_profile; do
+                if [ -e "$HOME/$f" ]; then profile=$f; fi
+              done
+              ;;
+            *) profile=.profile ;;
+          esac
+          say "To find it by name everywhere, add it to the PATH your login sets, then log out and in:"
+          say "  echo 'export PATH=\"$path_bin:\$PATH\"' >> ~/$profile"
+          ;;
       esac
       ;;
   esac

@@ -100,6 +100,13 @@ impl Hyprland {
         self.json("version")
     }
 
+    /// What Hyprland reports wrong in its config since it last read it (`hyprctl configerrors`),
+    /// one error each: `/home/me/.config/hypr/lituus.lua:12: …`. Empty: it read it all.
+    pub fn config_errors(&self) -> Result<Vec<String>, Error> {
+        let lines: Vec<String> = self.json("configerrors")?;
+        Ok(lines.into_iter().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect())
+    }
+
     /// The keyboards and pointers.
     pub fn devices(&self) -> Result<Devices, Error> {
         Ok(Devices::parse(&self.request("j/devices")?)?)
@@ -142,6 +149,22 @@ impl Hyprland {
         ok(self.request(&format!("notify {icon} {millis} 0 {text}"))?)
     }
 
+    /// Hyprland's own process: the first line of the lock file it keeps next to its sockets
+    /// (what `hyprctl instances` reads).
+    pub fn pid(&self) -> Option<u32> {
+        std::fs::read_to_string(self.dir.join("hyprland.lock")).ok()?.lines().next()?.trim().parse().ok()
+    }
+
+    /// A variable as Hyprland was started with it. Hyprland runs every `exec` and bind in its own
+    /// environment, not in the one of the program that wrote the line: a `PATH` set in a shell's
+    /// rc file is in a terminal's Lituus and not in Hyprland started by a display manager. None
+    /// when it can't be told. An `env = …` line in the config changes what Hyprland hands on
+    /// without showing here, so the answer is what Hyprland has at least.
+    pub fn started_with(&self, name: &str) -> Option<std::ffi::OsString> {
+        let environ = std::fs::read(format!("/proc/{}/environ", self.pid()?)).ok()?;
+        env_var(&environ, name)
+    }
+
     /// Calls `event(name, data)` for each event ("monitoradded", "DP-1") until it returns false
     /// or Hyprland goes away.
     pub fn events(&self, mut event: impl FnMut(&str, &str) -> bool) -> Result<(), Error> {
@@ -165,6 +188,16 @@ impl Hyprland {
     }
 }
 
+/// One variable from a process's environment as `/proc/<pid>/environ` has it: `NAME=value`
+/// entries, each ended by a NUL.
+fn env_var(environ: &[u8], name: &str) -> Option<std::ffi::OsString> {
+    use std::os::unix::ffi::OsStringExt;
+    environ.split(|&b| b == 0).find_map(|entry| {
+        let value = entry.strip_prefix(name.as_bytes())?.strip_prefix(b"=")?;
+        Some(std::ffi::OsString::from_vec(value.to_vec()))
+    })
+}
+
 fn ok(answer: String) -> Result<(), Error> {
     if answer.trim() == "ok" { Ok(()) } else { Err(Error::Refused(answer.trim().to_owned())) }
 }
@@ -173,6 +206,31 @@ fn ok(answer: String) -> Result<(), Error> {
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
+
+    /// The PATH Hyprland runs binds with is its own, read from its process (R4-4 of the third
+    /// review): the one named in its lock file, not the first variable that only starts like it.
+    #[test]
+    fn a_variable_as_hyprland_was_started_with_it() {
+        let environ = b"XPATH=/no\0PATHS=/no\0PATH=/usr/local/bin:/usr/bin\0HOME=/home/me\0EMPTY=\0";
+        assert_eq!(env_var(environ, "PATH"), Some("/usr/local/bin:/usr/bin".into()));
+        assert_eq!(env_var(environ, "EMPTY"), Some("".into()));
+        assert_eq!(env_var(environ, "TERM"), None);
+
+        let dir = std::env::temp_dir().join(format!("lituus-hypr-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hypr = Hyprland::at(&dir);
+        assert_eq!(hypr.pid(), None, "no lock file");
+        assert_eq!(hypr.started_with("PATH"), None);
+        // This test's own process stands in for Hyprland.
+        std::fs::write(dir.join("hyprland.lock"), format!("{}\nwayland-1\n", std::process::id())).unwrap();
+        assert_eq!(hypr.pid(), Some(std::process::id()));
+        let environ = std::fs::read("/proc/self/environ").unwrap();
+        assert_eq!(hypr.started_with("PATH"), env_var(&environ, "PATH"));
+        assert!(hypr.started_with("PATH").is_some());
+        std::fs::write(dir.join("hyprland.lock"), "not a number\n").unwrap();
+        assert_eq!(hypr.started_with("PATH"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// A stand-in Hyprland: answers each request with `answer(request)`, and sends `events`.
     fn fake(answer: fn(&str) -> String, events: &'static str) -> (Hyprland, std::thread::JoinHandle<Vec<String>>) {
@@ -199,6 +257,32 @@ mod tests {
             seen
         });
         (Hyprland::at(dir), handle)
+    }
+
+    /// Hyprland's config errors, as 0.57 sends them (`configErrorsRequest`): a JSON list of the
+    /// lines, with one empty line when there's none.
+    #[test]
+    fn config_errors_are_hyprlands_lines() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        let (h, server) = fake(
+            |r| {
+                assert_eq!(r, "j/configerrors");
+                match ASKED.fetch_add(1, Ordering::SeqCst) {
+                    0 => "[\n\t\"\"\n]\n".to_owned(),
+                    1 => "[\n\t\"/hy/p/lituus.lua:1: hl.bind: expected a dispatcher\",\n\t\"require(\\\"lituus\\\"): x\"\n]\n".to_owned(),
+                    _ => "not json".to_owned(),
+                }
+            },
+            "",
+        );
+        assert_eq!(h.config_errors().unwrap(), Vec::<String>::new());
+        assert_eq!(
+            h.config_errors().unwrap(),
+            ["/hy/p/lituus.lua:1: hl.bind: expected a dispatcher", "require(\"lituus\"): x"]
+        );
+        assert!(h.config_errors().is_err());
+        server.join().unwrap();
     }
 
     /// A title that isn't UTF-8 doesn't end the event stream (the Fable review's C2-8).

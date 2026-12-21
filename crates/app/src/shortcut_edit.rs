@@ -1,158 +1,7 @@
-//! Changing shortcuts: what Lituus keeps in the Shortcuts part of its file (the config's binds it
-//! changes or turns off, and binds of its own), and the edit dialog's actions, each made into a
-//! Hyprland dispatcher and read back from one.
-//!
-//! Lituus never edits the user's config. It overrides a bind with `hl.unbind` and, for a change,
-//! a new `hl.bind` on the same keys; that only takes effect when Lituus's file loads after the
-//! config's binds (the page says so when it doesn't).
+//! The shortcut dialog's actions, each made into a Hyprland dispatcher and read back from one,
+//! and the keys it records. What Lituus keeps in its file is lituus_hypr's (`parts::shortcuts`).
 
-use std::path::Path;
-
-use lituus_hypr::{
-    Action, Bind, Flags, LuaValue as Value, conf_keys, hyprlang_text, lua_string, normalized_keys, parse_conf,
-    parse_lua,
-};
-
-/// The name of Lituus's part of its file.
-pub const SECTION: &str = "Shortcuts";
-
-/// One thing in Lituus's part.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Mine {
-    /// The config's binds on `keys` are unbound, and `bind` takes their place (none: they're
-    /// turned off).
-    Over { keys: String, bind: Option<Bind> },
-    /// A bind of Lituus's own; turned off, it stays in the file as a comment.
-    Added { bind: Bind, on: bool },
-}
-
-impl Mine {
-    /// The keys, as Hyprland compares them.
-    pub fn keys(&self) -> String {
-        match self {
-            Mine::Over { keys, .. } => normalized_keys(keys),
-            Mine::Added { bind, .. } => normalized_keys(&bind.keys()),
-        }
-    }
-}
-
-/// How a turned-off bind of Lituus's own is kept: commented out, after this (Lua, hyprlang).
-const OFF: &str = "-- Off: ";
-const OFF_CONF: &str = "# Off: ";
-
-/// Lituus's part, read back: an unbind with a bind on the same keys after it is a change; an
-/// unbind alone turns the config's bind off; any other bind is Lituus's own.
-pub fn parse(text: &str, file: &Path, lua: bool) -> Vec<Mine> {
-    let read = |t: &str| if lua { parse_lua(t, file) } else { parse_conf(t, file) };
-    let config = read(text);
-    let mut binds: Vec<Option<Bind>> = config.binds.into_iter().map(Some).collect();
-    let mut mine = Vec::new();
-    for u in &config.unbinds {
-        let keys = normalized_keys(&u.keys);
-        let bind = binds
-            .iter_mut()
-            .find(|b| b.as_ref().is_some_and(|b| normalized_keys(&b.keys()) == keys))
-            .and_then(Option::take);
-        mine.push(Mine::Over { keys: u.keys.clone(), bind });
-    }
-    mine.extend(binds.into_iter().flatten().map(|bind| Mine::Added { bind, on: true }));
-    for line in text.lines() {
-        if let Some(off) = line.trim().strip_prefix(if lua { OFF } else { OFF_CONF }) {
-            mine.extend(read(off).binds.into_iter().map(|bind| Mine::Added { bind, on: false }));
-        }
-    }
-    mine
-}
-
-/// The text of Lituus's part for these in hyprlang (lituus.conf, before Hyprland 0.55).
-fn conf_text(mine: &[Mine]) -> String {
-    let mut out = String::from(
-        "# Written by Lituus (Shortcuts). Change it in Lituus.\n\
-         # Your config's shortcuts that Lituus changes or turns off, then its own. They take effect\n\
-         # when this file is sourced after your shortcuts.\n",
-    );
-    for m in mine {
-        if let Mine::Over { keys, bind } = m {
-            out.push('\n');
-            out.push_str(&format!("unbind = {}\n", conf_keys(keys)));
-            if let Some(b) = bind
-                && let Some(line) = b.to_conf()
-            {
-                // A hyprlang bind has no submap of its own: the lines around it say which, or it
-                // would take its keys everywhere (a resize submap's Escape or arrows).
-                if b.submap.is_empty() {
-                    out.push_str(&format!("{line}\n"));
-                } else {
-                    out.push_str(&format!("submap = {}\n{line}\nsubmap = reset\n", hyprlang_text(&b.submap)));
-                }
-            }
-        }
-    }
-    let own: Vec<String> = mine
-        .iter()
-        .filter_map(|m| match m {
-            Mine::Added { bind, on } => bind.to_conf().map(|l| if *on { l } else { format!("{OFF_CONF}{l}") }),
-            Mine::Over { .. } => None,
-        })
-        .collect();
-    if !own.is_empty() {
-        out.push('\n');
-        for l in own {
-            out.push_str(&l);
-            out.push('\n');
-        }
-    }
-    out
-}
-
-/// The text of Lituus's part for these: the overrides first, then Lituus's own; Lua, or
-/// hyprlang before Hyprland 0.55.
-pub fn text(mine: &[Mine], lua: bool) -> String {
-    if !lua {
-        return conf_text(mine);
-    }
-    let mut out = String::from(
-        "-- Written by Lituus (Shortcuts). Change it in Lituus.\n\
-         -- Your config's shortcuts that Lituus changes or turns off, then its own. They take effect\n\
-         -- when this file loads after your shortcuts.\n",
-    );
-    for m in mine {
-        if let Mine::Over { keys, bind } = m {
-            out.push('\n');
-            out.push_str(&format!("hl.unbind({})\n", lua_string(keys)));
-            if let Some(lua) = bind.as_ref().and_then(Bind::to_lua) {
-                out.push_str(&lua);
-                out.push('\n');
-            }
-        }
-    }
-    let own: Vec<String> = mine
-        .iter()
-        .filter_map(|m| match m {
-            Mine::Added { bind, on } => bind.to_lua().map(|lua| if *on { lua } else { format!("{OFF}{lua}") }),
-            Mine::Over { .. } => None,
-        })
-        .collect();
-    if !own.is_empty() {
-        out.push('\n');
-        for lua in own {
-            out.push_str(&lua);
-            out.push('\n');
-        }
-    }
-    out
-}
-
-/// Lituus's part of lituus.conf as Lua, for when Hyprland moves to hyprland.lua (R2-4): read back
-/// and written again. None when a line isn't one `text` writes, or a bind Lua can't take.
-pub fn conf_to_lua(conf: &str, file: &Path) -> Option<String> {
-    let mine = parse(conf, file, false);
-    let lua_too = mine.iter().all(|m| match m {
-        Mine::Over { bind: Some(bind), .. } | Mine::Added { bind, .. } => bind.to_lua().is_some(),
-        Mine::Over { bind: None, .. } => true,
-    });
-    (lua_too && lituus_hypr::same_lines(conf, &conf_text(&mine))).then(|| text(&mine, true))
-}
+use lituus_hypr::{Action, Bind, Flags, LuaValue as Value};
 
 // ---- the dialog's actions ----------------------------------------------------------------------
 
@@ -249,6 +98,37 @@ fn text_of(v: &Value) -> String {
     }
 }
 
+/// An action as the dialog compares it: the same however it's written (a float that toggles
+/// with or without saying so, a workspace's number as text, a table's fields in any order).
+fn normal(action: &Action) -> Action {
+    let Action::Dispatcher { name, args } = action else { return action.clone() };
+    let value = |(k, v): &(Option<String>, Value)| {
+        let v = match (k.as_deref(), v) {
+            (Some("workspace"), Value::Text(t)) => workspace_value(t),
+            _ => v.clone(),
+        };
+        (k.clone(), v)
+    };
+    let mut args: Vec<Value> = args
+        .iter()
+        .map(|a| match a {
+            Value::Table(fields) => {
+                let mut fields: Vec<_> = fields.iter().map(value).collect();
+                fields.sort_by(|a, b| a.0.cmp(&b.0));
+                Value::Table(fields)
+            }
+            Value::Text(t) if name == "exec_cmd" => Value::Text(t.trim().to_owned()),
+            other => other.clone(),
+        })
+        .collect();
+    match name.as_str() {
+        "window.float" if args.is_empty() => args = table(vec![("action", Value::Text("toggle".into()))]),
+        "workspace.toggle_special" if args == [Value::Text(String::new())] => args.clear(),
+        _ => {}
+    }
+    Action::Dispatcher { name: name.clone(), args }
+}
+
 impl Form {
     /// The form for a bind: its action as one of the dialog's, or kept as it is.
     pub fn of(bind: &Bind) -> Form {
@@ -261,6 +141,8 @@ impl Form {
         let field = |f: &str| bind.action.field(f).cloned();
         let text = bind.action.text().unwrap_or_default().to_owned();
         let only_toggle = |f: &str| field(f).is_none_or(|v| v == Value::Text("toggle".into()));
+        let dir_index =
+            field("direction").map(|d| text_of(&d)).and_then(|d| DIRECTIONS.iter().position(|(_, h)| *h == d));
         let id = match name.as_str() {
             "exec_cmd" if args.len() == 1 => {
                 form.command = text;
@@ -286,9 +168,10 @@ impl Form {
                 form.follow = field("follow") != Some(Value::Bool(false));
                 "move-ws"
             }
-            "window.move" | "focus" if field("direction").is_some() => {
-                let d = text_of(&field("direction").unwrap_or(Value::Unknown));
-                form.direction = DIRECTIONS.iter().position(|(_, h)| *h == d).unwrap_or(0);
+            // Only a direction the dialog has: another one (Lua's "d", say) keeps the action as it
+            // is, rather than showing it, and saving it, as Left.
+            "window.move" | "focus" if dir_index.is_some() => {
+                form.direction = dir_index.unwrap_or(0);
                 if name == "focus" { "focus-dir" } else { "move-dir" }
             }
             "focus" if field("workspace") == Some(Value::Text("e+1".into())) => "next-ws",
@@ -307,6 +190,13 @@ impl Form {
             _ => "",
         };
         form.kind = kind_index(id);
+        // Only an action the form gives back as it is: one with more than the dialog carries
+        // (Lua's `window` for another window than the one in focus, `monitor`, `group_aware`,
+        // whatever Hyprland adds next) is kept "As in your config", so that new keys or a
+        // description don't drop the rest.
+        if form.kind.is_some() && normal(&form.action()) != normal(&bind.action) {
+            form.kind = None;
+        }
         if form.kind.is_none() {
             form.keep = Some(bind.action.clone());
         }
@@ -550,68 +440,11 @@ pub const RESUME_CONF: &str = "dispatch submap reset";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use lituus_hypr::{parse_conf, parse_lua};
+    use std::path::Path;
 
     fn bind(lua: &str) -> Bind {
         parse_lua(lua, Path::new("hyprland.lua")).binds.remove(0)
-    }
-
-    #[test]
-    fn the_part_reads_back_as_written() {
-        let close = bind(r#"hl.bind("SUPER + Q", hl.dsp.window.close())"#);
-        let firefox = bind(r#"hl.bind("SUPER + B", hl.dsp.exec_cmd("firefox"), { description = "Browser" })"#);
-        let mine = vec![
-            Mine::Over {
-                keys: "SUPER + D".into(),
-                bind: Some(bind(r#"hl.bind("SUPER + D", hl.dsp.exec_cmd("fuzzel"))"#)),
-            },
-            Mine::Over { keys: "SUPER + J".into(), bind: None },
-            Mine::Added { bind: firefox.clone(), on: true },
-            Mine::Added { bind: close.clone(), on: false },
-        ];
-        let written = text(&mine, true);
-        assert!(written.contains("hl.unbind(\"SUPER + J\")\n"), "{written}");
-        assert!(written.contains("-- Off: hl.bind(\"SUPER + Q\", hl.dsp.window.close())"), "{written}");
-        let file = PathBuf::from("lituus.lua");
-        let again = parse(&written, &file, true);
-        // The same in hyprlang.
-        let conf = text(&mine, false);
-        assert!(conf.contains("unbind = SUPER, J\n") && conf.contains("# Off: bind = SUPER, Q, killactive,"), "{conf}");
-        let from_conf = parse(&conf, &PathBuf::from("lituus.conf"), false);
-        let strip = |m: &[Mine]| -> Vec<(String, Option<Action>, bool)> {
-            m.iter()
-                .map(|m| match m {
-                    Mine::Over { keys, bind } => (keys.clone(), bind.as_ref().map(|b| b.action.clone()), true),
-                    Mine::Added { bind, on } => (bind.keys(), Some(bind.action.clone()), *on),
-                })
-                .collect()
-        };
-        assert_eq!(strip(&again), strip(&mine));
-        assert_eq!(strip(&from_conf), strip(&mine));
-        assert_eq!(again[0].keys(), "super+d");
-    }
-
-    /// hyprlang's binds have no submap of their own: a changed bind of a submap is written between
-    /// `submap = …` and `submap = reset`, so it stays in its submap instead of taking its keys
-    /// everywhere (Escape, the arrows), and reads back in it.
-    #[test]
-    fn a_changed_bind_of_a_submap_stays_in_it_in_hyprlang() {
-        let mut right = bind(r#"hl.bind("right", hl.dsp.exec_cmd("kitty"))"#);
-        right.submap = "resize".into();
-        let mine = vec![Mine::Over { keys: "right".into(), bind: Some(right) }];
-        let conf = text(&mine, false);
-        assert!(
-            conf.contains("unbind = , right\nsubmap = resize\nbind = , right, exec, kitty\nsubmap = reset\n"),
-            "{conf}"
-        );
-        let back = parse(&conf, &PathBuf::from("lituus.conf"), false);
-        match &back[..] {
-            [Mine::Over { bind: Some(b), .. }] => assert_eq!(b.submap, "resize"),
-            other => panic!("{other:?}"),
-        }
-        // Lua says it in the bind's options.
-        let lua = text(&mine, true);
-        assert!(lua.contains(r#"hl.bind("right", hl.dsp.exec_cmd("kitty"), { submap = "resize" })"#), "{lua}");
     }
 
     /// Each of the dialog's actions, made and read back, is the same action.
@@ -671,5 +504,18 @@ mod tests {
         let form = Form { flags: Flags { repeating: true, release: true, ..Flags::default() }, ..Form::default() };
         assert_eq!(form.flags(), Flags { repeating: true, ..Flags::default() });
         assert_eq!(Form::default().problem(), Some("Type the command to run"));
+    }
+
+    /// The dialog keeps an action it doesn't offer as it is: hyprlang's `movewindow, mon:+1` was
+    /// read as a direction it isn't, shown as Left, and saving the dialog (with new keys, say)
+    /// wrote `movewindow, l`. A Lua direction the dialog doesn't have isn't Left either.
+    #[test]
+    fn the_dialog_keeps_an_action_it_doesnt_offer() {
+        let b = parse_conf("bind = SUPER SHIFT, M, movewindow, mon:+1\n", Path::new("hyprland.conf")).binds.remove(0);
+        let form = Form::of(&b);
+        assert_eq!(form.action(), b.action);
+        assert_eq!(form.bind(&b).to_conf().as_deref(), Some("bind = SUPER SHIFT, M, movewindow, mon:+1"));
+        let l = bind(r#"hl.bind("SUPER + J", hl.dsp.window.move({ direction = "d" }))"#);
+        assert_eq!(Form::of(&l).action(), l.action);
     }
 }

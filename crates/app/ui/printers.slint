@@ -36,12 +36,10 @@ export struct PrintersView {
     command: string,
     access: string,
     can-change: bool,
-    printers: [PrinterRow],
     /// The selected printer.
     id: string,
     name: string,
     is-default: bool,
-    jobs: [JobRow],
     has-options: bool,
     papers: [string],
     paper: int,
@@ -63,7 +61,6 @@ export struct PrintersView {
     /// The Add dialog (S-187): what it found, whether it's still looking, Avahi "on", "off" or ""
     /// (not known yet), and an error from adding.
     add-open: bool,
-    add-rows: [FoundRow],
     add-searching: bool,
     add-avahi: string,
     avahi-command: string,
@@ -72,6 +69,16 @@ export struct PrintersView {
     add-address-busy: bool,
     /// OpenPrinting's list, when a printer found needs a driver Lituus doesn't know.
     driver-link: string,
+}
+
+/// The page's lists, each bound once to a list that lives as long as the app (rows.rs): set again
+/// with the view on every render, a row's change could be lost (Slint 1.18).
+export global PrintersRows {
+    in property <[PrinterRow]> printers;
+    /// The selected printer's.
+    in property <[JobRow]> jobs;
+    /// The Add dialog's.
+    in property <[FoundRow]> found;
 }
 
 // Space or Enter selects it; the arrow keys move the selection, taking the focus along.
@@ -125,7 +132,7 @@ component ListCard inherits ScrollCard {
         spacing: 4px;
         alignment: start;
         CardTitle { text: "Printers"; }
-        for p in root.page.printers: PrinterListRow { entry: p; clicked => { root.act("select", 0, p.id); } }
+        for p in PrintersRows.printers: PrinterListRow { entry: p; clicked => { root.act("select", 0, p.id); } }
     }
 }
 
@@ -201,7 +208,7 @@ component DetailsCard inherits ScrollCard {
         }
         Rectangle { height: 12px; }
         SectionLabel { text: "QUEUE"; }
-        for j[i] in root.page.jobs: SettingRow {
+        for j[i] in PrintersRows.jobs: SettingRow {
             label: j.name;
             description: j.meta;
             description-warn: j.warn;
@@ -218,7 +225,7 @@ component DetailsCard inherits ScrollCard {
                 clicked => { root.act("cancel", j.id, ""); }
             }
         }
-        if root.page.jobs.length == 0: Text { text: "Nothing in the queue"; color: Theme.faint; font-size: Type.body; height: 40px; vertical-alignment: center; }
+        if PrintersRows.jobs.length == 0: Text { text: "Nothing in the queue"; color: Theme.faint; font-size: Type.body; height: 40px; vertical-alignment: center; }
         if root.page.has-options: VerticalLayout {
             Rectangle { height: 16px; }
             SectionLabel { text: "WHAT IT PRINTS BY DEFAULT"; }
@@ -320,14 +327,14 @@ export component AddPrinterDialog inherits Modal {
     VerticalLayout {
         spacing: 4px;
         SectionLabel { text: "FOUND ON YOUR NETWORK AND USB"; }
-        for r[i] in root.page.add-rows: FoundLine { found: r; first: i == 0; busy: root.page.add-busy; add => { root.act("add-found", 0, r.id); } }
-        if root.page.add-rows.length == 0 && root.page.add-searching: HorizontalLayout {
+        for r[i] in PrintersRows.found: FoundLine { found: r; first: i == 0; busy: root.page.add-busy; add => { root.act("add-found", 0, r.id); } }
+        if PrintersRows.found.length == 0 && root.page.add-searching: HorizontalLayout {
             spacing: 8px;
             height: Size.row-one;
             Spinner { y: (parent.height - 12px) / 2; }
             Text { text: "Looking for printers…"; color: Theme.muted; font-size: Type.body; vertical-alignment: center; }
         }
-        if root.page.add-rows.length == 0 && !root.page.add-searching && root.page.add-avahi != "off": Text {
+        if PrintersRows.found.length == 0 && !root.page.add-searching && root.page.add-avahi != "off": Text {
             text: "None found. A printer that's switched on shows up here within a few seconds; or add it by its address.";
             color: Theme.faint;
             font-size: Type.body;

@@ -1127,10 +1127,11 @@ fn s(text: impl AsRef<str>) -> SharedString {
     text.as_ref().into()
 }
 
-pub fn view(app: &App) -> PaletteView {
+/// The palette, and its rows apart (`rows`).
+pub fn view(app: &App) -> (PaletteView, Vec<PaletteRow>) {
     let state = &app.command;
     if !state.open {
-        return PaletteView::default();
+        return (PaletteView::default(), Vec::new());
     }
     let items = items(app);
     let sections = sections(&items, &state.query, &state.recent);
@@ -1162,7 +1163,7 @@ pub fn view(app: &App) -> PaletteView {
     }
     let q = state.query.trim();
     let reveal = reveal(&sections, selected);
-    PaletteView {
+    let view = PaletteView {
         open: true,
         editing: state.editing.is_some(),
         empty: s(if count == 0 && !q.is_empty() {
@@ -1170,11 +1171,11 @@ pub fn view(app: &App) -> PaletteView {
         } else {
             String::new()
         }),
-        rows: ModelRc::new(VecModel::from(rows)),
         keys: ModelRc::new(VecModel::from(if keys.is_empty() { vec![Hint::new("Esc", "Close")] } else { keys })),
         reveal_top: reveal.0,
         reveal_size: reveal.1,
-    }
+    };
+    (view, rows)
 }
 
 /// Where the selected row is in the list, as palette.slint lays it out: its top and height, from

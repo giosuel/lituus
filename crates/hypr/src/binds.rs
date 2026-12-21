@@ -27,6 +27,9 @@ pub struct Bind {
     pub end_line: usize,
     /// The submap it's in; empty for the usual binds.
     pub submap: String,
+    /// A one-shot submap's: the submap any of its binds goes back to (`hl.define_submap("resize",
+    /// "reset", …)`, hyprlang's `submap = resize, reset`); empty for none.
+    pub submap_reset: String,
 }
 
 /// What a bind does.
@@ -35,6 +38,11 @@ pub enum Action {
     /// A dispatcher, by its Lua name below `hl.dsp` ("window.close", "exec_cmd", "focus"), with its
     /// arguments; hyprlang's dispatchers are named the same way where Lua has one.
     Dispatcher { name: String, args: Vec<Value> },
+    /// A hyprlang dispatcher Lituus has no Lua for (`resizeactive`, `cyclenext`, `swapwindow`),
+    /// with its argument as written. It goes back into hyprlang as it is, and can't be written
+    /// in Lua (`to_lua` gives none): `hl.dsp` has no field of that name, and a call of one is an
+    /// error that stops the rest of the file from loading.
+    Hyprlang { dispatcher: String, arg: String },
     /// A Lua function, or something Lituus can't read.
     Unread,
 }
@@ -44,6 +52,7 @@ impl Action {
     pub fn text(&self) -> Option<&str> {
         match self {
             Action::Dispatcher { args, .. } => args.first().and_then(Value::as_text),
+            Action::Hyprlang { arg, .. } => (!arg.is_empty()).then_some(arg.as_str()),
             Action::Unread => None,
         }
     }
@@ -52,7 +61,7 @@ impl Action {
     pub fn field(&self, name: &str) -> Option<&Value> {
         match self {
             Action::Dispatcher { args, .. } => args.first().and_then(|a| a.field(name)),
-            Action::Unread => None,
+            Action::Hyprlang { .. } | Action::Unread => None,
         }
     }
 }
@@ -166,6 +175,13 @@ impl Bind {
 
     /// The bind as Lua writes it: `hl.bind("SUPER + Q", hl.dsp.window.close(), { locked = true })`;
     /// none when its action can't be written.
+    ///
+    /// A submap's bind is made inside its submap's function, on one line:
+    /// `hl.define_submap("resize", function() hl.bind(…) end)`. `hl.bind` has no option that
+    /// names a submap, and ignores an option it doesn't know: written as `{ submap = "resize" }`
+    /// (Lituus 0.6.0 and before), the bind was a global one and took its keys (a resize submap's
+    /// arrows, Escape) from every app. Defining a submap again adds to it: Hyprland keeps the
+    /// binds it has (checked with Hyprland 0.57.2, `tests/verify.rs`).
     pub fn to_lua(&self) -> Option<String> {
         let action = self.action.to_lua()?;
         let f = &self.flags;
@@ -185,11 +201,15 @@ impl Bind {
         if !self.description.is_empty() {
             opts.push(format!("description = {}", lua_string(&self.description)));
         }
-        if !self.submap.is_empty() {
-            opts.push(format!("submap = {}", lua_string(&self.submap)));
-        }
         let opts = if opts.is_empty() { String::new() } else { format!(", {{ {} }}", opts.join(", ")) };
-        Some(format!("hl.bind({}, {action}{opts})", lua_string(&self.keys())))
+        let bind = format!("hl.bind({}, {action}{opts})", lua_string(&self.keys()));
+        Some(match (self.submap.as_str(), self.submap_reset.as_str()) {
+            ("", _) => bind,
+            (submap, "") => format!("hl.define_submap({}, function() {bind} end)", lua_string(submap)),
+            (submap, reset) => {
+                format!("hl.define_submap({}, {}, function() {bind} end)", lua_string(submap), lua_string(reset))
+            }
+        })
     }
 
     /// The bind as hyprlang writes it: `bindl = SUPER, Q, killactive,`; none when its action
@@ -329,15 +349,171 @@ pub struct Setting {
     pub line: usize,
 }
 
+/// What a setting sets, and to what: each value as `setting_value` makes it, so the pages compare
+/// a later line with Lituus's own (R7-3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Set {
-    /// The rule's output: a connector or "desc:…".
-    Monitor(String),
-    /// An `input` option, as `InputSettings::from_fields` names it: "kb_layout",
-    /// "touchpad.tap_to_click".
-    Input(String),
-    /// A device's option: the device's name, the option ("sensitivity").
-    Device(String, String),
+    /// A monitor's rule: its output (a connector or "desc:…"), and the fields it gives, by their
+    /// Lua names ("mode", "scale", "reserved_area.top").
+    Monitor(String, Vec<(String, String)>),
+    /// An `input` option, as `InputSettings::from_fields` names it ("kb_layout",
+    /// "touchpad.tap_to_click"), and its value.
+    Input(String, String),
+    /// A device's option: the device's name, the option ("sensitivity"), and its value.
+    Device(String, String, String),
+}
+
+impl Set {
+    /// What it sets, without the value: the monitor's output, "kb_layout", "mouse:sensitivity".
+    pub fn target(&self) -> String {
+        match self {
+            Set::Monitor(output, _) => output.clone(),
+            Set::Input(option, _) => option.clone(),
+            Set::Device(name, option, _) => format!("{name}:{option}"),
+        }
+    }
+
+    /// Whether this one, run after `mine` (Lituus's for the same option, device option or
+    /// monitor; for a monitor, all its rules' fields together), undoes some of what `mine` sets.
+    /// A monitor rule with Lua is merged into the rule Hyprland has, so only the fields it gives
+    /// count; a hyprlang one replaces the rule, but not the room `addreserved` keeps, which only
+    /// such a line changes.
+    pub fn undoes(&self, mine: &Set, lua: bool) -> bool {
+        match (self, mine) {
+            (Set::Monitor(_, later), Set::Monitor(_, mine)) => {
+                let field = |fields: &[(String, String)], k: &str| {
+                    fields
+                        .iter()
+                        .find(|(f, _)| f == k)
+                        .map(|(_, v)| v.clone())
+                        .or_else(|| MONITOR_DEFAULTS.iter().find(|(f, _)| *f == k).map(|(_, v)| (*v).to_owned()))
+                };
+                // hyprlang keeps a monitor's reserved room apart from its rule (`addreserved`).
+                let reserved = |k: &str| k.starts_with("reserved_area.");
+                if lua || later.iter().all(|(k, _)| reserved(k)) {
+                    later.iter().any(|(k, v)| field(mine, k).is_some_and(|m| m != *v))
+                } else {
+                    later
+                        .iter()
+                        .chain(mine)
+                        .filter(|(k, _)| !reserved(k))
+                        .any(|(k, _)| field(later, k) != field(mine, k))
+                }
+            }
+            (Set::Input(a, v), Set::Input(b, w)) => a == b && v != w,
+            (Set::Device(n, a, v), Set::Device(m, b, w)) => n == m && a == b && v != w,
+            _ => false,
+        }
+    }
+}
+
+/// A monitor rule's fields as Hyprland has them when a rule doesn't give them, as Lituus's rules
+/// write them (`MonitorRule::lua`): a rule is the same with or without them.
+const MONITOR_DEFAULTS: [(&str, &str); 4] = [("transform", "0"), ("bitdepth", "8"), ("cm", "srgb"), ("disabled", "0")];
+
+/// A setting's value as the pages compare it: what Hyprland reads the same is the same text.
+/// Quotes go, words for true and false are 1 and 0, and numbers are as Rust prints them
+/// (`1.50` and `"1.5"` are `1.5`; `3840x2160@60.000` is `3840x2160@60`).
+pub fn setting_value(value: &str) -> String {
+    let v = value.trim().trim_matches('"').trim();
+    match v.to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" => return "1".to_owned(),
+        "false" | "no" | "off" => return "0".to_owned(),
+        _ => {}
+    }
+    let mut out = String::new();
+    let mut number = String::new();
+    let flush = |number: &mut String, out: &mut String| {
+        match number.parse::<f64>() {
+            Ok(n) if number != "-" && number != "." => out.push_str(&n.to_string()),
+            _ => out.push_str(number),
+        }
+        number.clear();
+    };
+    let chars: Vec<char> = v.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        let starts_negative = c == '-' && number.is_empty() && chars.get(i + 1).is_some_and(char::is_ascii_digit);
+        if c.is_ascii_digit() || (c == '.' && !number.is_empty()) || starts_negative {
+            number.push(c);
+        } else {
+            flush(&mut number, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut number, &mut out);
+    out
+}
+
+/// A value Lituus can't tell: the same as none.
+const UNKNOWN: &str = "\u{1}unknown";
+
+/// A Lua value as `setting_value` has it; a table's fields come apart (`fields`).
+fn lua_value_text(v: &Value) -> Option<String> {
+    match v {
+        Value::Text(t) => Some(setting_value(t)),
+        Value::Int(i) => Some(i.to_string()),
+        Value::Float(f) => Some(setting_value(&f.to_string())),
+        Value::Bool(b) => Some(if *b { "1" } else { "0" }.to_owned()),
+        _ => None,
+    }
+}
+
+/// A Lua table's fields with their values (`lua_value_text`), a table in it as `outer.inner`;
+/// `skip` aren't taken.
+fn lua_fields(fields: &[(Option<String>, Value)], skip: &[&str]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (k, v) in fields {
+        let Some(k) = k.as_deref().filter(|k| !skip.contains(k)) else { continue };
+        match v {
+            Value::Table(inner) => {
+                out.extend(lua_fields(inner, &[]).into_iter().map(|(k2, v)| (format!("{k}.{k2}"), v)))
+            }
+            // A value it can't tell (a name it doesn't follow) may be anything.
+            _ => out.push((k.to_owned(), lua_value_text(v).unwrap_or_else(|| UNKNOWN.to_owned()))),
+        }
+    }
+    out
+}
+
+/// A hyprlang `monitor = OUTPUT, …` line's output and fields, by their Lua names:
+/// `disable`, `addreserved, TOP, BOTTOM, LEFT, RIGHT`, or `MODE, POSITION, SCALE` and pairs
+/// (`transform, 1`). None for a rule without an output (the one for monitors no rule names).
+fn conf_monitor(value: &str) -> Option<(String, Vec<(String, String)>)> {
+    let parts: Vec<&str> = value.split(',').map(str::trim).collect();
+    let output = (*parts.first()?).to_owned();
+    if output.is_empty() {
+        return None;
+    }
+    let rest = &parts[1..];
+    let mut fields = Vec::new();
+    match rest.first().copied() {
+        Some("disable" | "disabled") => fields.push(("disabled".to_owned(), "1".to_owned())),
+        Some("addreserved") => {
+            for (k, v) in ["top", "bottom", "left", "right"].iter().zip(&rest[1..]) {
+                fields.push((format!("reserved_area.{k}"), setting_value(v)));
+            }
+        }
+        _ => {
+            for (k, v) in ["mode", "position", "scale"].iter().zip(rest) {
+                fields.push(((*k).to_owned(), setting_value(v)));
+            }
+            for pair in rest.get(3..).unwrap_or_default().chunks(2) {
+                if let [k, v] = pair {
+                    fields.push((conf_monitor_field(k), setting_value(v)));
+                }
+            }
+        }
+    }
+    Some((output, fields))
+}
+
+/// A field of a hyprlang monitor rule (also in a `monitorv2` block) by its Lua name.
+fn conf_monitor_field(name: &str) -> String {
+    match name {
+        "sdrbrightness" => "sdr_brightness".to_owned(),
+        "sdrsaturation" => "sdr_saturation".to_owned(),
+        n => n.replace('-', "_"),
+    }
 }
 
 impl Config {
@@ -379,6 +555,15 @@ pub fn lua_string(text: &str) -> String {
     crate::rules::lua_string(text)
 }
 
+/// The text of a Lua string literal (`"resize"`, as `lua_string` writes it); none for anything
+/// else.
+pub fn lua_text(literal: &str) -> Option<String> {
+    match tokens(literal).as_slice() {
+        [(Tok::Text(text), _)] => Some(text.clone()),
+        _ => None,
+    }
+}
+
 impl Value {
     /// The value as Lua writes it.
     pub fn to_lua(&self) -> String {
@@ -410,11 +595,12 @@ impl Value {
 }
 
 impl Action {
-    /// The dispatcher as Lua writes it, `hl.dsp.window.close()`; none for what Lituus can't read.
+    /// The dispatcher as Lua writes it, `hl.dsp.window.close()`; none for what Lituus can't read,
+    /// and for a hyprlang dispatcher it has no Lua for.
     pub fn to_lua(&self) -> Option<String> {
         match self {
             Action::Dispatcher { name, args } => Some(Value::Dispatcher(name.clone(), args.clone()).to_lua()),
-            Action::Unread => None,
+            Action::Hyprlang { .. } | Action::Unread => None,
         }
     }
 }
@@ -423,7 +609,11 @@ impl Action {
     /// The dispatcher and its argument as hyprlang writes them (`killactive`, `exec` "kitty");
     /// none for what Lituus can't write.
     pub fn to_conf(&self) -> Option<(String, String)> {
-        let Action::Dispatcher { name, args } = self else { return None };
+        let (name, args) = match self {
+            Action::Dispatcher { name, args } => (name, args),
+            Action::Hyprlang { dispatcher, arg } => return Some((dispatcher.clone(), arg.clone())),
+            Action::Unread => return None,
+        };
         let text = || self.text().unwrap_or_default().to_owned();
         let field = |k: &str| self.field(k).map(value_text);
         let short = |d: String| match d.as_str() {
@@ -433,24 +623,73 @@ impl Action {
             "down" => "d".to_owned(),
             _ => d,
         };
+        // The window a dispatcher is for, where hyprlang's takes one: `closewindow, class:mpv`.
+        let window = field("window");
+        // One hyprlang's can't name: none (in the window in focus, it would do something else).
+        let in_focus = || window.is_none().then(String::new);
         let (d, a): (&str, String) = match name.as_str() {
             "exec_cmd" => ("exec", text()),
             "exec_raw" => ("execr", text()),
+            "window.close" if window.is_some() => ("closewindow", window?),
             "window.close" => ("killactive", String::new()),
+            "window.kill" if window.is_some() => ("killwindow", window?),
             "window.kill" => ("forcekillactive", String::new()),
-            "window.float" => ("togglefloating", String::new()),
-            "window.fullscreen" => {
-                ("fullscreen", if field("mode").as_deref() == Some("maximized") { "1".into() } else { String::new() })
-            }
-            "window.pseudo" => ("pseudo", String::new()),
-            "window.pin" => ("pin", String::new()),
-            "window.center" => ("centerwindow", String::new()),
+            "window.float" => match field("action").as_deref() {
+                None | Some("toggle") => ("togglefloating", window.unwrap_or_default()),
+                Some("enable" | "on") => ("setfloating", window.unwrap_or_default()),
+                Some("disable" | "off") => ("settiled", window.unwrap_or_default()),
+                Some(_) => return None,
+            },
+            "window.fullscreen" => (
+                "fullscreen",
+                match field("mode").as_deref() {
+                    _ if window.is_some() || field("action").is_some_and(|a| a != "toggle") => return None,
+                    Some("maximized") => "1".into(),
+                    None | Some("fullscreen") => String::new(),
+                    Some(_) => return None,
+                },
+            ),
+            "window.pseudo" => ("pseudo", window.unwrap_or_default()),
+            "window.pin" => ("pin", window.unwrap_or_default()),
+            "window.center" => ("centerwindow", in_focus()?),
             "window.drag" => ("movewindow", String::new()),
-            "window.resize" => ("resizewindow", String::new()),
-            "window.move" => match (field("workspace"), field("direction")) {
-                (Some(w), _) if field("follow").as_deref() == Some("false") => ("movetoworkspacesilent", w),
-                (Some(w), _) => ("movetoworkspace", w),
-                (None, Some(dir)) => ("movewindow", short(dir)),
+            "window.resize" if args.is_empty() => ("resizewindow", String::new()),
+            "window.resize" => match (field("x"), field("y"), field("relative").as_deref()) {
+                _ if window.is_some() => return None,
+                (Some(x), Some(y), Some("true")) => ("resizeactive", format!("{x} {y}")),
+                (Some(x), Some(y), None | Some("false")) => ("resizeactive", format!("exact {x} {y}")),
+                _ => return None,
+            },
+            "window.cycle_next" => (
+                "cyclenext",
+                match (field("next").as_deref(), field("tiled").as_deref(), field("floating").as_deref()) {
+                    _ if window.is_some() => return None,
+                    (None | Some("true"), None, None) => String::new(),
+                    (Some("false"), None, None) => "prev".into(),
+                    (None, Some("true"), None) => "tiled".into(),
+                    (None, None, Some("true")) => "floating".into(),
+                    _ => return None,
+                },
+            ),
+            "window.swap" => ("swapwindow", format!("{}{}", short(field("direction")?), in_focus()?)),
+            // `movetoworkspace, 3,class:mpv`: a window other than the one in focus.
+            "window.move" => match (field("workspace"), field("direction"), field("monitor")) {
+                (Some(w), _, _) => {
+                    let w = match &window {
+                        Some(window) => format!("{w},{window}"),
+                        None => w,
+                    };
+                    (
+                        if field("follow").as_deref() == Some("false") {
+                            "movetoworkspacesilent"
+                        } else {
+                            "movetoworkspace"
+                        },
+                        w,
+                    )
+                }
+                (None, Some(dir), None) => ("movewindow", format!("{}{}", short(dir), in_focus()?)),
+                (None, None, Some(m)) => ("movewindow", format!("mon:{m}{}", in_focus()?)),
                 _ => return None,
             },
             "focus" => match (field("workspace"), field("direction"), field("monitor")) {
@@ -463,9 +702,19 @@ impl Action {
             "layout" if text() == "togglesplit" => ("togglesplit", String::new()),
             "layout" => ("layoutmsg", text()),
             "group.toggle" => ("togglegroup", String::new()),
+            "pass" => ("pass", window.unwrap_or_else(text)),
             "reload_config" => ("exec", "hyprctl reload".into()),
             "exit" => ("exit", String::new()),
-            other if !other.contains('.') && args.len() <= 1 => (other, text()),
+            "dpms" => match (field("action"), field("monitor")) {
+                (Some(a), Some(m)) => ("dpms", format!("{a} {m}")),
+                (Some(a), None) => ("dpms", a),
+                (None, Some(m)) => ("dpms", format!("toggle {m}")),
+                (None, None) => ("dpms", String::new()),
+            },
+            // The same in both, with text: `hl.dsp.submap("resize")` is `submap, resize`.
+            "submap" | "global" => (name.as_str(), text()),
+            // Any other Lua name isn't hyprlang's: `hl.dsp.window.tag(…)` has no hyprlang form
+            // Lituus knows.
             _ => return None,
         };
         Some((d.to_owned(), a))
@@ -675,7 +924,8 @@ struct Chunk<'a> {
     toks: Vec<(Tok, usize)>,
     pos: usize,
     vars: Vec<HashMap<String, Value>>,
-    submap: String,
+    /// The submap whose function is being read, and the one it goes back to (see `Bind`).
+    submap: (String, String),
     /// What's read here runs as Hyprland starts: the file's top level, or the function of an
     /// `hl.on("hyprland.start", …)`; not a bind's function.
     at_start: bool,
@@ -708,7 +958,7 @@ impl LuaReader {
             toks,
             pos: 0,
             vars: vec![HashMap::new()],
-            submap: String::new(),
+            submap: Default::default(),
             at_start: true,
             start_handler: false,
         };
@@ -1253,13 +1503,23 @@ impl Chunk<'_> {
             Value::Path(p) => Some(p.clone()),
             _ => None,
         };
-        // A submap's binds: its name before the function with them is read.
+        // A submap's binds: its name, and a one-shot submap's reset name, before the function with
+        // them is read (`hl.define_submap(name[, reset], function)`).
         if path.as_deref() == Some("hl.define_submap") && self.is_sym("(") {
             let save = self.pos;
             self.pos += 1;
-            let name = self.expr(limit).as_text().map(str::to_owned);
+            let name = self.expr(limit).as_text().map(str::to_owned).unwrap_or_default();
+            let mut reset = String::new();
+            // Not the function itself: reading it here would make its binds outside the submap.
+            if self.is_sym(",") && !matches!(self.peek_at(1), Some(Tok::Name(n)) if n == "function") {
+                self.pos += 1;
+                let second = self.expr(limit);
+                if self.is_sym(",") {
+                    reset = second.as_text().unwrap_or_default().to_owned();
+                }
+            }
             self.pos = save;
-            let outer = std::mem::replace(&mut self.submap, name.unwrap_or_default());
+            let outer = std::mem::replace(&mut self.submap, (name, reset));
             self.args(limit);
             self.submap = outer;
             return Value::Unknown;
@@ -1332,8 +1592,10 @@ impl Chunk<'_> {
             _ => Action::Unread,
         };
         let flag = |name: &str| opts.and_then(|o| o.field(name)).is_some_and(Value::truthy);
-        const KNOWN: [&str; 9] =
-            ["repeating", "locked", "release", "long_press", "mouse", "non_consuming", "description", "desc", "submap"];
+        // Any other is kept as written, `{ submap = "resize" }` too: Hyprland has no such option,
+        // and its bind is a global one (Lituus 0.6.0 wrote it so, see `parts::shortcuts::unstale`).
+        const KNOWN: [&str; 8] =
+            ["repeating", "locked", "release", "long_press", "mouse", "non_consuming", "description", "desc"];
         let options = match opts {
             Some(Value::Table(fields)) => fields
                 .iter()
@@ -1358,10 +1620,7 @@ impl Chunk<'_> {
             .and_then(Value::as_text)
             .unwrap_or_default()
             .to_owned();
-        let submap = opts
-            .and_then(|o| o.field("submap"))
-            .and_then(Value::as_text)
-            .map_or_else(|| self.submap.clone(), str::to_owned);
+        let (submap, submap_reset) = self.submap.clone();
         self.reader.config.binds.push(Bind {
             mods,
             key,
@@ -1372,6 +1631,7 @@ impl Chunk<'_> {
             line,
             end_line,
             submap,
+            submap_reset,
         });
     }
 }
@@ -1380,30 +1640,19 @@ impl Chunk<'_> {
 fn lua_settings(call: &str, table: &Value) -> Vec<Set> {
     let Value::Table(fields) = table else { return Vec::new() };
     match call {
-        "hl.monitor" => {
-            table.field("output").and_then(Value::as_text).map(|o| Set::Monitor(o.to_owned())).into_iter().collect()
-        }
+        "hl.monitor" => table
+            .field("output")
+            .and_then(Value::as_text)
+            .map(|o| Set::Monitor(o.to_owned(), lua_fields(fields, &["output"])))
+            .into_iter()
+            .collect(),
         "hl.device" => {
             let Some(name) = table.field("name").and_then(Value::as_text) else { return Vec::new() };
-            fields
-                .iter()
-                .filter_map(|(k, _)| k.as_deref().filter(|k| *k != "name"))
-                .map(|k| Set::Device(name.to_owned(), k.to_owned()))
-                .collect()
+            lua_fields(fields, &["name"]).into_iter().map(|(k, v)| Set::Device(name.to_owned(), k, v)).collect()
         }
         _ => {
             let Some(Value::Table(input)) = table.field("input") else { return Vec::new() };
-            let mut out = Vec::new();
-            for (k, v) in input {
-                let Some(k) = k else { continue };
-                match v {
-                    Value::Table(inner) => out.extend(
-                        inner.iter().filter_map(|(k2, _)| k2.as_ref()).map(|k2| Set::Input(format!("{k}.{k2}"))),
-                    ),
-                    _ => out.push(Set::Input(k.clone())),
-                }
-            }
-            out
+            lua_fields(input, &[]).into_iter().map(|(k, v)| Set::Input(k, v)).collect()
         }
     }
 }
@@ -1480,48 +1729,116 @@ fn conf_action(dispatcher: &str, arg: &str, mouse: bool) -> Action {
             .to_owned(),
         )
     };
+    let fields = |pairs: &[(&str, Value)]| {
+        vec![Value::Table(pairs.iter().map(|(k, v)| (Some((*k).to_owned()), v.clone())).collect())]
+    };
+    let number = |s: &str| -> Option<Value> {
+        s.parse::<i64>()
+            .map(Value::Int)
+            .ok()
+            .or_else(|| s.parse::<f64>().ok().filter(|f| f.is_finite()).map(Value::Float))
+    };
+    // An argument goes into the Lua form's own field (`closewindow, class:mpv` is
+    // `window.close({ window = "class:mpv" })`, as Hyprland 0.55 to 0.57 take it), or the
+    // dispatcher stays the hyprlang one it is (the last arm), written back as it was read: never
+    // the Lua form without its argument, which does something else.
+    let arg = arg.trim();
+    let none = arg.is_empty();
+    let window = |name: &'static str| (name, if none { Vec::new() } else { table("window", Value::Text(arg.into())) });
+    let is_direction = matches!(arg, "l" | "r" | "u" | "t" | "d" | "b" | "left" | "right" | "up" | "down");
+    let words: Vec<&str> = arg.split_whitespace().collect();
     let (name, args) = match dispatcher.trim() {
         "exec" => ("exec_cmd", text(arg)),
         "execr" => ("exec_raw", text(arg)),
-        "killactive" | "closewindow" => ("window.close", Vec::new()),
-        "forcekillactive" | "killwindow" => ("window.kill", Vec::new()),
-        "togglefloating" => ("window.float", table("action", Value::Text("toggle".into()))),
-        "fullscreen" => (
-            "window.fullscreen",
-            if arg.trim() == "1" { table("mode", Value::Text("maximized".into())) } else { Vec::new() },
-        ),
-        "pseudo" => ("window.pseudo", Vec::new()),
-        "pin" => ("window.pin", Vec::new()),
-        "centerwindow" => ("window.center", Vec::new()),
+        "killactive" if none => ("window.close", Vec::new()),
+        "closewindow" => window("window.close"),
+        "forcekillactive" if none => ("window.kill", Vec::new()),
+        "killwindow" => window("window.kill"),
+        "togglefloating" | "setfloating" | "settiled" => {
+            let action = match dispatcher.trim() {
+                "setfloating" => "enable",
+                "settiled" => "disable",
+                _ => "toggle",
+            };
+            let mut f = vec![("action", Value::Text(action.into()))];
+            if !none {
+                f.push(("window", Value::Text(arg.into())));
+            }
+            ("window.float", fields(&f))
+        }
+        "fullscreen" if matches!(arg, "" | "0" | "1") => {
+            ("window.fullscreen", if arg == "1" { table("mode", Value::Text("maximized".into())) } else { Vec::new() })
+        }
+        "pseudo" => window("window.pseudo"),
+        "pin" => window("window.pin"),
+        // `centerwindow, 1` keeps the reserved area free: Lua's `window.center` has no such field.
+        "centerwindow" if none => ("window.center", Vec::new()),
+        "movewindow" if !mouse && words.len() == 1 && arg.starts_with("mon:") => {
+            ("window.move", table("monitor", Value::Text(arg["mon:".len()..].into())))
+        }
+        // Pixels: "10 -10" by so much, "exact 800 600" to that size. Not a percentage.
+        "resizeactive" => match words.as_slice() {
+            ["exact", x, y] if number(x).is_some() && number(y).is_some() => (
+                "window.resize",
+                fields(&[("x", number(x).unwrap()), ("y", number(y).unwrap()), ("relative", Value::Bool(false))]),
+            ),
+            [x, y] if number(x).is_some() && number(y).is_some() => (
+                "window.resize",
+                fields(&[("x", number(x).unwrap()), ("y", number(y).unwrap()), ("relative", Value::Bool(true))]),
+            ),
+            _ => return Action::Hyprlang { dispatcher: "resizeactive".into(), arg: arg.into() },
+        },
+        "cyclenext" => match arg {
+            "" => ("window.cycle_next", Vec::new()),
+            "prev" => ("window.cycle_next", table("next", Value::Bool(false))),
+            "tiled" => ("window.cycle_next", table("tiled", Value::Bool(true))),
+            "floating" => ("window.cycle_next", table("floating", Value::Bool(true))),
+            _ => return Action::Hyprlang { dispatcher: "cyclenext".into(), arg: arg.into() },
+        },
+        "swapwindow" if is_direction => ("window.swap", table("direction", direction(arg))),
+        // `hl.dsp.dpms` takes its action and monitor in a table: given text, it toggles.
+        "dpms" => match words.as_slice() {
+            [] => ("dpms", Vec::new()),
+            [action] if matches!(*action, "on" | "off" | "toggle") => {
+                ("dpms", table("action", Value::Text((*action).into())))
+            }
+            [action, monitor] if matches!(*action, "on" | "off" | "toggle") => (
+                "dpms",
+                fields(&[("action", Value::Text((*action).into())), ("monitor", Value::Text((*monitor).into()))]),
+            ),
+            _ => return Action::Hyprlang { dispatcher: "dpms".into(), arg: arg.into() },
+        },
         "workspace" => ("focus", table("workspace", number_or_text(arg))),
-        "movefocus" => ("focus", table("direction", direction(arg))),
-        "focusmonitor" => ("focus", table("monitor", Value::Text(arg.trim().into()))),
-        "movetoworkspace" => ("window.move", table("workspace", number_or_text(arg))),
-        "movetoworkspacesilent" => (
-            "window.move",
-            vec![Value::Table(vec![
-                (Some("workspace".to_owned()), number_or_text(arg)),
-                (Some("follow".to_owned()), Value::Bool(false)),
-            ])],
-        ),
+        "movefocus" if is_direction => ("focus", table("direction", direction(arg))),
+        "focusmonitor" => ("focus", table("monitor", Value::Text(arg.into()))),
+        // `movetoworkspace, 3,class:mpv` moves another window than the one in focus.
+        "movetoworkspace" | "movetoworkspacesilent" => {
+            let (workspace, window) = match arg.split_once(',') {
+                Some((w, window)) => (w, Some(window.trim())),
+                None => (arg, None),
+            };
+            let mut f = vec![("workspace", number_or_text(workspace))];
+            if dispatcher.trim() == "movetoworkspacesilent" {
+                f.push(("follow", Value::Bool(false)));
+            }
+            f.extend(window.map(|w| ("window", Value::Text(w.into()))));
+            ("window.move", fields(&f))
+        }
         "movewindow" if mouse => ("window.drag", Vec::new()),
         "resizewindow" if mouse => ("window.resize", Vec::new()),
-        "movewindow" => ("window.move", table("direction", direction(arg))),
-        "togglespecialworkspace" => {
-            ("workspace.toggle_special", text(if arg.trim().is_empty() { "special" } else { arg.trim() }))
-        }
+        "movewindow" if is_direction => ("window.move", table("direction", direction(arg))),
+        "togglespecialworkspace" => ("workspace.toggle_special", text(if none { "special" } else { arg })),
         "togglesplit" => ("layout", text("togglesplit")),
-        "layoutmsg" => ("layout", text(arg.trim())),
+        "layoutmsg" => ("layout", text(arg)),
         "togglegroup" => ("group.toggle", Vec::new()),
         "exit" => ("exit", Vec::new()),
-        "submap" => ("submap", text(arg.trim())),
-        "dpms" => ("dpms", text(arg.trim())),
-        "global" => ("global", text(arg.trim())),
-        "pass" => ("pass", text(arg.trim())),
-        other => {
-            let args = if arg.trim().is_empty() { Vec::new() } else { text(arg.trim()) };
-            return Action::Dispatcher { name: other.to_owned(), args };
-        }
+        "submap" => ("submap", text(arg)),
+        "global" => ("global", text(arg)),
+        // `hl.dsp.pass` takes the window in a table; with text it's an error.
+        "pass" => ("pass", table("window", Value::Text(arg.into()))),
+        // No Lua name Lituus knows (`hl.dsp.focuswindow` isn't one), or an argument Lua's form
+        // has no field for.
+        other => return Action::Hyprlang { dispatcher: other.to_owned(), arg: arg.to_owned() },
     };
     Action::Dispatcher { name: name.to_owned(), args }
 }
@@ -1630,11 +1947,52 @@ fn read_conf(path: &Path, vars: &mut HashMap<String, String>, config: &mut Confi
     }
     seen.push(canonical);
     let Ok(text) = std::fs::read_to_string(path) else { return };
+    conf_text(&text, path, vars, config, Some(seen));
+}
+
+/// The settings hyprlang `text` (a part of Lituus's file) makes, as if it were `file`; its
+/// `source` lines aren't followed.
+fn conf_settings(text: &str, file: &Path) -> Vec<Setting> {
+    let mut config = Config::default();
+    conf_text(text, file, &mut HashMap::new(), &mut config, None);
+    config.settings
+}
+
+/// The settings a part of Lituus's file makes (`text`, in Lua or hyprlang, as if it were
+/// `file`): what a later line of the user's config is compared with (`Set::undoes`).
+pub fn settings_in(text: &str, file: &Path, lua: bool) -> Vec<Setting> {
+    if lua { parse_lua(text, file).settings } else { conf_settings(text, file) }
+}
+
+/// A `device { … }` block being read: the device's name, and its options with their values and
+/// lines.
+struct DeviceBlock {
+    name: String,
+    options: Vec<(String, String, usize)>,
+}
+
+/// A `monitorv2 { … }` block being read: its output with its line, and its other fields.
+#[derive(Default)]
+struct MonitorBlock {
+    output: Option<(String, usize)>,
+    fields: Vec<(String, String)>,
+}
+
+/// Reads the hyprlang `text` of `path` into `config`, and the files its `source` lines name
+/// with `seen` (the files read so far); without, they aren't read.
+fn conf_text(
+    text: &str,
+    path: &Path,
+    vars: &mut HashMap<String, String>,
+    config: &mut Config,
+    mut seen: Option<&mut Vec<PathBuf>>,
+) {
     let dir = path.parent().unwrap_or(Path::new("."));
-    let mut submap = String::new();
-    // The blocks the line is in ("input", "touchpad"), and the device block's name and options.
+    let mut submap: (String, String) = Default::default();
+    // The blocks the line is in ("input", "touchpad"), and the device or monitorv2 block.
     let mut blocks: Vec<String> = Vec::new();
-    let mut device: Option<(String, Vec<(String, usize)>)> = None;
+    let mut device: Option<DeviceBlock> = None;
+    let mut monitor: Option<MonitorBlock> = None;
     let is_device = |b: &str| b == "device" || b.starts_with("device:");
     for (i, raw) in text.lines().enumerate() {
         let line = conf_line(raw);
@@ -1642,21 +2000,37 @@ fn read_conf(path: &Path, vars: &mut HashMap<String, String>, config: &mut Confi
         if let Some(block) = trimmed.strip_suffix('{').filter(|b| !b.contains('=')).map(str::trim) {
             if is_device(block) {
                 // `device:name {` before Hyprland 0.38.
-                device = Some((block.strip_prefix("device:").unwrap_or_default().trim().to_owned(), Vec::new()));
+                let name = block.strip_prefix("device:").unwrap_or_default().trim().to_owned();
+                device = Some(DeviceBlock { name, options: Vec::new() });
+            } else if block == "monitorv2" {
+                monitor = Some(MonitorBlock::default());
             }
             blocks.push(block.to_owned());
             continue;
         }
         if trimmed == "}" {
-            if blocks.pop().is_some_and(|b| is_device(&b))
-                && let Some((name, options)) = device.take()
-                && !name.is_empty()
-            {
-                config.settings.extend(options.into_iter().map(|(option, line)| Setting {
-                    what: Set::Device(name.clone(), option),
-                    file: path.to_path_buf(),
-                    line,
-                }));
+            match blocks.pop() {
+                Some(b) if is_device(&b) => {
+                    if let Some(DeviceBlock { name, options }) = device.take()
+                        && !name.is_empty()
+                    {
+                        config.settings.extend(options.into_iter().map(|(option, value, line)| Setting {
+                            what: Set::Device(name.clone(), option, value),
+                            file: path.to_path_buf(),
+                            line,
+                        }));
+                    }
+                }
+                Some(b) if b == "monitorv2" => {
+                    if let Some(MonitorBlock { output: Some((output, line)), fields }) = monitor.take() {
+                        config.settings.push(Setting {
+                            what: Set::Monitor(output, fields),
+                            file: path.to_path_buf(),
+                            line,
+                        });
+                    }
+                }
+                _ => {}
             }
             continue;
         }
@@ -1668,11 +2042,19 @@ fn read_conf(path: &Path, vars: &mut HashMap<String, String>, config: &mut Confi
             continue;
         }
         let value = substitute(value, vars);
-        if let Some((device_name, options)) = device.as_mut() {
+        if let Some(block) = device.as_mut() {
             if name == "name" {
-                *device_name = value;
+                block.name = value;
             } else {
-                options.push((name.replace('-', "_"), i + 1));
+                block.options.push((name.replace('-', "_"), setting_value(&value), i + 1));
+            }
+            continue;
+        }
+        if let Some(block) = monitor.as_mut().filter(|_| blocks.last().is_some_and(|b| b == "monitorv2")) {
+            if name == "output" {
+                block.output = Some((value, i + 1));
+            } else {
+                block.fields.push((conf_monitor_field(name), setting_value(&value)));
             }
             continue;
         }
@@ -1682,6 +2064,7 @@ fn read_conf(path: &Path, vars: &mut HashMap<String, String>, config: &mut Confi
         }
         match name {
             "source" => {
+                let Some(seen) = seen.as_deref_mut() else { continue };
                 // Noted also when the file isn't there (yet), or was read before.
                 for target in sourced(&expand_home(&value, dir)) {
                     let before = config.ran();
@@ -1694,12 +2077,12 @@ fn read_conf(path: &Path, vars: &mut HashMap<String, String>, config: &mut Confi
                     read_conf(&target, vars, config, seen);
                 }
             }
-            "submap" => submap = if value == "reset" { String::new() } else { value.clone() },
+            "submap" => submap = conf_submap(&value),
             _ if blocks.is_empty() && is_conf_exec(name) => {
                 config.execs.push(Exec { command: value, file: path.to_path_buf(), line: i + 1 });
             }
             _ => {
-                if let Some(b) = conf_bind(name, &value, path, i + 1, &submap) {
+                if let Some(b) = conf_bind(name, &value, path, i + 1, (&submap.0, &submap.1)) {
                     config.binds.push(b);
                 }
             }
@@ -1714,25 +2097,33 @@ fn is_conf_exec(name: &str) -> bool {
 }
 
 /// What a hyprlang line `name = value` in `blocks` sets of what Lituus's pages write: a
-/// monitor's rule (`monitor = DP-1, …`, or `output` in a `monitorv2` block) or an `input` option,
-/// in a block or as `input:touchpad:tap-to-click`.
+/// monitor's rule (`monitor = DP-1, …`; a `monitorv2` block is read as a whole) or an `input`
+/// option, in a block or as `input:touchpad:tap-to-click`.
 fn conf_setting(blocks: &[String], name: &str, value: &str) -> Option<Set> {
     let path: Vec<&str> = blocks.iter().map(String::as_str).chain(name.split(':')).map(str::trim).collect();
     match path.as_slice() {
-        ["monitor"] => {
-            let output = value.split(',').next().unwrap_or_default().trim();
-            // A rule without an output is for the monitors no rule names.
-            (!output.is_empty()).then(|| Set::Monitor(output.to_owned()))
+        // A rule without an output is for the monitors no rule names.
+        ["monitor"] => conf_monitor(value).map(|(output, fields)| Set::Monitor(output, fields)),
+        ["input", rest @ ..] if !rest.is_empty() => {
+            Some(Set::Input(rest.join(".").replace('-', "_"), setting_value(value)))
         }
-        ["monitorv2", "output"] => Some(Set::Monitor(value.to_owned())),
-        ["input", rest @ ..] if !rest.is_empty() => Some(Set::Input(rest.join(".").replace('-', "_"))),
         _ => None,
     }
 }
 
 /// A `bind… = MODS, KEY, dispatcher, arg` line (`bindd` with a description before the
 /// dispatcher), as a bind.
-fn conf_bind(name: &str, value: &str, path: &Path, line: usize, submap: &str) -> Option<Bind> {
+/// The submap a hyprlang `submap = resize[, reset]` line starts, and the one it goes back to
+/// (see `Bind::submap_reset`); `submap = reset` ends it.
+fn conf_submap(value: &str) -> (String, String) {
+    let (name, reset) = value.split_once(',').unwrap_or((value, ""));
+    match name.trim() {
+        "reset" => Default::default(),
+        name => (name.to_owned(), reset.trim().to_owned()),
+    }
+}
+
+fn conf_bind(name: &str, value: &str, path: &Path, line: usize, submap: (&str, &str)) -> Option<Bind> {
     let letters = name.strip_prefix("bind")?;
     if !letters.chars().all(|c| c.is_ascii_lowercase()) {
         return None;
@@ -1763,7 +2154,8 @@ fn conf_bind(name: &str, value: &str, path: &Path, line: usize, submap: &str) ->
         file: path.to_path_buf(),
         line,
         end_line: line,
-        submap: submap.to_owned(),
+        submap: submap.0.to_owned(),
+        submap_reset: submap.1.to_owned(),
     })
 }
 
@@ -1772,7 +2164,7 @@ fn conf_bind(name: &str, value: &str, path: &Path, line: usize, submap: &str) ->
 /// keys are written as Lua writes them.
 pub fn parse_conf(text: &str, file: &Path) -> Config {
     let mut config = Config::default();
-    let mut submap = String::new();
+    let mut submap: (String, String) = Default::default();
     for (i, raw) in text.lines().enumerate() {
         let line = conf_line(raw);
         let Some((name, value)) = line.split_once('=') else { continue };
@@ -1784,10 +2176,10 @@ pub fn parse_conf(text: &str, file: &Path) -> Config {
             let keys = mods.iter().map(String::as_str).chain(std::iter::once(key)).collect::<Vec<_>>().join(" + ");
             config.unbinds.push(Unbind { keys, file: file.to_path_buf(), line: i + 1 });
         } else if name == "submap" {
-            submap = if value == "reset" { String::new() } else { value.to_owned() };
+            submap = conf_submap(value);
         } else if is_conf_exec(name) {
             config.execs.push(Exec { command: value.to_owned(), file: file.to_path_buf(), line: i + 1 });
-        } else if let Some(b) = conf_bind(name, value, file, i + 1, &submap) {
+        } else if let Some(b) = conf_bind(name, value, file, i + 1, (&submap.0, &submap.1)) {
             config.binds.push(b);
         }
     }
@@ -1853,6 +2245,7 @@ mod tests {
     fn dispatcher(b: &Bind) -> (&str, &[Value]) {
         match &b.action {
             Action::Dispatcher { name, args } => (name, args),
+            Action::Hyprlang { dispatcher, .. } => (dispatcher, &[]),
             Action::Unread => ("", &[]),
         }
     }
@@ -1983,7 +2376,7 @@ end)
         );
         assert!(binds[3].flags.locked && binds[3].flags.repeating);
         assert_eq!(dispatcher(&binds[4]).0, "window.drag");
-        assert_eq!((binds[5].submap.as_str(), dispatcher(&binds[5]).0), ("resize", "resizeactive"));
+        assert_eq!((binds[5].submap.as_str(), dispatcher(&binds[5]).0), ("resize", "window.resize"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -2027,12 +2420,87 @@ end)
             line: 0,
             end_line: 0,
             submap: String::new(),
+            submap_reset: String::new(),
         };
         assert_eq!(
             b.to_lua().unwrap(),
             r#"hl.bind("SUPER + D", hl.dsp.exec_cmd("rofi -show \"drun\""), { locked = true, description = "Open the app launcher" })"#
         );
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A hyprlang dispatcher Lituus has no Lua for, or with an argument Lua's form has no field
+    /// for, isn't written in Lua under its hyprlang name: `hl.dsp.resizeactive("10% 0")` calls a
+    /// field `hl.dsp` doesn't have, an error that stops the rest of lituus.lua from loading
+    /// (Hyprland 0.57.2). It goes back into hyprlang as it was. `pass` takes its window in a table.
+    #[test]
+    fn a_hyprlang_dispatcher_without_a_lua_name_isnt_written_in_lua() {
+        let conf = "binde = , right, resizeactive, 10% 0\nbind = ALT, Tab, cyclenext, visible\nbind = SUPER, F10, pass, class:^(obs)$\n";
+        let binds = parse_conf(conf, Path::new("x.conf")).binds;
+        assert_eq!(binds[0].to_lua(), None);
+        assert_eq!(binds[1].to_lua(), None);
+        assert_eq!(binds[0].to_conf().as_deref(), Some("binde = , right, resizeactive, 10% 0"));
+        assert_eq!(binds[1].to_conf().as_deref(), Some("bind = ALT, Tab, cyclenext, visible"));
+        assert_eq!(binds[0].action.text(), Some("10% 0"));
+        assert_eq!(
+            binds[2].to_lua().as_deref(),
+            Some(r#"hl.bind("SUPER + F10", hl.dsp.pass({ window = "class:^(obs)$" }))"#)
+        );
+        assert_eq!(binds[2].to_conf().as_deref(), Some("bind = SUPER, F10, pass, class:^(obs)$"));
+    }
+
+    /// A submap's bind is written inside its submap's function: `hl.bind` has no `submap` option
+    /// and ignores one, so the bind would be a global one (what Hyprland makes of it is checked
+    /// in tests/verify.rs). It reads back in its submap, and so does the form Lituus 0.6.0 wrote,
+    /// so that its part is written again as it was meant.
+    #[test]
+    fn a_submaps_bind_is_written_inside_its_submap() {
+        let conf = "submap = resize\nbinde = , right, exec, notify-send wider\nsubmap = reset\n";
+        let bind = parse_conf(conf, Path::new("x.conf")).binds.remove(0);
+        assert_eq!(bind.submap, "resize");
+        let lua = bind.to_lua().unwrap();
+        assert!(!lua.contains("submap ="), "hl.bind has no such option: {lua}");
+        assert!(lua.starts_with(r#"hl.define_submap("resize", function() hl.bind("right", "#), "{lua}");
+        assert!(lua.ends_with(", { repeating = true }) end)"), "{lua}");
+        let again = parse_lua(&lua, Path::new("x.lua")).binds;
+        assert_eq!(again.len(), 1, "{lua}");
+        assert_eq!((&again[0].submap, &again[0].action, &again[0].flags), (&bind.submap, &bind.action, &bind.flags));
+        assert_eq!(again[0].to_lua().unwrap(), lua);
+        // As Lituus 0.6.0 and before wrote it: Hyprland has no such option, and makes a global
+        // bind of it. So does Lituus, and it keeps the option as written (Lituus's own part reads
+        // it as it was meant: `parts::shortcuts::unstale`).
+        let old = r#"hl.bind("escape", hl.dsp.submap("reset"), { submap = "resize" })"#;
+        let read = parse_lua(old, Path::new("x.lua")).binds;
+        assert_eq!(read[0].submap, "");
+        assert_eq!(read[0].to_lua().as_deref(), Some(old));
+    }
+
+    /// A one-shot submap goes back to its reset submap after any of its binds; Hyprland keeps
+    /// that per bind, so a bind written again keeps it, in Lua and in hyprlang.
+    #[test]
+    fn a_one_shot_submaps_bind_keeps_where_it_goes_back_to() {
+        let lua = r#"hl.define_submap("open", "reset", function()
+    hl.bind("F", hl.dsp.exec_cmd("firefox"))
+end)
+hl.define_submap("plain", function() hl.bind("G", hl.dsp.exec_cmd("gimp")) end)
+"#;
+        let binds = parse_lua(lua, Path::new("x.lua")).binds;
+        let at = |b: &Bind| (b.submap.clone(), b.submap_reset.clone());
+        assert_eq!(at(&binds[0]), ("open".into(), "reset".into()));
+        assert_eq!(at(&binds[1]), ("plain".into(), String::new()));
+        let again = binds[0].to_lua().unwrap();
+        assert_eq!(
+            again,
+            r#"hl.define_submap("open", "reset", function() hl.bind("F", hl.dsp.exec_cmd("firefox")) end)"#
+        );
+        assert_eq!(at(&parse_lua(&again, Path::new("x.lua")).binds[0]), at(&binds[0]));
+        let conf = parse_conf(
+            "submap = open, reset\nbind = , F, exec, firefox\nsubmap = reset\nbind = , G, exec, gimp\n",
+            Path::new("x.conf"),
+        )
+        .binds;
+        assert_eq!(at(&conf[0]), ("open".into(), "reset".into()));
+        assert_eq!(at(&conf[1]), (String::new(), String::new()));
     }
 
     #[test]
@@ -2112,6 +2580,69 @@ end)
         assert_eq!(b.to_lua().as_deref(), Some(lua));
     }
 
+    /// A hyprlang dispatcher that Lua names otherwise keeps an argument Lua's form doesn't carry:
+    /// `movewindow, mon:+1` isn't a direction, nor is `closewindow, class:mpv` the window in focus.
+    /// Read as the Lua form, the argument was lost, and the bind written back (changed or turned
+    /// on again in lituus.conf) did something else: `movewindow, l`, `killactive`.
+    #[test]
+    fn a_hyprlang_dispatchers_argument_is_kept() {
+        for line in [
+            "bind = SUPER SHIFT, M, movewindow, mon:+1",
+            "bind = SUPER, X, closewindow, class:mpv",
+            "bind = SUPER, K, killwindow, title:^(Firefox)$",
+            "bind = SUPER, V, togglefloating, class:mpv",
+            "bind = SUPER, C, centerwindow, 1",
+            "bind = SUPER, P, pin, class:mpv",
+            "bind = SUPER, O, pseudo, class:mpv",
+            "bind = SUPER, F, fullscreen, 2",
+            "bind = SUPER, M, movetoworkspace, 3,class:mpv",
+            "bind = SUPER, N, movetoworkspacesilent, name:mail",
+            "binde = , right, resizeactive, 10 -10",
+            "bind = SUPER, R, resizeactive, exact 800 600",
+            "bind = ALT, Tab, cyclenext,",
+            "bind = ALT SHIFT, Tab, cyclenext, prev",
+            "bind = SUPER CTRL, left, swapwindow, l",
+            "bind = SUPER, T, settiled, class:mpv",
+            "bindl = , F12, dpms, off eDP-1",
+            "bindl = , F11, dpms, on",
+        ] {
+            let b = parse_conf(&format!("{line}\n"), Path::new("x.conf")).binds.remove(0);
+            assert_eq!(b.to_conf().as_deref(), Some(line), "{:?}", b.action);
+            // In Lua too, read back as the same bind, where Lua has a form for it.
+            if let Some(lua) = b.to_lua() {
+                let again = parse_lua(&lua, Path::new("x.lua")).binds.remove(0);
+                assert_eq!(again.to_conf().as_deref(), Some(line), "{lua}");
+            }
+        }
+        // Into the Lua form's own fields, as Hyprland 0.55 to 0.57 take them.
+        let lua = |line: &str| parse_conf(line, Path::new("x.conf")).binds.remove(0).action.to_lua();
+        for (line, want) in [
+            ("bind = SUPER, X, closewindow, class:mpv", r#"hl.dsp.window.close({ window = "class:mpv" })"#),
+            ("bind = SUPER SHIFT, M, movewindow, mon:+1", r#"hl.dsp.window.move({ monitor = "+1" })"#),
+            (
+                "bind = SUPER, M, movetoworkspace, 3,class:mpv",
+                r#"hl.dsp.window.move({ workspace = 3, window = "class:mpv" })"#,
+            ),
+            ("binde = , right, resizeactive, 10 -10", "hl.dsp.window.resize({ x = 10, y = -10, relative = true })"),
+            ("bind = ALT SHIFT, Tab, cyclenext, prev", "hl.dsp.window.cycle_next({ next = false })"),
+            ("bind = SUPER CTRL, left, swapwindow, l", r#"hl.dsp.window.swap({ direction = "left" })"#),
+            ("bindl = , F12, dpms, off eDP-1", r#"hl.dsp.dpms({ action = "off", monitor = "eDP-1" })"#),
+        ] {
+            assert_eq!(lua(&format!("{line}\n")).as_deref(), Some(want), "{line}");
+        }
+        // With the arguments Lua's form has, they're still read as it.
+        let lua = |line: &str| parse_conf(line, Path::new("x.conf")).binds.remove(0).action.to_lua();
+        assert_eq!(
+            lua("bind = SUPER SHIFT, left, movewindow, l\n").as_deref(),
+            Some(r#"hl.dsp.window.move({ direction = "left" })"#)
+        );
+        assert_eq!(lua("bind = SUPER, C, killactive,\n").as_deref(), Some("hl.dsp.window.close()"));
+        assert_eq!(
+            lua("bind = SUPER, F, fullscreen, 1\n").as_deref(),
+            Some(r#"hl.dsp.window.fullscreen({ mode = "maximized" })"#)
+        );
+    }
+
     /// A carriage return pasted into a description or command is escaped, and read back.
     #[test]
     fn a_carriage_return_is_escaped() {
@@ -2156,5 +2687,104 @@ end)
         assert_eq!(split_lua_keys("super_l + A + B"), (vec!["SUPER_L".into()], "A + B".into()));
         assert_eq!(split_conf_mods("SUPER_SHIFT"), ["SUPER", "SHIFT"]);
         assert_eq!(modifier_bit("ctrl"), Some(4));
+    }
+
+    /// What a later line is compared with (R7-3): each value as Hyprland reads it.
+    #[test]
+    fn values_as_hyprland_reads_them() {
+        assert_eq!(setting_value("\"1.50\""), "1.5");
+        assert_eq!(setting_value("true"), "1");
+        assert_eq!(setting_value("Off"), "0");
+        assert_eq!(setting_value("3840x2160@60.000"), "3840x2160@60");
+        assert_eq!(setting_value("-1920x0"), "-1920x0");
+        assert_eq!(setting_value("-0.25"), "-0.25");
+        assert_eq!(setting_value("1.18.1"), "1.18.1");
+        assert_eq!(setting_value("grp:win_space_toggle,ctrl:nocaps"), "grp:win_space_toggle,ctrl:nocaps");
+        assert_eq!(setting_value(",intl"), ",intl");
+    }
+
+    /// Lituus's own parts read to the same settings in Lua and in hyprlang, so a later line in
+    /// either is compared with the same values; and a later one that sets them the same doesn't
+    /// undo them, one that sets something else does (R7-3).
+    #[test]
+    fn lituus_parts_read_alike_in_both_languages() {
+        use crate::input::{Device, DeviceSettings, InputSettings, MouseSettings};
+        let file = Path::new("lituus.lua");
+        let sorted = |text: &str, lua: bool| {
+            let mut sets: Vec<Set> = settings_in(text, file, lua).into_iter().map(|s| s.what).collect();
+            sets.sort_by_key(|s| format!("{s:?}"));
+            sets
+        };
+        let mut input = InputSettings::default();
+        input.keyboard.repeat_rate = 33;
+        input.keyboard.numlock = true;
+        input.mouse.sensitivity = -0.25;
+        input.touchpad.tap_to_click = false;
+        input.devices.push(Device {
+            name: "logitech-mx-master-3s".into(),
+            settings: DeviceSettings::Mouse(MouseSettings { sensitivity: 0.4, ..MouseSettings::default() }),
+        });
+        let lua = sorted(&input.file(true), true);
+        assert_eq!(lua, sorted(&input.file(false), false));
+        assert!(lua.contains(&Set::Input("numlock_by_default".into(), "1".into())), "{lua:?}");
+        assert!(lua.contains(&Set::Device("logitech-mx-master-3s".into(), "sensitivity".into(), "0.4".into())));
+
+        let all: Vec<crate::model::Monitor> =
+            serde_json::from_str(include_str!("../tests/fixtures/monitors.json")).unwrap();
+        let mut rules: Vec<crate::rules::MonitorRule> =
+            all.iter().map(|m| crate::rules::MonitorRule::from_monitor(m, &all)).collect();
+        rules[1].vrr = Some(1);
+        rules[2].transform = 1;
+        rules[2].reserved = [40, 0, 0, 0];
+        let by_output = |sets: Vec<Setting>| {
+            let mut rules: Vec<(String, Vec<(String, String)>)> = Vec::new();
+            for s in sets {
+                let Set::Monitor(output, fields) = s.what else { continue };
+                match rules.iter_mut().find(|(o, _)| *o == output) {
+                    Some((_, all)) => all.extend(fields),
+                    None => rules.push((output, fields)),
+                }
+            }
+            rules
+        };
+        let lua = by_output(settings_in(&crate::rules::file(true, None, &rules, &[]), file, true));
+        let conf = by_output(settings_in(&crate::rules::file(false, None, &rules, &[]), file, false));
+        assert_eq!(lua.len(), rules.len());
+        for ((output, lua), (_, conf)) in lua.iter().zip(&conf) {
+            let (lua, conf) = (Set::Monitor(output.clone(), lua.clone()), Set::Monitor(output.clone(), conf.clone()));
+            assert!(!lua.undoes(&conf, true) && !conf.undoes(&lua, false), "{lua:?}\n{conf:?}");
+        }
+        // Lua: a later rule gives only what it changes.
+        let (output, mine) = &lua[2];
+        let mine = Set::Monitor(output.clone(), mine.clone());
+        let later = |fields: &[(&str, &str)]| {
+            Set::Monitor(output.clone(), fields.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect())
+        };
+        assert!(!later(&[("transform", "1")]).undoes(&mine, true));
+        assert!(later(&[("transform", "0")]).undoes(&mine, true));
+        assert!(!later(&[("sdr_min_luminance", "0.005")]).undoes(&mine, true));
+        assert!(later(&[("reserved_area.top", "0")]).undoes(&mine, true));
+        // hyprlang: a later rule replaces it, but not the room it reserves.
+        let conf_mine = Set::Monitor(output.clone(), conf[2].1.clone());
+        let Set::Monitor(_, same) = &conf_mine else { unreachable!() };
+        let main: Vec<(&str, &str)> =
+            same.iter().filter(|(k, _)| !k.starts_with("reserved")).map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert!(!later(&main).undoes(&conf_mine, false));
+        assert!(later(&main[..3]).undoes(&conf_mine, false), "transform 1 is lost");
+        assert!(later(&[("reserved_area.top", "10")]).undoes(&conf_mine, false));
+    }
+
+    /// A `monitorv2` block is one rule, with its fields.
+    #[test]
+    fn a_monitorv2_block_is_one_rule() {
+        let text = "monitorv2 {\n  output = DP-1\n  mode = 2560x1440@144\n  sdrbrightness = 1.2\n}\n";
+        let sets: Vec<Set> = settings_in(text, Path::new("hyprland.conf"), false).into_iter().map(|s| s.what).collect();
+        assert_eq!(
+            sets,
+            [Set::Monitor(
+                "DP-1".into(),
+                vec![("mode".into(), "2560x1440@144".into()), ("sdr_brightness".into(), "1.2".into())]
+            )]
+        );
     }
 }
