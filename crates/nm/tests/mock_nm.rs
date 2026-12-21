@@ -510,11 +510,9 @@ async fn a_failed_attempt_says_why() {
     // State 1: activating.
     let active: String = bus.mock("AddActiveConnection", &(vec![&wifi], &cafe_conn, "/", "cafeactive", 1u32)).await;
     let client = Client::new(bus.connect().await);
-    let waiting = tokio::spawn({
-        let (client, active, wifi) = (client.clone(), active.clone(), wifi.clone());
-        async move { client.outcome(&active, Some(&wifi)).await }
-    });
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Watched before the signals go out, so neither is missed. (Waiting 300 ms instead was too
+    // short on CI on 2026-12-13: the device's signal was missed, and the outcome was Stopped.)
+    let attempt = client.watch_attempt(&active, Some(&wifi)).await.unwrap();
     let emit =
         |path: String, interface: &'static str, signature: &'static str, args: Vec<zbus::zvariant::Value<'static>>| {
             let bus = &bus;
@@ -537,7 +535,7 @@ async fn a_failed_attempt_says_why() {
     // Active connection: DEACTIVATED (4), reason DEVICE_DISCONNECTED (3).
     emit(active.clone(), "org.freedesktop.NetworkManager.Connection.Active", "uu", vec![4u32.into(), 3u32.into()])
         .await;
-    let outcome = tokio::time::timeout(Duration::from_secs(5), waiting).await.unwrap().unwrap().unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(5), attempt.outcome()).await.unwrap();
     assert_eq!(outcome, Outcome::Failed("The network rejected the password.".into()));
 }
 
