@@ -4,7 +4,6 @@
 //! which pointer is a mouse and which a touchpad, so that comes from the kernel (udev's tags).
 
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 
@@ -12,12 +11,12 @@ use lituus_hypr::{
     ConfigFile, Device, DeviceSettings, Devices, Hyprland, InputSettings, Layout, MouseSettings, OPTIONS, Set, Setting,
     TouchpadSettings, Value, config_dir, option_name,
 };
-use slint::{Model, ModelRc, SharedString, VecModel};
+use slint::{ModelRc, SharedString, VecModel};
 
 use crate::xkb::{self, Registry};
 use crate::{
-    HeroInfo, Hint, InputBar, InputRow, InputSection, KeyboardView, LayoutRow, MainWindow, MouseView, PointerSetting,
-    update,
+    HeroInfo, Hint, InputBar, InputRow, InputRows, InputSection, KeyboardView, LayoutRow, MainWindow, MouseView,
+    PointerSetting, rows, update,
 };
 
 /// The name of the Input part of Lituus's file.
@@ -974,15 +973,16 @@ pub fn mouse_keys(state: &State) -> Vec<Hint> {
     if has_settings(state) { vec![Hint::new("↑↓", "Select")] } else { Vec::new() }
 }
 
-pub fn keyboard_view(state: &mut State) -> KeyboardView {
+/// The Keyboard page, and its layouts' rows (`rows`).
+pub fn keyboard_view(state: &mut State) -> (KeyboardView, Vec<LayoutRow>) {
     let mut v = KeyboardView::default();
     if !has_settings(state) {
         (v.state, v.empty_title, v.empty_text) = empty(state, "Keyboard");
-        return v;
+        return (v, Vec::new());
     }
     state.registry();
     let state = &*state;
-    let Some(registry) = &state.registry else { return v };
+    let Some(registry) = &state.registry else { return (v, Vec::new()) };
     v.state = s("list");
     let k = &state.settings.keyboard;
     let names: Vec<String> = k.layouts.iter().map(|l| registry.describe(&l.layout, &l.variant)).collect();
@@ -1006,26 +1006,24 @@ pub fn keyboard_view(state: &mut State) -> KeyboardView {
         detail: s(format!("{code}   {count}")),
     };
     v.can_switch = k.layouts.len() > 1;
-    v.layouts = model(
-        names
-            .iter()
-            .enumerate()
-            .map(|(i, name)| {
-                let place = if i == 0 { "first, so it's the one at login".to_owned() } else { ordinal(i) };
-                let in_use = active == Some(i);
-                LayoutRow {
-                    name: s(name),
-                    meta: s(if in_use { format!("In use · {place}") } else { capitalised(&place) }),
-                    code: s(match k.layouts[i].variant.as_str() {
-                        "" => k.layouts[i].layout.clone(),
-                        variant => format!("{} · {variant}", k.layouts[i].layout),
-                    }),
-                    active: in_use,
-                    selected: i == state.layout,
-                }
-            })
-            .collect(),
-    );
+    let layouts: Vec<LayoutRow> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let place = if i == 0 { "first, so it's the one at login".to_owned() } else { ordinal(i) };
+            let in_use = active == Some(i);
+            LayoutRow {
+                name: s(name),
+                meta: s(if in_use { format!("In use · {place}") } else { capitalised(&place) }),
+                code: s(match k.layouts[i].variant.as_str() {
+                    "" => k.layouts[i].layout.clone(),
+                    variant => format!("{} · {variant}", k.layouts[i].layout),
+                }),
+                active: in_use,
+                selected: i == state.layout,
+            }
+        })
+        .collect();
     v.can_add = k.layouts.len() < MAX_LAYOUTS;
     v.add_note = s(if v.can_add { "" } else { "Up to four: xkb switches between four layouts at most" });
     let (labels, i) = xkb::SWITCH.labels(options, registry);
@@ -1078,7 +1076,7 @@ pub fn keyboard_view(state: &mut State) -> KeyboardView {
         });
     }
     v.bar = bar(state);
-    v
+    (v, layouts)
 }
 
 /// "−0.30": the speed as the page shows it.
@@ -1319,11 +1317,13 @@ fn bluez<'a>(p: &Pointer, bt: &'a [lituus_bt::Device]) -> Option<&'a lituus_bt::
     })
 }
 
-pub fn mouse_view(state: &State, bt: &[lituus_bt::Device]) -> MouseView {
+/// The Mouse & touchpad page, and the selected entry's settings' rows (`rows`).
+pub fn mouse_view(state: &State, bt: &[lituus_bt::Device]) -> (MouseView, Vec<PointerSetting>) {
     let mut v = MouseView::default();
+    let mut list = Vec::new();
     if !has_settings(state) {
         (v.state, v.empty_title, v.empty_text) = empty(state, "Mouse & touchpad");
-        return v;
+        return (v, Vec::new());
     }
     v.state = s("list");
     let mice = state.pointers.iter().filter(|p| matches!(p.kind(), Kind::Mouse | Kind::Stick)).count();
@@ -1461,7 +1461,7 @@ pub fn mouse_view(state: &State, bt: &[lituus_bt::Device]) -> MouseView {
             });
             v.status_tone = s("muted");
             let (rows, _) = mouse_settings(m, None);
-            v.settings = model(rows);
+            list = rows;
             v.note = s("Speed, acceleration and left-handed are for touchpads too: Hyprland has one of each for both.");
         }
         Selected::Touchpads => {
@@ -1473,7 +1473,7 @@ pub fn mouse_view(state: &State, bt: &[lituus_bt::Device]) -> MouseView {
             });
             v.status_tone = s("muted");
             let (rows, _) = touchpad_settings(m.sensitivity, t, None);
-            v.settings = model(rows);
+            list = rows;
         }
         Selected::Device(name) => {
             let p = state.pointers.iter().find(|p| p.name == *name);
@@ -1499,7 +1499,7 @@ pub fn mouse_view(state: &State, bt: &[lituus_bt::Device]) -> MouseView {
                     });
                     v.status_tone = s("accent");
                     v.action = s("Use the defaults");
-                    v.settings = model(rows);
+                    list = rows;
                 }
                 None => {
                     let of = if p.is_some_and(|p| p.kind().touchpad()) { "Every touchpad" } else { "Every mouse" };
@@ -1512,7 +1512,7 @@ pub fn mouse_view(state: &State, bt: &[lituus_bt::Device]) -> MouseView {
         }
     }
     v.bar = bar(state);
-    v
+    (v, list)
 }
 
 fn shorten_home(path: &str) -> String {
@@ -1523,44 +1523,37 @@ fn shorten_home(path: &str) -> String {
 }
 
 thread_local! {
-    /// The layouts and the selected entry's settings, each kept as one model: replacing it would
-    /// rebuild the row being dragged (a layout's handle, a slider), and the drag would stop.
-    static LAYOUTS: Rc<VecModel<LayoutRow>> = Rc::new(VecModel::default());
-    static SETTINGS: Rc<VecModel<PointerSetting>> = Rc::new(VecModel::default());
+    /// The layouts and the selected entry's settings (`rows`): a layout's handle and a slider
+    /// keep their row, and a drag on them goes on, while the page renders.
+    static LAYOUTS: rows::List<LayoutRow> = rows::List::default();
+    static SETTINGS: rows::List<PointerSetting> = rows::List::default();
 }
 
-/// `rows` in `model`: the rows that changed are replaced, the others left as they are.
-pub fn kept<T: Clone + PartialEq + 'static>(model: &Rc<VecModel<T>>, rows: &ModelRc<T>) -> ModelRc<T> {
-    let rows: Vec<T> = rows.iter().collect();
-    if model.row_count() == rows.len() {
-        for (i, row) in rows.into_iter().enumerate() {
-            if model.row_data(i).as_ref() != Some(&row) {
-                model.set_row_data(i, row);
-            }
-        }
-    } else {
-        model.set_vec(rows);
-    }
-    ModelRc::from(model.clone())
+/// Binds the two pages' lists, once.
+pub fn bind_rows(window: &MainWindow) {
+    let g = slint::ComponentHandle::global::<InputRows>(window);
+    LAYOUTS.with(|l| g.set_layouts(rows::model(l)));
+    SETTINGS.with(|l| g.set_settings(rows::model(l)));
 }
 
 /// The Keyboard page, while it's open.
 pub fn render_keyboard(window: &MainWindow, state: &mut State) {
-    let mut v = keyboard_view(state);
-    v.layouts = LAYOUTS.with(|m| kept(m, &v.layouts));
+    let (v, layouts) = keyboard_view(state);
     window.set_keyboard(v);
+    LAYOUTS.with(|l| rows::show(l, layouts));
 }
 
 /// The Mouse page, while it's open.
 pub fn render_mouse(window: &MainWindow, state: &mut State, bt: Option<&lituus_bt::Snapshot>) {
-    let mut v = mouse_view(state, bt.map(|b| b.devices.as_slice()).unwrap_or_default());
-    v.settings = SETTINGS.with(|m| kept(m, &v.settings));
+    let (v, settings) = mouse_view(state, bt.map(|b| b.devices.as_slice()).unwrap_or_default());
     window.set_mouse(v);
+    SETTINGS.with(|l| rows::show(l, settings));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use slint::Model;
 
     fn devices() -> Devices {
         Devices::parse(include_str!("../../hypr/tests/fixtures/devices.json")).unwrap()
@@ -1703,12 +1696,12 @@ B: PROP=5
     #[test]
     fn the_keyboard_page() {
         let (mut st, dir) = state_in("keyboard");
-        let v = keyboard_view(&mut st);
+        let (v, layouts) = keyboard_view(&mut st);
         assert_eq!(v.state, "list");
         assert_eq!(v.hero.name, "German (Switzerland)");
         assert_eq!(v.hero.meta, "In use · Super + Space switches to English (US)");
         assert_eq!(v.hero.detail, "ch   2 layouts");
-        let rows: Vec<(String, String)> = v.layouts.iter().map(|r| (r.name.to_string(), r.meta.to_string())).collect();
+        let rows: Vec<(String, String)> = layouts.iter().map(|r| (r.name.to_string(), r.meta.to_string())).collect();
         assert_eq!(
             rows,
             [
@@ -1737,27 +1730,27 @@ B: PROP=5
         assert_eq!(st.settings.keyboard.repeat_delay, 300);
         let file = std::fs::read_to_string(dir.join("lituus.lua")).unwrap();
         assert!(file.contains("repeat_delay = 300,"), "{file}");
-        let v = keyboard_view(&mut st);
+        let (v, _) = keyboard_view(&mut st);
         assert_eq!(v.delay_differs, "Changed from 600 ms");
         // Hyprland isn't there to take it, but the file has it.
         assert!(v.bar.text.contains("Hyprland didn't take the change"), "{}", v.bar.text);
         st.error = None;
         st.hypr = None;
-        assert_eq!(keyboard_view(&mut st).bar.text, "Repeat delay applied and saved to");
+        assert_eq!(keyboard_view(&mut st).0.bar.text, "Repeat delay applied and saved to");
         // The hero says it for a few seconds; Revert stays until the page is left.
-        assert!(keyboard_view(&mut st).bar.recent);
+        assert!(keyboard_view(&mut st).0.bar.recent);
         st.changed_at = Some(std::time::Instant::now() - SAYS_CHANGE);
-        let v = keyboard_view(&mut st);
+        let (v, _) = keyboard_view(&mut st);
         assert!(!v.bar.recent && v.bar.can_revert);
         left(&mut st);
-        assert!(!keyboard_view(&mut st).bar.can_revert);
+        assert!(!keyboard_view(&mut st).0.bar.can_revert);
         act(&w, &mut st, "caps", "1", 0.0);
         assert_eq!(st.settings.keyboard.options, "grp:win_space_toggle,lv3:ralt_switch,ctrl:nocaps");
         act(&w, &mut st, "revert", "", 0.0);
         // Only the last change goes back.
         assert_eq!(st.settings.keyboard.options, "grp:win_space_toggle,lv3:ralt_switch");
         assert_eq!(st.settings.keyboard.repeat_delay, 300);
-        let v = keyboard_view(&mut st);
+        let (v, _) = keyboard_view(&mut st);
         assert_eq!(v.bar.text, "Reverted, and saved to");
         assert!(!v.bar.can_revert);
         assert!(!std::fs::read_to_string(dir.join("lituus.lua")).unwrap().contains("ctrl:nocaps"));
@@ -1775,13 +1768,13 @@ B: PROP=5
         assert_eq!(st.settings.mouse.accel_profile, "flat");
         act(&w, &mut st, "revert", "", 0.0);
         assert_eq!(st.settings.mouse.accel_profile, "");
-        let text = mouse_view(&st, &[]).bar.text;
+        let text = mouse_view(&st, &[]).0.bar.text;
         assert_eq!(text, "Saved; Hyprland goes back to the device's default when it starts again");
         // Loaded by the config: Hyprland reads it again, and nothing waits.
         st.loaded = true;
         act(&w, &mut st, "accel", "0", 0.0);
         act(&w, &mut st, "revert", "", 0.0);
-        assert_eq!(mouse_view(&st, &[]).bar.text, "Reverted, and saved to");
+        assert_eq!(mouse_view(&st, &[]).0.bar.text, "Reverted, and saved to");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1791,7 +1784,7 @@ B: PROP=5
         let w = weak();
         act(&w, &mut st, "add-open", "", 0.0);
         act(&w, &mut st, "add-query", "switz", 0.0);
-        let v = keyboard_view(&mut st);
+        let (v, _) = keyboard_view(&mut st);
         // German (Switzerland) is in use already.
         let found: Vec<String> = v.add_results.iter().map(|r| r.name.to_string()).collect();
         assert_eq!(found, ["French (Switzerland)"]);
@@ -1816,7 +1809,7 @@ B: PROP=5
             act(&w, &mut st, "add", "0", 0.0);
         }
         assert_eq!(st.settings.keyboard.layouts.len(), 4);
-        let v = keyboard_view(&mut st);
+        let (v, _) = keyboard_view(&mut st);
         assert!(!v.can_add && !v.add_note.is_empty());
         act(&w, &mut st, "add-open", "", 0.0);
         assert!(!st.add_open);
@@ -1835,7 +1828,7 @@ B: PROP=5
         st.registry = Some(Registry::default());
         act(&weak(), &mut st, "add-open", "", 0.0);
         act(&weak(), &mut st, "add-query", "US intl", 0.0);
-        let v = keyboard_view(&mut st);
+        let (v, _) = keyboard_view(&mut st);
         assert!(v.add_hint.contains("isn't there"), "{}", v.add_hint);
         assert_eq!(v.add_results.row_data(0).unwrap().code, "us · intl");
         act(&weak(), &mut st, "add", "0", 0.0);
@@ -1847,7 +1840,7 @@ B: PROP=5
     fn a_device_gets_its_own_settings_and_shows_what_differs() {
         let (mut st, dir) = state_in("own");
         let w = weak();
-        let v = mouse_view(&st, &[]);
+        let (v, _) = mouse_view(&st, &[]);
         let titles: Vec<String> = v.sections.iter().map(|s| s.title.to_string()).collect();
         assert_eq!(titles, ["DEFAULTS", "USING THE DEFAULTS"]);
         assert_eq!(v.sub, "1 mouse · no touchpad");
@@ -1856,18 +1849,18 @@ B: PROP=5
         // The keyboard's own pointer is in the list but isn't counted as a mouse, as above.
         assert_eq!(v.status, "Used by 1 mouse");
         act(&w, &mut st, "select", "dev:logitech-mx-master-3s", 0.0);
-        assert_eq!(mouse_view(&st, &[]).action, "Give it its own settings");
+        assert_eq!(mouse_view(&st, &[]).0.action, "Give it its own settings");
         // A device on the defaults has nothing of its own to change.
         act(&w, &mut st, "speed", "", -0.3);
         assert!(st.settings.devices.is_empty());
         act(&w, &mut st, "own", "", 0.0);
-        let v = mouse_view(&st, &[]);
+        let (v, _) = mouse_view(&st, &[]);
         assert_eq!(v.status, "Own settings · the same as Every mouse");
         act(&w, &mut st, "speed", "", -0.3);
         act(&w, &mut st, "accel", "0", 0.0);
-        let v = mouse_view(&st, &[]);
+        let (v, settings) = mouse_view(&st, &[]);
         assert_eq!(v.status, "Own settings · 2 differ from Every mouse");
-        let differs: Vec<String> = v.settings.iter().map(|r| r.differs.to_string()).collect();
+        let differs: Vec<String> = settings.iter().map(|r| r.differs.to_string()).collect();
         assert_eq!(differs, ["Every mouse: 0.00", "Every mouse: adaptive", "", "", ""]);
         assert_eq!(v.sections.row_data(1).unwrap().rows.row_data(0).unwrap().meta, "Speed −0.30 · flat · Bluetooth");
         assert_eq!(v.bar.text, "Acceleration for Logitech MX Master 3S applied and saved to");
@@ -1913,10 +1906,10 @@ B: PROP=5
         act(&w, &mut st, "tap", "", 0.0);
         act(&w, &mut st, "click-method", "1", 0.0);
         assert!(!st.settings.touchpad.tap_to_click && st.settings.touchpad.clickfinger);
-        let v = mouse_view(&st, &[]);
+        let (v, settings) = mouse_view(&st, &[]);
         assert_eq!(v.sub, "2 mice · 1 touchpad");
         assert_eq!(v.status, "Used by 1 touchpad");
-        let ids: Vec<String> = v.settings.iter().map(|r| r.id.to_string()).collect();
+        let ids: Vec<String> = settings.iter().map(|r| r.id.to_string()).collect();
         assert_eq!(ids, ["speed", "natural", "tap", "dwt", "scroll-method", "click-method"]);
         // The touchpads' speed is the mice's: Hyprland has one for both.
         act(&w, &mut st, "speed", "", 0.5);
@@ -1924,9 +1917,9 @@ B: PROP=5
         let name = "elan0670:00-04f3:3150-touchpad";
         act(&w, &mut st, "own", name, 0.0);
         act(&w, &mut st, "speed", "", 0.2);
-        let v = mouse_view(&st, &[]);
+        let (v, settings) = mouse_view(&st, &[]);
         assert_eq!(v.title, "ELAN0670:00 04F3:3150 Touchpad");
-        assert_eq!(v.settings.row_data(0).unwrap().differs, "Every touchpad: 0.50");
+        assert_eq!(settings[0].differs, "Every touchpad: 0.50");
         assert_eq!(st.settings.devices[0].settings, DeviceSettings::Touchpad(0.2, st.settings.touchpad.clone()));
         let file = std::fs::read_to_string(dir.join("lituus.lua")).unwrap();
         assert_eq!(InputSettings::parse(&file, true), st.settings);
@@ -1965,8 +1958,8 @@ B: PROP=5
     fn no_hyprland() {
         let mut st = State::default();
         loaded(&mut st, Err(lituus_hypr::Error::NotRunning), false);
-        assert_eq!(keyboard_view(&mut st).state, "not-running");
-        let v = mouse_view(&st, &[]);
+        assert_eq!(keyboard_view(&mut st).0.state, "not-running");
+        let (v, _) = mouse_view(&st, &[]);
         assert_eq!(v.state, "not-running");
         assert_eq!(v.empty_title, "Hyprland isn't running");
         assert_eq!(status(&st), (String::new(), String::new()));
@@ -1992,7 +1985,8 @@ B: PROP=5
         let (mut st, dir) = state_in("columns");
         let window = MainWindow::new().unwrap();
         window.set_page("keyboard".into());
-        window.set_keyboard(keyboard_view(&mut st));
+        bind_rows(&window);
+        render_keyboard(&window, &mut st);
         window.show().unwrap();
         // The smallest width, tall enough that every card is in view.
         for (w, h, columns) in [(1040.0, 1400.0, 1), (1200.0, 760.0, 2), (2000.0, 1070.0, 3)] {
@@ -2045,10 +2039,11 @@ B: PROP=5
     fn the_mouse_settings_fit_the_smallest_window() {
         use slint::{ComponentHandle, LogicalSize};
         i_slint_backend_testing::init_no_event_loop();
-        let (st, dir) = state_in("small");
+        let (mut st, dir) = state_in("small");
         let window = MainWindow::new().unwrap();
         window.set_page("mouse".into());
-        window.set_mouse(mouse_view(&st, &[]));
+        bind_rows(&window);
+        render_mouse(&window, &mut st, None);
         window.window().set_size(LogicalSize::new(1040.0, 600.0));
         window.show().unwrap();
         i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));

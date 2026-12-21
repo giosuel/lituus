@@ -118,6 +118,10 @@ bind = , XF86WLAN, exec, lituus --toggle-wifi
 source = ~/.config/hypr/lituus.conf
 ```
 
+These keys run `lituus` with Hyprland's `PATH`, the one it got at login. If `lituus` isn't on
+it, write its full path (`~/.local/bin/lituus` after the install script). The keys Lituus
+writes itself use the full path when they have to.
+
 Lituus can't set the quick popup's rule live with hyprland.conf, so the last three rules place
 it: in the top right corner under the bar. To open it at the pointer instead, use
 `move (cursor_x-(window_w*0.5)) (cursor_y+12)`.

@@ -210,6 +210,11 @@ impl Version {
         self.at_least(0, 55)
     }
 
+    /// Hyprland 0.56 and older read hyprlang (`hyprland.conf`); 0.57 dropped it.
+    pub fn hyprlang(&self) -> bool {
+        !self.at_least(0, 57)
+    }
+
     /// This version or a later one; a version Hyprland didn't give counts as the newest.
     pub fn at_least(&self, major: u32, minor: u32) -> bool {
         self.numbers().is_none_or(|(a, b, _)| (a, b) >= (major, minor))

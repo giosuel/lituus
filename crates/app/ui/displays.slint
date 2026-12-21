@@ -24,7 +24,6 @@ export struct DisplaysView {
     sub: string,
     empty-title: string,
     empty-text: string,
-    monitors: [LayoutMonitor],
     bounds-x: float,
     bounds-y: float,
     bounds-w: float,
@@ -68,7 +67,6 @@ export struct DisplaysView {
     vrr: int,
     vrr-capable: bool,
     /// Top, right, bottom, left.
-    reserved: [string],
     reserved-bad: [bool],
     reserved-hint: string,
     status: string,
@@ -87,15 +85,24 @@ export struct DisplaysView {
     config-text: string,
     /// "Name monitors by description" is on (as edited: it waits for Apply).
     by-description: bool,
-    workspaces: [WorkspaceRow],
     ws-monitors: [string],
-    profiles: [ProfileRow],
     /// Why displays.toml couldn't be read, which keeps the profiles from being saved.
     store-error: string,
     /// The profile the monitors show now, if any.
     profile: string,
     /// As edited, like the profiles' "by itself" and command.
     switch-hotplug: bool,
+}
+
+/// The page's lists, each bound once to a list that lives as long as the app (rows.rs): set again
+/// with the view on every render, a row's change could be lost (Slint 1.18), and a monitor being
+/// dragged, or a field being typed in, would be rebuilt.
+export global DisplaysRows {
+    in property <[LayoutMonitor]> monitors;
+    in property <[WorkspaceRow]> workspaces;
+    in property <[ProfileRow]> profiles;
+    /// The selected monitor's reserved area: top, right, bottom, left.
+    in property <[string]> reserved;
 }
 
 component Badge inherits Rectangle {
@@ -150,7 +157,7 @@ component Layout inherits Rectangle {
     pure function from-x(p: length) -> float { (p - root.ox) / 1px / root.k + root.bx }
     pure function from-y(p: length) -> float { (p - root.oy) / 1px / root.k + root.by }
     // Space or Enter selects one; dragging stays a mouse thing.
-    for m[i] in root.view.monitors: tile := Focusable {
+    for m[i] in DisplaysRows.monitors: tile := Focusable {
         property <bool> dragged: root.dragging == i;
         property <bool> movable: !m.disabled && !m.mirrored;
         property <float> mx: dragged ? root.at.x : m.x;
@@ -393,7 +400,7 @@ export component DisplaysPage inherits VerticalLayout {
                         Text { text: "Kept when empty"; color: Theme.faint; font-size: Type.note; width: 104px; vertical-alignment: bottom; }
                         Rectangle { horizontal-stretch: 1; }
                     }
-                    for w[i] in root.view.workspaces: HorizontalLayout {
+                    for w[i] in DisplaysRows.workspaces: HorizontalLayout {
                         height: Size.row-one;
                         spacing: 14px;
                         Text { text: w.name; color: Theme.text; font-size: Type.body; font-weight: 600; font-family: "JetBrains Mono"; width: 72px; vertical-alignment: center; }
@@ -454,8 +461,8 @@ export component DisplaysPage inherits VerticalLayout {
                     }
                     Rectangle { height: 1px; background: Theme.border; }
                     if root.view.store-error != "": Text { text: root.view.store-error; color: Theme.danger; font-size: Type.body; wrap: word-wrap; }
-                    if root.view.profiles.length == 0 && root.view.store-error == "": Text { text: "No profiles yet. Save the layout you have now as one."; color: Theme.faint; font-size: Type.body; height: 32px; vertical-alignment: center; }
-                    for p[i] in root.view.profiles: Rectangle {
+                    if DisplaysRows.profiles.length == 0 && root.view.store-error == "": Text { text: "No profiles yet. Save the layout you have now as one."; color: Theme.faint; font-size: Type.body; height: 32px; vertical-alignment: center; }
+                    for p[i] in DisplaysRows.profiles: Rectangle {
                         height: prow.preferred-height;
                         border-radius: 10px;
                         background: p.active ? Theme.accent-soft-bg : transparent;
@@ -672,7 +679,7 @@ export component DisplaysPage inherits VerticalLayout {
                                     property <bool> pending;
                                     spacing: 8px;
                                     alignment: start;
-                                    for r[k] in root.view.reserved: VerticalLayout {
+                                    for r[k] in DisplaysRows.reserved: VerticalLayout {
                                         spacing: 4px;
                                         FieldLabel { text: k == 0 ? "Top" : k == 1 ? "Right" : k == 2 ? "Bottom" : "Left"; }
                                         side := Entry {
