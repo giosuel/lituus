@@ -280,6 +280,11 @@ pub struct KeyringChanges {
     /// Secrets an agent kept before and doesn't now ("Ask each time", or NetworkManager keeps
     /// them): their keyring items go once the save is done.
     pub stale: Vec<(String, String)>,
+    /// Of the stale ones, those NetworkManager keeps from now on and the save doesn't carry (the
+    /// storage changed, nothing typed): the keyring's copy goes into the update, or it's lost.
+    /// NetworkManager merges only the secrets it holds, and it holds an agent's only in memory,
+    /// while it's connected.
+    pub carried: Vec<(String, String)>,
 }
 
 impl KeyringChanges {
@@ -287,10 +292,23 @@ impl KeyringChanges {
     pub fn new(before: Option<&lituus_nm::Settings>, after: &lituus_nm::Settings) -> Self {
         let kept_before = before.map(lituus_nm::agent::kept_keys).unwrap_or_default();
         let kept_after = lituus_nm::agent::kept_keys(after);
+        let stale: Vec<(String, String)> = kept_before.iter().filter(|k| !kept_after.contains(k)).cloned().collect();
+        let carried = stale
+            .iter()
+            // Not for a setting the connection no longer has (802.1X switched to a pre-shared key).
+            .filter(|(setting, key)| {
+                let flags = lituus_nm::agent::secret_flags(after, setting, key);
+                after.contains_key(setting)
+                    && flags & (lituus_nm::agent::secret::AGENT_OWNED | lituus_nm::agent::secret::NOT_SAVED) == 0
+                    && lituus_nm::agent::secret_value(after, setting, key).is_none()
+            })
+            .cloned()
+            .collect();
         Self {
             store: lituus_nm::agent::kept_secrets(after),
             handed_over: kept_after.iter().filter(|k| !kept_before.contains(k)).cloned().collect(),
-            stale: kept_before.into_iter().filter(|k| !kept_after.contains(k)).collect(),
+            stale,
+            carried,
         }
     }
 
@@ -549,6 +567,23 @@ mod tests {
         let mut settings = saved.clone();
         assert!(!untouched.without_keyring(&mut settings));
         assert_eq!(settings, saved, "kept for the keyring to come back");
+    }
+
+    /// A password switched from "For me only" to "All users" without being typed again goes into
+    /// the update from the keyring: NetworkManager merges only the secrets it holds (R5-3). One
+    /// switched to "Ask each time", or typed again, isn't carried.
+    #[test]
+    fn a_password_handed_to_networkmanager_untyped_is_carried() {
+        const SEC: &str = WIFI_SECURITY;
+        let pair = |s: &str, k: &str| (s.to_owned(), k.to_owned());
+        let saved = flagged(&[(SEC, "psk-flags", 1u32.into()), ("802-1x", "password-flags", 1u32.into())]);
+        let after = flagged(&[(SEC, "psk-flags", 0u32.into()), ("802-1x", "password-flags", 2u32.into())]);
+        let changes = KeyringChanges::new(Some(&saved), &after);
+        assert_eq!(changes.stale, [pair(SEC, "psk"), pair("802-1x", "password")]);
+        assert_eq!(changes.carried, [pair(SEC, "psk")]);
+        // Typed again (and 802.1X gone from the connection): nothing to carry.
+        let typed = flagged(&[(SEC, "psk-flags", 0u32.into()), (SEC, "psk", "new pass".into())]);
+        assert!(KeyringChanges::new(Some(&saved), &typed).carried.is_empty());
     }
 
     #[test]
