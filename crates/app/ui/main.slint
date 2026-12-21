@@ -14,29 +14,29 @@ import { JoinDialog, TextField, Segmented, FormRow, Modal, DialogTitle, DialogBu
 import { QuickWindow, QuickRow, QuickTile, QuickOutput } from "quick.slint";
 import { Action, Toggle, DetailItem, Chip, ChipRow, Details, DetailsPane } from "details.slint";
 import { Sidebar, Tooltip, Hero, HeroSubject, Card, ScrollCard, SettingRow, EmptyState, NavItem, NavGroup, HeroInfo, Setup, SetupStep, SetupStepRow, Highlight, CarriedNote, CarriedNotes } from "shell.slint";
-import { CommandPalette, PaletteRow, PaletteView } from "palette.slint";
+import { CommandPalette, PaletteRow, PaletteView, PaletteRows } from "palette.slint";
 import { ThemeSwatch, SourceRow } from "appearance.slint";
 import { SettingsDialog, UpdateCommand, StartAtLogin } from "settings.slint";
 import { SendFilesDialog, IncomingFileDialog, FilesView, FileRow } from "files.slint";
-import { DisplaysPage, DisplaysView, DragSnap, LayoutMonitor, WorkspaceRow, ProfileRow, KeepDialog, ConfigDialog } from "displays.slint";
-import { SoundPage, SoundView, SoundApp, SoundCard } from "sound.slint";
+import { DisplaysPage, DisplaysView, DisplaysRows, DragSnap, LayoutMonitor, WorkspaceRow, ProfileRow, KeepDialog, ConfigDialog } from "displays.slint";
+import { SoundPage, SoundView, SoundApp, SoundCard, SoundRows } from "sound.slint";
 import { PowerPage, PowerView, PowerDevice, PowerStat } from "power.slint";
-import { PrintersPage, PrintersView, PrinterRow, JobRow, FoundRow, AddPrinterDialog } from "printers.slint";
+import { PrintersPage, PrintersView, PrinterRow, JobRow, FoundRow, AddPrinterDialog, PrintersRows } from "printers.slint";
 // The apps' Appearance page; Lituus's own look is Settings' (appearance.slint).
 import { AppearancePage, AppearanceView } from "look.slint";
 import { NightPage, NightView } from "night.slint";
 import { DatePage, DateView, ZoneRow, ZonePickerDialog } from "date.slint";
 import { AccessPage, AccessView } from "access.slint";
-import { KeyboardPage, MousePage, KeyboardView, MouseView, InputRow, InputSection, PointerSetting, LayoutRow, InputBar, AddLayoutDialog, OwnSettingsDialog } from "input.slint";
-import { AppsPage, AddAppDialog, IconDialog, AppsView, AppRow, AppSection, AppFilter, AppAction, AppWas, AppFix, AppProblem, ChipLine } from "apps.slint";
+import { KeyboardPage, MousePage, KeyboardView, MouseView, InputRow, InputSection, PointerSetting, LayoutRow, InputBar, AddLayoutDialog, OwnSettingsDialog, InputRows } from "input.slint";
+import { AppsPage, AddAppDialog, IconDialog, AppsView, AppRow, AppFilter, AppAction, AppWas, AppFix, AppProblem, ChipLine, AppsRows } from "apps.slint";
 import { DefaultAppsPage, DefaultAppsView, AppChoice, KindRow, TypeRow, DaSource, AppPickerDialog, SourcesDialog } from "defaultapps.slint";
 import { SystemPage, SystemView, SystemFact, SystemFs, SystemDrive, SystemSoftware, SystemUpdate } from "system.slint";
 import { WallpaperPage, WallpaperView, WallpaperTile, WallpaperMonitor, WallpaperTakeoverDialog } from "wallpaper.slint";
-import { ShortcutsPage, ShortcutsView, ShortcutRow, ShortcutDialog, ShortcutEditDialog, ShortcutDeleteDialog } from "shortcuts.slint";
+import { ShortcutsPage, ShortcutsView, ShortcutRow, ShortcutDialog, ShortcutEditDialog, ShortcutDeleteDialog, ShortcutsRows } from "shortcuts.slint";
 import { BluetoothPage, BtPage, BtSection, BtRow, BtPair, BtPairDialog, BtAdapterDialog, BtRenameDialog } from "bluetooth.slint";
 import { Editor, EditorForm, EditorErrors, EditorOptions, EditorTab, AddressRow, RouteRow, IpFormUi, EapFormUi, PeerRow, WgFormUi, OvpnFormUi, VirtFormUi, PortRowUi, PortCandidateUi } from "editor.slint";
 
-export { Theme, Type, Size, Focus, Setup, SetupStep, CarriedNote, CarriedNotes, Highlight, ChipLine, PaletteRow, PaletteView, Hint, FilesView, FileRow, SystemView, SystemFact, SystemFs, SystemDrive, SystemSoftware, WallpaperView, WallpaperTile, WallpaperMonitor, ShortcutsView, ShortcutRow, ShortcutDialog, DisplaysView, DragSnap, LayoutMonitor, WorkspaceRow, ProfileRow, KeyboardView, MouseView, InputRow, InputSection, PointerSetting, LayoutRow, InputBar, SoundView, SoundApp, SoundCard, PowerView, PowerDevice, PowerStat, PrintersView, PrinterRow, JobRow, FoundRow, AppearanceView, NightView, DateView, ZoneRow, AccessView, ThemeSwatch, SourceRow, UpdateCommand, StartAtLogin, NavItem, NavGroup, HeroInfo, Action, Toggle, DetailItem, Chip, ChipRow, Details, BtPage, BtSection, BtRow, BtPair, QuickWindow, QuickRow, QuickTile, QuickOutput, EditorForm, EditorErrors, EditorOptions, EditorTab, AddressRow, RouteRow, IpFormUi, EapFormUi, PeerRow, WgFormUi, OvpnFormUi, VirtFormUi, PortRowUi, PortCandidateUi }
+export { Theme, Type, Size, Focus, Setup, SetupStep, CarriedNote, CarriedNotes, Highlight, ChipLine, AppsRows, PaletteRow, PaletteView, PaletteRows, Hint, FilesView, FileRow, SystemView, SystemFact, SystemFs, SystemDrive, SystemSoftware, WallpaperView, WallpaperTile, WallpaperMonitor, ShortcutsView, ShortcutsRows, ShortcutRow, ShortcutDialog, DisplaysView, DisplaysRows, DragSnap, LayoutMonitor, WorkspaceRow, ProfileRow, KeyboardView, MouseView, InputRow, InputSection, PointerSetting, LayoutRow, InputBar, InputRows, SoundView, SoundRows, SoundApp, SoundCard, PowerView, PowerDevice, PowerStat, PrintersView, PrintersRows, PrinterRow, JobRow, FoundRow, AppearanceView, NightView, DateView, ZoneRow, AccessView, ThemeSwatch, SourceRow, UpdateCommand, StartAtLogin, NavItem, NavGroup, HeroInfo, Action, Toggle, DetailItem, Chip, ChipRow, Details, BtPage, BtSection, BtRow, BtPair, QuickWindow, QuickRow, QuickTile, QuickOutput, EditorForm, EditorErrors, EditorOptions, EditorTab, AddressRow, RouteRow, IpFormUi, EapFormUi, PeerRow, WgFormUi, OvpnFormUi, VirtFormUi, PortRowUi, PortCandidateUi }
 
 /// icon: "bars" (signal bars), or an icon name. tone: "accent", "danger", "muted", "faint".
 /// indent: a port under its bridge or bond, or a VLAN under its device.

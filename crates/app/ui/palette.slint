@@ -40,11 +40,16 @@ export struct PaletteRow {
 export struct PaletteView {
     open: bool,
     editing: bool,
-    rows: [PaletteRow],
     keys: [Hint],
     empty: string,
     reveal-top: length,
     reveal-size: length,
+}
+
+/// The palette's rows, bound once to a list that lives as long as the app (rows.rs): set again
+/// with the view on every render, a row's change could be lost (Slint 1.18).
+export global PaletteRows {
+    in property <[PaletteRow]> rows;
 }
 
 component PaletteLine inherits Rectangle {
@@ -244,7 +249,7 @@ export component CommandPalette inherits Rectangle {
                         padding-top: 2px;
                         padding-bottom: 6px;
                         spacing: 2px;
-                        for row in root.view.rows: PaletteLine {
+                        for row in PaletteRows.rows: PaletteLine {
                             line: row;
                             clicked => { root.clicked(row.index); }
                             // A slider takes the focus when it's pressed: the search takes it

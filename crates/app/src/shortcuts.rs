@@ -5,7 +5,6 @@
 //! that to its own file (shortcut_edit.rs) and applies it at once with `hyprctl eval`.
 
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use lituus_hypr::{
     Action, Bind, BindConfig, ConfigFile, Hyprland, LiveBind, LuaValue as Value, config_dir, lua_string, modifier_bit,
@@ -13,10 +12,9 @@ use lituus_hypr::{
 };
 use slint::{ModelRc, SharedString, VecModel};
 
-use crate::input::kept;
 use crate::keymap::Keymap;
 use crate::shortcut_edit::{self, DIRECTIONS, Field, Form, KINDS, Mine, SECTION};
-use crate::{HeroInfo, Hint, MainWindow, ShortcutDialog, ShortcutRow, ShortcutsView, update};
+use crate::{HeroInfo, Hint, MainWindow, ShortcutDialog, ShortcutRow, ShortcutsRows, ShortcutsView, rows, update};
 
 #[derive(Default)]
 pub struct State {
@@ -1010,7 +1008,9 @@ fn loads_too_early(state: &State) -> Vec<&Bind> {
         .collect()
 }
 
-pub fn view(state: &State) -> ShortcutsView {
+/// The page, and its lists apart (`rows`).
+pub fn view(state: &State) -> (ShortcutsView, Rows) {
+    let mut r = Rows::default();
     let mut v = ShortcutsView::default();
     if !has_list(state) {
         if state.not_running {
@@ -1021,7 +1021,7 @@ pub fn view(state: &State) -> ShortcutsView {
             v.state = s("loading");
             v.empty_title = s(state.error.clone().unwrap_or_else(|| "Reading your shortcuts…".into()));
         }
-        return v;
+        return (v, r);
     }
     v.state = s("list");
     v.editable = state.editable();
@@ -1145,10 +1145,10 @@ pub fn view(state: &State) -> ShortcutsView {
     } else {
         plural(entries.len(), "shortcut matches", "shortcuts match")
     });
-    v.rows = ModelRc::new(VecModel::from(rows));
+    r.rows = rows;
     v.query = s(&state.query);
     if let Some(d) = &state.dialog {
-        v.dialog = dialog_view(state, d);
+        v.dialog = dialog_view(state, d, &mut r);
     }
     if let Some(Mine::Added { bind, .. }) = state.deleting.and_then(|i| state.mine.get(i)) {
         v.deleting = s(format!("Delete {}?", caps(bind).join(" + ")));
@@ -1158,7 +1158,7 @@ pub fn view(state: &State) -> ShortcutsView {
             caps(bind).join(" + ")
         ));
     }
-    v
+    (v, r)
 }
 
 /// The config's own text of a bind: its lines in the file.
@@ -1293,7 +1293,8 @@ fn described_target(state: &State, t: Target) -> (String, String) {
     }
 }
 
-fn dialog_view(state: &State, d: &Dialog) -> ShortcutDialog {
+/// The dialog, and its lists of actions and directions (in `r`).
+fn dialog_view(state: &State, d: &Dialog, r: &mut Rows) -> ShortcutDialog {
     let dir = state.dir();
     let Some(bind) = base(state, d) else { return ShortcutDialog::default() };
     let config_bind = match d.target {
@@ -1355,7 +1356,7 @@ fn dialog_view(state: &State, d: &Dialog) -> ShortcutDialog {
     }
     kinds.extend(KINDS.iter().map(|(_, label, _)| (*label).to_owned()));
     let offset = usize::from(f.keep.is_some());
-    v.kinds = strings(kinds);
+    r.kinds = kinds.into_iter().map(SharedString::from).collect();
     v.kind = f.kind.map_or(0, |k| k + offset) as i32;
     v.field = s(match f.field() {
         Field::None => "",
@@ -1368,7 +1369,7 @@ fn dialog_view(state: &State, d: &Dialog) -> ShortcutDialog {
     v.command = s(&f.command);
     v.workspace = s(&f.workspace);
     v.follow = f.follow;
-    v.directions = strings(DIRECTIONS.iter().map(|(label, _)| (*label).to_owned()).collect());
+    r.directions = DIRECTIONS.iter().map(|(label, _)| SharedString::from(*label)).collect();
     v.direction = f.direction as i32;
     v.special = s(&f.special);
     v.description = s(&f.description);
@@ -1778,21 +1779,39 @@ fn act_with(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, verb: &st
 }
 
 thread_local! {
-    /// The rows, and the dialog's lists of actions and directions, each kept as one model: the
-    /// window renders again now and then (a network's signal, a device), and a new model would
-    /// rebuild the row (or the open list) between a click's press and its release.
-    static ROWS: Rc<VecModel<ShortcutRow>> = Rc::new(VecModel::default());
-    static KINDS_SHOWN: Rc<VecModel<SharedString>> = Rc::new(VecModel::default());
-    static DIRECTIONS_SHOWN: Rc<VecModel<SharedString>> = Rc::new(VecModel::default());
+    /// The rows, and the dialog's lists of actions and directions (`rows`): the window renders
+    /// again now and then (a network's signal, a device), and a row (or the open list) built again
+    /// between a click's press and its release lost the click.
+    static ROWS: rows::List<ShortcutRow> = rows::List::default();
+    static KINDS_SHOWN: rows::List<SharedString> = rows::List::default();
+    static DIRECTIONS_SHOWN: rows::List<SharedString> = rows::List::default();
+}
+
+/// The page's lists (`rows`), apart from its view.
+#[derive(Debug, Default)]
+pub struct Rows {
+    /// The shortcuts and their groups' labels.
+    pub rows: Vec<ShortcutRow>,
+    /// The dialog's actions and directions.
+    pub kinds: Vec<SharedString>,
+    pub directions: Vec<SharedString>,
+}
+
+/// Binds the page's lists, once.
+pub fn bind_rows(window: &MainWindow) {
+    let g = slint::ComponentHandle::global::<ShortcutsRows>(window);
+    ROWS.with(|l| g.set_rows(rows::model(l)));
+    KINDS_SHOWN.with(|l| g.set_kinds(rows::model(l)));
+    DIRECTIONS_SHOWN.with(|l| g.set_directions(rows::model(l)));
 }
 
 /// The page, while it's open.
 pub fn render(window: &MainWindow, state: &State) {
-    let mut v = view(state);
-    v.rows = ROWS.with(|m| kept(m, &v.rows));
-    v.dialog.kinds = KINDS_SHOWN.with(|m| kept(m, &v.dialog.kinds));
-    v.dialog.directions = DIRECTIONS_SHOWN.with(|m| kept(m, &v.dialog.directions));
+    let (v, r) = view(state);
     window.set_shortcuts(v);
+    ROWS.with(|l| rows::show(l, r.rows));
+    KINDS_SHOWN.with(|l| rows::show(l, r.kinds));
+    DIRECTIONS_SHOWN.with(|l| rows::show(l, r.directions));
 }
 
 #[cfg(test)]
@@ -1821,9 +1840,8 @@ mod tests {
         (state, d)
     }
 
-    fn titles(v: &ShortcutsView) -> Vec<String> {
-        use slint::Model;
-        v.rows.iter().map(|r| if r.label.is_empty() { r.title.to_string() } else { format!("# {}", r.label) }).collect()
+    fn titles(r: &Rows) -> Vec<String> {
+        r.rows.iter().map(|r| if r.label.is_empty() { r.title.to_string() } else { format!("# {}", r.label) }).collect()
     }
 
     /// Hyprland 0.57's example config, in words and in groups.
@@ -1834,14 +1852,14 @@ mod tests {
             include_str!("../../hypr/tests/fixtures/default.lua"),
             Some(include_str!("../../hypr/tests/fixtures/binds.json")),
         );
-        let v = view(&state);
+        let (v, rows) = view(&state);
         assert_eq!(v.state, "list");
         // Its 48, and the one made with hyprctl eval (Super + Shift + B), counted the same everywhere.
         assert_eq!(v.sub, "49 shortcuts");
         assert_eq!(status(&state), "49");
         assert_eq!(v.hero.name, "Super is your main key");
         assert_eq!(v.hero.meta, "39 of 49 shortcuts use it");
-        let t = titles(&v);
+        let t = titles(&rows);
         let at = |s: &str| t.iter().position(|x| x == s).unwrap_or_else(|| panic!("{s}: {t:?}"));
         for (title, group) in [
             ("Open Kitty", "# APPS"),
@@ -1868,7 +1886,7 @@ mod tests {
             assert_eq!(label, group, "{title}");
         }
         use slint::Model;
-        let row = |title: &str| v.rows.iter().find(|r| r.title == title).unwrap();
+        let row = |title: &str| rows.rows.iter().find(|r| r.title == title).unwrap();
         let ws10 = row("Go to workspace 10");
         assert_eq!(ws10.keys.iter().collect::<Vec<_>>(), ["Super", "0"]);
         assert_eq!(ws10.from, "hyprland.lua · line 288");
@@ -1907,8 +1925,8 @@ mod tests {
         // The screen reader's key is off on Accessibility: not in the file, listed off.
         let mut state = State { hypr_dir: Some(d.clone()), access_off: [false, false, true], ..Default::default() };
         loaded(&mut state, read_at(&d, None, Some(serde_json::from_str(live).unwrap())));
-        let v = view(&state);
-        let t = titles(&v);
+        let (_, rows) = view(&state);
+        let t = titles(&rows);
         assert!(!t.iter().any(|x| x == "# NOT IN YOUR CONFIG"), "{t:?}");
         let lituus = t.iter().position(|x| x == "# LITUUS'S").unwrap_or_else(|| panic!("{t:?}"));
         assert_eq!(
@@ -1917,22 +1935,22 @@ mod tests {
             "{t:?}"
         );
         // Accessibility's keys have their switch, which works as there; Power's lid has none.
-        let zoom = row(&v, "Zoom in");
+        let zoom = row(&rows, "Zoom in");
         assert_eq!(
             (zoom.id.as_str(), zoom.from.as_str(), zoom.link, zoom.page_switch, zoom.on),
             ("page:accessibility:0", "Set on Accessibility ›", true, true, true)
         );
-        let reader = row(&v, "Turn the screen reader on or off");
+        let reader = row(&rows, "Turn the screen reader on or off");
         assert_eq!((reader.id.as_str(), reader.on, reader.keys.row_count()), ("page:accessibility:2", false, 3));
-        let lid = row(&v, "Lock or suspend when the lid closes");
+        let lid = row(&rows, "Lock or suspend when the lid closes");
         assert_eq!((lid.id.as_str(), lid.page_switch), ("page:power", false));
         use slint::Model;
-        let group = v.rows.iter().find(|r| r.label == "LITUUS'S").unwrap();
+        let group = rows.rows.iter().find(|r| r.label == "LITUUS'S").unwrap();
         assert_eq!(group.detail, "Set on Lituus's pages, in its own file; change them there");
         // The user's Super =: both run.
-        let theirs = row(&v, "Open Wl-zoom");
+        let theirs = row(&rows, "Open Wl-zoom");
         assert!(theirs.warn && theirs.options.ends_with("Lituus's Super = runs too"), "{theirs:?}");
-        assert!(!row(&v, "Close window").warn);
+        assert!(!row(&rows, "Close window").warn);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1944,26 +1962,24 @@ mod tests {
              if false then\n  hl.bind(\"SUPER + X\", hl.dsp.exit())\nend\n",
             Some(r#"[{"modmask": 64, "key": "Q"}, {"modmask": 64, "key": "T"}]"#),
         );
-        let v = view(&state);
+        let (v, rows) = view(&state);
         assert_eq!(v.sub, "3 shortcuts · 1 not in effect");
-        use slint::Model;
-        let exit = v.rows.iter().find(|r| r.title == "Exit Hyprland").unwrap();
+        let exit = rows.rows.iter().find(|r| r.title == "Exit Hyprland").unwrap();
         assert!(exit.warn && exit.options == "Not in effect now");
         assert_eq!(exit.summary, "Not in effect now · hyprland.lua · line 4");
-        let unread = v.rows.iter().find(|r| r.unread).unwrap();
+        let unread = rows.rows.iter().find(|r| r.unread).unwrap();
         assert_eq!((unread.title.as_str(), unread.from.as_str()), ("Set in your config", "hyprland.lua · line 2"));
         state.query = "close".into();
-        assert_eq!(titles(&view(&state)), ["# WINDOWS", "Close window"]);
+        assert_eq!(titles(&view(&state).1), ["# WINDOWS", "Close window"]);
         state.query = "super + t".into();
-        assert_eq!(view(&state).count, "1 shortcut matches");
+        assert_eq!(view(&state).0.count, "1 shortcut matches");
         state.query = "nothing like it".into();
-        assert_eq!(view(&state).count, "No shortcut matches");
+        assert_eq!(view(&state).0.count, "No shortcut matches");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
-    fn row(v: &ShortcutsView, title: &str) -> ShortcutRow {
-        use slint::Model;
-        v.rows.iter().find(|r| r.title == title).unwrap_or_else(|| panic!("{title}: {:?}", titles(v)))
+    fn row(r: &Rows, title: &str) -> ShortcutRow {
+        r.rows.iter().find(|row| row.title == title).cloned().unwrap_or_else(|| panic!("{title}: {:?}", titles(r)))
     }
 
     /// Reads the page again, as after Hyprland applied the change (without the live list).
@@ -1980,9 +1996,9 @@ mod tests {
         let config = "local mainMod = \"SUPER\"\nhl.bind(mainMod .. \" + D\", hl.dsp.exec_cmd(\"kitty\"))\n\
                       hl.bind(mainMod .. \" + J\", hl.dsp.layout(\"togglesplit\"))\nrequire(\"lituus\")\n";
         let (mut state, d) = state_with("change", config, None);
-        let id = row(&view(&state), "Open Kitty").id.to_string();
+        let id = row(&view(&state).1, "Open Kitty").id.to_string();
         act_with(None, &mut state, "open", &id);
-        let dv = view(&state).dialog;
+        let dv = view(&state).0.dialog;
         assert!(dv.open && !dv.unread);
         assert_eq!((dv.field.as_str(), dv.command.as_str(), dv.note.as_str()), ("command", "kitty", ""));
         assert!(dv.source.ends_with("hyprland.lua, line 2") && dv.use_shown, "{}", dv.source);
@@ -1998,8 +2014,8 @@ mod tests {
             "{written}"
         );
         reread(&mut state, &d);
-        let v = view(&state);
-        let r = row(&v, "Open the app launcher");
+        let (v, rows) = view(&state);
+        let r = row(&rows, "Open the app launcher");
         assert_eq!((r.from.as_str(), r.marker, r.can_restore), ("Changed in Lituus", true, true));
         assert_eq!(v.sub, "2 shortcuts · 1 changed in Lituus");
         // Lituus's file loads after the config's binds: no banner.
@@ -2007,7 +2023,7 @@ mod tests {
         act_with(None, &mut state, "restore", &r.id);
         reread(&mut state, &d);
         assert!(state.mine.is_empty());
-        assert_eq!(row(&view(&state), "Open Kitty").from, "hyprland.lua · line 2");
+        assert_eq!(row(&view(&state).1, "Open Kitty").from, "hyprland.lua · line 2");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -2017,24 +2033,24 @@ mod tests {
     fn turning_one_off_and_the_load_order() {
         let config = "require(\"lituus\")\nhl.bind(\"SUPER + J\", hl.dsp.layout(\"togglesplit\"))\n";
         let (mut state, d) = state_with("off", config, None);
-        let id = row(&view(&state), "Switch split direction").id.to_string();
+        let id = row(&view(&state).1, "Switch split direction").id.to_string();
         act_with(None, &mut state, "toggle", &id);
         reread(&mut state, &d);
-        let v = view(&state);
-        let r = row(&v, "Switch split direction");
+        let (v, rows) = view(&state);
+        let r = row(&rows, "Switch split direction");
         assert_eq!((r.on, r.from.as_str()), (false, "Turned off in Lituus"));
         assert_eq!(v.banner_title, "1 change here doesn't take effect");
         assert!(v.banner_text.starts_with("hyprland.lua loads Lituus's file on line 1"), "{}", v.banner_text);
         act_with(None, &mut state, "toggle", &id);
         reread(&mut state, &d);
-        assert!(row(&view(&state), "Switch split direction").on);
+        assert!(row(&view(&state).1, "Switch split direction").on);
         assert!(state.mine.is_empty());
         // The dialog's Enabled switch does the same when it's saved.
         act_with(None, &mut state, "open", &id);
         act_with(None, &mut state, "d-use", "");
         act_with(None, &mut state, "d-save", "");
         reread(&mut state, &d);
-        assert!(!row(&view(&state), "Switch split direction").on);
+        assert!(!row(&view(&state).1, "Switch split direction").on);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -2045,16 +2061,16 @@ mod tests {
         let (mut state, d) = state_with("later-file", "require(\"lituus\")\nrequire(\"binds\")\n", None);
         std::fs::write(d.join("binds.lua"), "hl.bind(\"SUPER + J\", hl.dsp.layout(\"togglesplit\"))\n").unwrap();
         reread(&mut state, &d);
-        let id = row(&view(&state), "Switch split direction").id.to_string();
+        let id = row(&view(&state).1, "Switch split direction").id.to_string();
         act_with(None, &mut state, "toggle", &id);
         reread(&mut state, &d);
-        let v = view(&state);
+        let v = view(&state).0;
         assert_eq!(v.banner_title, "1 change here doesn't take effect");
         assert!(v.banner_text.contains("before your shortcuts at binds.lua, line 1"), "{}", v.banner_text);
         // Loaded before Lituus's file: Lituus's change holds.
         std::fs::write(d.join("hyprland.lua"), "require(\"binds\")\nrequire(\"lituus\")\n").unwrap();
         reread(&mut state, &d);
-        assert_eq!(view(&state).banner_title, "");
+        assert_eq!(view(&state).0.banner_title, "");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -2072,7 +2088,7 @@ mod tests {
         let version = lituus_hypr::Version { version: "0.54.3".into(), ..Default::default() };
         loaded(&mut state, read_at(&d, Some(&version), None));
         assert!(state.editable());
-        let id = row(&view(&state), "Switch split direction").id.to_string();
+        let id = row(&view(&state).1, "Switch split direction").id.to_string();
         act_with(None, &mut state, "toggle", &id);
         reread(&mut state, &d);
         let written = std::fs::read_to_string(d.join("lituus.conf")).unwrap();
@@ -2080,8 +2096,8 @@ mod tests {
             written.contains("# Written by Lituus (Shortcuts)") && written.contains("unbind = SUPER, J\n"),
             "{written}"
         );
-        let v = view(&state);
-        assert_eq!(row(&v, "Switch split direction").from, "Turned off in Lituus");
+        let (v, rows) = view(&state);
+        assert_eq!(row(&rows, "Switch split direction").from, "Turned off in Lituus");
         // Loaded on line 4, after the binds: nothing to warn about.
         assert_eq!(state.loads, Some((d.join("hyprland.conf"), 4)));
         assert_eq!(v.banner_title, "");
@@ -2093,11 +2109,11 @@ mod tests {
     fn a_bind_lituus_cant_read() {
         let config = "hl.bind(\"SUPER + T\", function() end)\n";
         let (mut state, d) = state_with("unread", config, None);
-        let id = row(&view(&state), "Set in your config").id.to_string();
+        let id = row(&view(&state).1, "Set in your config").id.to_string();
         act_with(None, &mut state, "open", &id);
-        assert!(view(&state).dialog.unread);
+        assert!(view(&state).0.dialog.unread);
         act_with(None, &mut state, "d-replace", "");
-        let dv = view(&state).dialog;
+        let dv = view(&state).0.dialog;
         assert!(!dv.unread && dv.title == "Replace the shortcut");
         // A command to run is needed before it saves.
         act_with(None, &mut state, "d-save", "");
@@ -2106,9 +2122,9 @@ mod tests {
         act_with(None, &mut state, "d-save", "");
         reread(&mut state, &d);
         // Not loaded by the config: the page says so.
-        let v = view(&state);
+        let (v, rows) = view(&state);
         assert!(v.not_loaded);
-        assert_eq!(row(&v, "Open Foot").from, "Changed in Lituus");
+        assert_eq!(row(&rows, "Open Foot").from, "Changed in Lituus");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -2147,25 +2163,25 @@ mod tests {
         let (mut state, d) = state_with("add", config, None);
         act_with(None, &mut state, "add", "");
         assert!(state.paused);
-        let dv = view(&state).dialog;
+        let dv = view(&state).0.dialog;
         assert!(dv.listening && dv.title == "Add a shortcut");
         let meta = SharedString::from(slint::platform::Key::Meta);
         act_with(None, &mut state, "d-key", &format!("{meta}\tM"));
-        assert_eq!(view(&state).dialog.listen_note, "Now press a key");
+        assert_eq!(view(&state).0.dialog.listen_note, "Now press a key");
         act_with(None, &mut state, "d-key", "q\tM");
         assert!(!state.paused);
         // Super + Q is Close window: Save waits until it's replaced or other keys are chosen.
-        let dv = view(&state).dialog;
+        let dv = view(&state).0.dialog;
         assert_eq!(dv.conflict_title, "Super + Q is already Close window");
         assert_eq!(dv.problem, "These keys are taken");
         act_with(None, &mut state, "d-listen", "");
         act_with(None, &mut state, "d-key", "B\tMS");
-        let dv = view(&state).dialog;
+        let dv = view(&state).0.dialog;
         assert_eq!((dv.conflict_title.as_str(), dv.problem.as_str()), ("", "Type the command to run"));
         act_with(None, &mut state, "d-command", "firefox");
         act_with(None, &mut state, "d-save", "");
         reread(&mut state, &d);
-        let r = row(&view(&state), "Open Firefox");
+        let r = row(&view(&state).1, "Open Firefox");
         assert_eq!((r.from.as_str(), r.can_delete), ("Added in Lituus", true));
         assert_eq!(r.keys.iter().collect::<Vec<_>>(), ["Super", "Shift", "B"]);
         // Then on Super + Q after all, replacing Close window.
@@ -2173,16 +2189,16 @@ mod tests {
         act_with(None, &mut state, "d-listen", "");
         act_with(None, &mut state, "d-key", "Q\tM");
         act_with(None, &mut state, "d-replace-keys", "");
-        assert_eq!(view(&state).dialog.problem, "");
+        assert_eq!(view(&state).0.dialog.problem, "");
         act_with(None, &mut state, "d-save", "");
         reread(&mut state, &d);
-        let v = view(&state);
-        assert_eq!(row(&v, "Open Firefox").from, "Changed in Lituus");
-        assert!(titles(&v).iter().all(|t| t != "Close window"), "{:?}", titles(&v));
+        let (_, rows) = view(&state);
+        assert_eq!(row(&rows, "Open Firefox").from, "Changed in Lituus");
+        assert!(titles(&rows).iter().all(|t| t != "Close window"), "{:?}", titles(&rows));
         // Lituus's own went with the move; the config's Super + Q is changed instead.
         assert!(state.mine.iter().all(|m| matches!(m, Mine::Over { .. })), "{:?}", state.mine);
         // Delete is only for Lituus's own: back to the config's version instead.
-        let id = row(&v, "Open Firefox").id.to_string();
+        let id = row(&rows, "Open Firefox").id.to_string();
         act_with(None, &mut state, "restore", &id);
         reread(&mut state, &d);
         assert!(state.mine.is_empty());
@@ -2201,13 +2217,13 @@ mod tests {
         let mut state = State { hypr_dir: Some(d.clone()), ..Default::default() };
         loaded(&mut state, read_at(&d, Some(&version("0.54.2")), None));
         assert_eq!(state.file(), ConfigFile::new(&d, false));
-        assert_eq!(titles(&view(&state)), ["# WINDOWS", "Close window"]);
-        assert_eq!(view(&state).hero.detail, d.join("hyprland.conf").display().to_string());
+        assert_eq!(titles(&view(&state).1), ["# WINDOWS", "Close window"]);
+        assert_eq!(view(&state).0.hero.detail, d.join("hyprland.conf").display().to_string());
         // Hyprland 0.57 and only a hyprland.conf: its old parser reads that.
         std::fs::remove_file(d.join("hyprland.lua")).unwrap();
         loaded(&mut state, read_at(&d, Some(&version("0.57.0")), None));
         assert_eq!(state.file(), ConfigFile::new(&d, false));
-        let id = row(&view(&state), "Close window").id.to_string();
+        let id = row(&view(&state).1, "Close window").id.to_string();
         act_with(None, &mut state, "toggle", &id);
         assert!(std::fs::read_to_string(d.join("lituus.conf")).unwrap().contains("unbind = SUPER, Q\n"));
         assert!(!d.join("lituus.lua").exists());
@@ -2224,9 +2240,9 @@ mod tests {
         let (mut state, d) = state_with("nil", config, None);
         std::fs::write(d.join("vars.lua"), "terminal = \"kitty\"\n").unwrap();
         reread(&mut state, &d);
-        let v = view(&state);
-        assert_eq!(row(&v, "Open Kitty").from, "hyprland.lua · line 3");
-        let unread = row(&v, "Set in your config");
+        let (_, rows) = view(&state);
+        assert_eq!(row(&rows, "Open Kitty").from, "hyprland.lua · line 3");
+        let unread = row(&rows, "Set in your config");
         assert!(unread.unread);
         let [kitty, browser] = [0, 1].map(|i| state.config.binds[i].keys());
         assert_eq!(
@@ -2244,16 +2260,16 @@ mod tests {
         let config = "local mod = os.getenv(\"MOD\")\nhl.bind(mod .. \" + Q\", hl.dsp.window.close())\n\
                       hl.bind(mod .. \" + M\", hl.dsp.exit())\nrequire(\"lituus\")\n";
         let (mut state, d) = state_with("nokeys", config, None);
-        let id = row(&view(&state), "Close window").id.to_string();
+        let id = row(&view(&state).1, "Close window").id.to_string();
         act_with(None, &mut state, "toggle", &id);
         assert_eq!(state.file().read_section(SECTION), None);
         assert!(state.message.as_deref().is_some_and(|m| m.contains("can't turn this one off")));
         reread(&mut state, &d);
-        assert!(row(&view(&state), "Close window").on && row(&view(&state), "Exit Hyprland").on);
+        assert!(row(&view(&state).1, "Close window").on && row(&view(&state).1, "Exit Hyprland").on);
         // The dialog shows it, and doesn't save.
         act_with(None, &mut state, "open", &id);
         act_with(None, &mut state, "d-use", "");
-        assert_eq!(view(&state).dialog.problem, "Lituus can't read its keys");
+        assert_eq!(view(&state).0.dialog.problem, "Lituus can't read its keys");
         act_with(None, &mut state, "d-save", "");
         assert_eq!(state.file().read_section(SECTION), None);
         std::fs::remove_dir_all(&d).unwrap();
@@ -2269,18 +2285,15 @@ mod tests {
         act_with(None, &mut state, "toggle", "c0");
         assert!(state.message.as_deref().is_some_and(|m| m.contains("turns them off together")), "{:?}", state.message);
         reread(&mut state, &d);
-        let v = view(&state);
-        let on = |id: &str| {
-            use slint::Model;
-            v.rows.iter().find(|r| r.id == id).unwrap().on
-        };
+        let (_, rows) = view(&state);
+        let on = |id: &str| rows.rows.iter().find(|r| r.id == id).unwrap().on;
         assert!(on("c0") && on("c1"));
         assert_eq!(state.file().read_section(SECTION), None);
         // Changing one: the dialog says why it can't.
         act_with(None, &mut state, "open", "c0");
-        assert_eq!(view(&state).dialog.problem, "");
+        assert_eq!(view(&state).0.dialog.problem, "");
         act_with(None, &mut state, "d-command", "mic toggle");
-        assert_eq!(view(&state).dialog.problem, "Another shortcut in your config has these keys");
+        assert_eq!(view(&state).0.dialog.problem, "Another shortcut in your config has these keys");
         act_with(None, &mut state, "d-save", "");
         assert_eq!(state.file().read_section(SECTION), None);
         std::fs::remove_dir_all(&d).unwrap();
@@ -2296,9 +2309,9 @@ mod tests {
                 r#"[{"modmask": 64, "key": "Q"}, {"modmask": 0, "key": "Escape", "submap": "lituus-listening", "dispatcher": "submap", "arg": "reset"}]"#,
             ),
         );
-        let v = view(&state);
+        let (v, rows) = view(&state);
         assert_eq!(v.sub, "1 shortcut");
-        assert!(titles(&v).iter().all(|t| t != "# NOT IN YOUR CONFIG"), "{:?}", titles(&v));
+        assert!(titles(&rows).iter().all(|t| t != "# NOT IN YOUR CONFIG"), "{:?}", titles(&rows));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -2306,7 +2319,6 @@ mod tests {
     /// part is kept in the file's order, so the same row doesn't point at another one after.
     #[test]
     fn rows_of_lituus_own_stay_put_when_read_back() {
-        use slint::Model;
         let (mut state, d) = state_with("order", "require(\"lituus\")\n", None);
         let firefox = shortcut_edit::Mine::Added {
             bind: lituus_hypr::parse_lua(r#"hl.bind("SUPER + B", hl.dsp.exec_cmd("firefox"))"#, &d).binds.remove(0),
@@ -2320,6 +2332,7 @@ mod tests {
         reread(&mut state, &d);
         let ids = |state: &State| -> Vec<(String, String)> {
             view(state)
+                .1
                 .rows
                 .iter()
                 .filter(|r| !r.id.is_empty())
@@ -2337,7 +2350,7 @@ mod tests {
     fn not_running() {
         let mut state = State::default();
         loaded(&mut state, Err(lituus_hypr::Error::NotRunning));
-        assert_eq!(view(&state).state, "not-running");
+        assert_eq!(view(&state).0.state, "not-running");
         assert!(keys(&state).is_empty());
     }
 

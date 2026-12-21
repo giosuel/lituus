@@ -38,10 +38,8 @@ export struct SoundView {
     in-volume: float,
     in-muted: bool,
     /// The apps playing, and "2 playing · 1 paused".
-    apps: [SoundApp],
     apps-line: string,
     /// The apps recording, and their line.
-    recordings: [SoundApp],
     recordings-line: string,
     /// What an app can record from: the inputs, then the outputs' monitors.
     record-from: [string],
@@ -56,6 +54,14 @@ export struct SoundView {
     empty-text: string,
     /// A command that fixes it, with a Copy button.
     empty-command: string,
+}
+
+/// The apps playing and recording, each bound once to a list that lives as long as the app
+/// (rows.rs): set again with the view on every render, a row's change could be lost (Slint 1.18),
+/// and the row being dragged would be built again.
+export global SoundRows {
+    in property <[SoundApp]> apps;
+    in property <[SoundApp]> recordings;
 }
 
 /// A volume slider: drags and arrow keys move it; while it's dragged it shows its own value
@@ -408,8 +414,8 @@ component AppsCard inherits ScrollCard {
         alignment: start;
         CardTitle { text: "Apps"; }
         GroupLine { text: "PLAYING"; line: root.page.apps-line; }
-        if root.page.apps.length == 0: Text { text: "No app is playing sound."; color: Theme.faint; font-size: Type.body; height: 48px; vertical-alignment: center; }
-        for a[i] in root.page.apps: StreamRow {
+        if SoundRows.apps.length == 0: Text { text: "No app is playing sound."; color: Theme.faint; font-size: Type.body; height: 48px; vertical-alignment: center; }
+        for a[i] in SoundRows.apps: StreamRow {
             app: a;
             first: i == 0;
             max: root.page.max;
@@ -417,11 +423,11 @@ component AppsCard inherits ScrollCard {
             details: root.page.outputs-details;
             act(v, id, x) => { root.act(v, id, x); }
         }
-        if root.page.recordings.length > 0: VerticalLayout {
+        if SoundRows.recordings.length > 0: VerticalLayout {
             padding-top: 14px;
             GroupLine { text: "RECORDING"; line: root.page.recordings-line; }
         }
-        for a[i] in root.page.recordings: StreamRow {
+        for a[i] in SoundRows.recordings: StreamRow {
             app: a;
             first: i == 0;
             recording: true;
