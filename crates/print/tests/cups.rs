@@ -21,10 +21,27 @@ fn client() -> Option<Client> {
     Some(Client::new(socket, lituus_print::user::name()))
 }
 
-/// Changes go through the socket here, as CUPS's admins make them (cups-pk-helper's way is
-/// tests/mock_bus.rs's).
-fn socket(c: &Client) -> Admin {
-    Admin::socket(c.clone())
+/// How these tests change printers, as scripts/cups-test.sh says: through the socket, as CUPS's
+/// admins do (the default), or with LITUUS_CUPS_WAY=helper through the real cups-pk-helper on the
+/// system bus, as a user who isn't an admin and whom polkit lets. Both ways are held to the same
+/// tests against the same cupsd: that is what makes [`Admin`] one interface (tests/mock_bus.rs only
+/// says which calls are made, not what cupsd does with them).
+async fn way(c: &Client) -> Admin {
+    if helper() {
+        let bus = zbus::Connection::system().await.expect("a system bus with cups-pk-helper on it");
+        Admin::helper(c.clone(), lituus_print::pkhelper::PkHelper::new(bus))
+    } else {
+        Admin::socket(c.clone())
+    }
+}
+
+fn helper() -> bool {
+    std::env::var("LITUUS_CUPS_WAY").is_ok_and(|v| v == "helper")
+}
+
+/// Changes are expected to work: for an admin through the socket, for anyone through the helper.
+fn may_change() -> bool {
+    admin() || helper()
 }
 
 fn admin() -> bool {
@@ -121,9 +138,9 @@ async fn a_paused_printer_says_why_and_resumes() {
     assert_eq!(toner.message, "Swapping the toner");
     assert!(!toner.accepting);
     assert!(toner.state_since > 1_700_000_000, "{toner:?}");
-    let got = socket(&c).resume("Toner").await;
+    let got = way(&c).await.resume("Toner").await;
     let after = printer(&c, "Toner").await;
-    if admin() {
+    if may_change() {
         got.unwrap();
         assert!(after.state != State::Stopped && after.accepting, "{after:?}");
     } else {
@@ -157,9 +174,9 @@ async fn a_job_that_cant_be_sent_stops_the_printer_with_cupss_message() {
 #[tokio::test]
 async fn removing_a_printer_needs_an_admin() {
     let Some(c) = client() else { return };
-    let got = socket(&c).remove("Spare").await;
+    let got = way(&c).await.remove("Spare").await;
     let still = c.printers().await.unwrap().iter().any(|p| p.name == "Spare");
-    if admin() {
+    if may_change() {
         got.unwrap();
         assert!(!still);
     } else {
@@ -175,6 +192,12 @@ async fn cupsd_says_who_may_change_printers() {
     // Without a system bus to find cups-pk-helper on, the socket or nothing.
     let way = Admin::choose(&c, None).await.map(|a| a.access());
     assert_eq!(way, admin().then_some(lituus_print::Access::Admin));
+    // With cups-pk-helper on the bus, someone who isn't an admin goes through it.
+    if helper() {
+        let bus = zbus::Connection::system().await.unwrap();
+        let way = Admin::choose(&c, Some(&bus)).await.map(|a| a.access());
+        assert_eq!(way, Some(if admin() { lituus_print::Access::Admin } else { lituus_print::Access::PkHelper }));
+    }
 }
 
 #[tokio::test]
@@ -193,8 +216,8 @@ async fn new_defaults_reach_both_ipp_and_the_ppd() {
         color: Some("monochrome".into()),
         quality: Some("high".into()),
     };
-    let got = socket(&c).set_options("Virtual", &d).await;
-    if !admin() {
+    let got = way(&c).await.set_options("Virtual", &d).await;
+    if !may_change() {
         assert!(matches!(got, Err(Error::NotAllowed(_))), "{got:?}");
         return;
     }
@@ -215,12 +238,45 @@ async fn new_defaults_reach_both_ipp_and_the_ppd() {
         assert_eq!(ppd::default(&file, key).as_deref(), Some(want), "{key}");
     }
     // Only what's given changes.
-    socket(&c)
+    way(&c)
+        .await
         .set_options("Virtual", &Defaults { sides: Some("one-sided".into()), ..Defaults::default() })
         .await
         .unwrap();
     let o = c.options("Virtual").await.unwrap();
-    assert_eq!((o.media.default.as_str(), o.sides.default.as_str()), ("iso_a4_210x297mm", "one-sided"));
+    assert_eq!(
+        (o.media.default.as_str(), o.sides.default.as_str(), o.color.default.as_str(), o.quality.default.as_str()),
+        ("iso_a4_210x297mm", "one-sided", "monochrome", "high")
+    );
+    let file = c.ppd("Virtual").await.unwrap().unwrap();
+    assert_eq!(ppd::default(&file, "Duplex").as_deref(), Some("None"));
+    assert_eq!(ppd::default(&file, "cupsPrintQuality").as_deref(), Some("High"));
+}
+
+/// Vendors' names for the defaults reach the PPD too (old R1-9): OutputMode and ColorModel's
+/// DeviceGray (Ghostscript's PPD for a Canon BJC-600), and JCLDuplex (pxlmono's PPD with its Duplex
+/// renamed). Before, only the IPP default changed there, and cupsd went on reporting the PPD's
+/// two-sided setting after it: the page showed the old value again.
+#[tokio::test]
+async fn new_defaults_reach_a_vendors_ppd_options() {
+    let Some(c) = client() else { return };
+    if empty() || !may_change() {
+        return;
+    }
+    let d = Defaults { color: Some("monochrome".into()), quality: Some("draft".into()), ..Defaults::default() };
+    way(&c).await.set_options("Canon", &d).await.unwrap();
+    let file = c.ppd("Canon").await.unwrap().expect("its PPD");
+    assert_eq!(
+        (ppd::default(&file, "ColorModel").as_deref(), ppd::default(&file, "OutputMode").as_deref()),
+        (Some("DeviceGray"), Some("Draft"))
+    );
+    for sides in ["two-sided-short-edge", "one-sided", "two-sided-long-edge"] {
+        let d = Defaults { sides: Some(sides.into()), ..Defaults::default() };
+        way(&c).await.set_options("Vendor", &d).await.unwrap();
+        assert_eq!(c.options("Vendor").await.unwrap().sides.default, sides);
+    }
+    let file = c.ppd("Vendor").await.unwrap().expect("its PPD");
+    assert_eq!(ppd::default(&file, "JCLDuplex").as_deref(), Some("DuplexNoTumble"));
 }
 
 #[tokio::test]
@@ -241,8 +297,8 @@ async fn a_driverless_printer_is_added_ready_with_the_local_paper_and_not_shared
         info: "Added printer".into(),
         location: String::new(),
     };
-    let got = socket(&c).add(&new, "iso_a4_210x297mm").await;
-    if !admin() {
+    let got = way(&c).await.add(&new, "iso_a4_210x297mm").await;
+    if !may_change() {
         assert!(matches!(got, Err(Error::NotAllowed(_))), "{got:?}");
         return;
     }
@@ -251,7 +307,148 @@ async fn a_driverless_printer_is_added_ready_with_the_local_paper_and_not_shared
     assert_eq!((p.title(), &p.driver, p.shared), ("Added printer", &Driver::Driverless, false));
     assert_eq!((p.state, p.accepting), (State::Idle, true));
     assert_eq!(c.options("Added").await.unwrap().media.default, "iso_a4_210x297mm");
-    socket(&c).remove("Added").await.unwrap();
+    // The paper is in the PPD too, where GTK, Qt and LibreOffice read it.
+    let file = c.ppd("Added").await.unwrap().expect("a driverless queue has a PPD");
+    assert_eq!(ppd::default(&file, "PageSize").as_deref(), Some("A4"));
+    // Its name for people can be changed (an address's printer is named after its model).
+    way(&c).await.set_info("Added", "Renamed printer").await.unwrap();
+    assert_eq!(printer(&c, "Added").await.title(), "Renamed printer");
+    way(&c).await.remove("Added").await.unwrap();
+    assert!(!c.printers().await.unwrap().iter().any(|p| p.name == "Added"));
+}
+
+/// Makes a temporary queue, as cupsd does for a printer a print dialog found: one that isn't
+/// listed and goes once it's been idle a while.
+async fn temporary_queue(name: &str, uri: &str) {
+    use ipp::model::{DelimiterTag, IppVersion, Operation};
+    use ipp::prelude::{IppAttribute, IppRequestResponse, IppValue};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let socket = std::env::var("LITUUS_CUPS_SOCKET").unwrap();
+    let mut req = IppRequestResponse::new(IppVersion::v2_0(), Operation::CupsCreateLocalPrinter, None).unwrap();
+    let attrs = req.attributes_mut();
+    let attr = |n: &str, v| IppAttribute::with_name(n, v).unwrap();
+    // cupsd wants a printer-uri (its own), and the request from a local socket.
+    attrs.add(DelimiterTag::OperationAttributes, attr("printer-uri", IppValue::new_uri("ipp://localhost/").unwrap()));
+    attrs.add(
+        DelimiterTag::OperationAttributes,
+        attr("requesting-user-name", IppValue::new_name_without_language(lituus_print::user::name()).unwrap()),
+    );
+    attrs
+        .add(DelimiterTag::PrinterAttributes, attr("printer-name", IppValue::new_name_without_language(name).unwrap()));
+    attrs.add(DelimiterTag::PrinterAttributes, attr("device-uri", IppValue::new_uri(uri).unwrap()));
+    let body = req.to_bytes().to_vec();
+    let head = format!(
+        "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/ipp\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(&body).await.unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).await.unwrap();
+    let at = answer.windows(4).position(|w| w == b"\r\n\r\n").expect("an HTTP answer") + 4;
+    let status = u16::from_be_bytes([answer[at + 2], answer[at + 3]]);
+    assert!(status < 0x0100, "CUPS-Create-Local-Printer: {status:#06x}");
+}
+
+/// A temporary queue under the name a new printer gets is taken over through the socket: made
+/// permanent, rather than a "Name_2" beside it that print dialogs show twice until the temporary
+/// one goes (R1-8). cups-pk-helper can't clear the flag, so there the name is taken.
+#[tokio::test]
+async fn an_add_takes_a_temporary_queue_over_through_the_socket() {
+    let Some(c) = client() else { return };
+    if empty() || !may_change() {
+        return;
+    }
+    // An address no queue has: cupsd otherwise answers with that queue ("already exists").
+    let (name, uri) = ("Found_Printer", "ipp://127.0.0.1:8631/ipp/print");
+    temporary_queue(name, uri).await;
+    assert!(c.snapshot().await.unwrap().temporary.iter().any(|t| t == name));
+    let new = NewPrinter {
+        name: name.into(),
+        uri: uri.into(),
+        ppd: "everywhere".into(),
+        info: "Found printer".into(),
+        location: String::new(),
+    };
+    let got = way(&c).await.add(&new, "iso_a4_210x297mm").await;
+    if helper() {
+        assert!(matches!(&got, Err(Error::Exists(n)) if n == name), "{got:?}");
+        return;
+    }
+    got.unwrap();
+    let snap = c.snapshot().await.unwrap();
+    assert!(!snap.temporary.iter().any(|t| t == name), "{:?}", snap.temporary);
+    let p = snap.printers.iter().find(|p| p.name == name).expect("listed: it's permanent now");
+    assert_eq!((p.title(), p.device_uri.as_str()), ("Found printer", uri));
+    way(&c).await.remove(name).await.unwrap();
+}
+
+/// An add under the name of a printer there is already is refused, and leaves that printer as it
+/// was, whichever way: it would have changed its address and driver, and the helper's way removed
+/// the queue when a later step failed (R4-14). Names don't tell case apart.
+#[tokio::test]
+async fn an_add_doesnt_take_over_a_printer_there_is() {
+    let Some(c) = client() else { return };
+    let before = printer(&c, "Virtual").await;
+    for name in ["Virtual", "virtual"] {
+        let new = NewPrinter {
+            name: name.into(),
+            uri: "ipp://localhost:9/ipp/print".into(),
+            ppd: "everywhere".into(),
+            info: "Another printer".into(),
+            location: String::new(),
+        };
+        let got = way(&c).await.add(&new, "iso_a4_210x297mm").await;
+        assert!(matches!(&got, Err(Error::Exists(n)) if n == name), "{got:?}");
+    }
+    let after = printer(&c, "Virtual").await;
+    assert_eq!((&after.device_uri, after.title()), (&before.device_uri, before.title()));
+}
+
+/// An add that fails leaves nothing behind, whichever way it was made: no queue in the list, and
+/// none of cupsd's that the next add of the same name would trip over.
+#[tokio::test]
+async fn a_printer_that_cant_be_set_up_isnt_left_half_added() {
+    let Some(c) = client() else { return };
+    if !may_change() {
+        return;
+    }
+    // Nothing listens on port 9, so cupsd can't ask the printer what it is.
+    let new = NewPrinter {
+        name: "Dead".into(),
+        uri: "ipp://localhost:9/ipp/print".into(),
+        ppd: "everywhere".into(),
+        info: "Dead printer".into(),
+        location: String::new(),
+    };
+    let got = way(&c).await.add(&new, "iso_a4_210x297mm").await;
+    let snap = c.snapshot().await.unwrap();
+    let left: Vec<_> = snap.printers.iter().filter(|p| p.name == "Dead").collect();
+    assert!(got.is_err(), "the add said it worked; left: {left:?}");
+    assert!(left.is_empty(), "{got:?} but the queue is there: {left:?}");
+    assert!(!snap.temporary.iter().any(|n| n == "Dead"), "{:?}", snap.temporary);
+}
+
+/// Another user's job can be cancelled by whoever may change printers.
+#[tokio::test]
+async fn someone_elses_job_is_cancelled_by_an_admin() {
+    let Some(c) = client() else { return };
+    let jobs = c.jobs().await.unwrap();
+    // scripts/cups-test.sh's reset_printers sends "invoice.txt" to Failing as root.
+    let Some(job) = jobs.iter().find(|j| j.printer == "Failing" && !j.mine) else {
+        eprintln!("no job of another user's on Failing: skipped ({jobs:?})");
+        return;
+    };
+    let got = way(&c).await.cancel(job.id).await;
+    let still = c.jobs().await.unwrap().iter().any(|j| j.id == job.id);
+    if may_change() {
+        got.unwrap();
+        assert!(!still);
+    } else {
+        assert!(matches!(got, Err(Error::NotAllowed(_))), "{got:?}");
+        assert!(still);
+    }
 }
 
 #[tokio::test]

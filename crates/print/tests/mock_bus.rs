@@ -61,6 +61,7 @@ async fn bus(with_helper: bool) -> Option<Bus> {
         for (name, sig, answer) in [
             ("PrinterDelete", "s", "''"),
             ("PrinterAddOptionDefault", "ssas", "''"),
+            ("PrinterAddOption", "ssas", "''"),
             ("PrinterAdd", "sssss", "''"),
             ("PrinterSetEnabled", "sb", "''"),
             ("PrinterSetAcceptJobs", "sbs", "''"),
@@ -121,9 +122,16 @@ async fn changes_go_through_cups_pk_helper() {
 
     let d = Defaults { media: Some("iso_a4_210x297mm".into()), quality: Some("high".into()), ..Defaults::default() };
     pk.set_options("Office", &d, &[("PageSize".into(), "A4".into())]).await.unwrap();
-    let set: Vec<(String, String, Vec<String>)> =
-        b.calls("PrinterAddOptionDefault").await.iter().map(|a| (text(&a[0]), text(&a[1]), texts(&a[2]))).collect();
-    let want = [("media", "iso_a4_210x297mm"), ("print-quality", "5"), ("PageSize", "A4")];
+    // The PPD's default goes through PrinterAddOption, which writes it into the PPD; the IPP
+    // options' through PrinterAddOptionDefault (what cupsd does with each: tests/cups.rs with
+    // LITUUS_CUPS_WAY=helper, against the real cups-pk-helper).
+    let options = |calls: Vec<Vec<OwnedValue>>| -> Vec<(String, String, Vec<String>)> {
+        calls.iter().map(|a| (text(&a[0]), text(&a[1]), texts(&a[2]))).collect()
+    };
+    let in_ppd = options(b.calls("PrinterAddOption").await);
+    assert_eq!(in_ppd, [("Office".to_string(), "PageSize".to_string(), vec!["A4".to_string()])]);
+    let set = options(b.calls("PrinterAddOptionDefault").await);
+    let want = [("media", "iso_a4_210x297mm"), ("print-quality", "5")];
     assert_eq!(set.len(), want.len(), "{set:?}");
     for ((printer, option, values), (o, v)) in set.iter().zip(want) {
         assert_eq!((printer.as_str(), option.as_str(), values.as_slice()), ("Office", o, &[v.to_string()][..]));
@@ -154,6 +162,9 @@ fn flag(v: &OwnedValue) -> Option<bool> {
 
 /// The way changes are made, through cups-pk-helper: with no cupsd to read from (the new
 /// queue's paper is skipped).
+/// The helper behind [`Admin`], as the app has it. (Adds go to [`PkHelper`] itself here:
+/// [`Admin::add`] asks cupsd for the names first, and there's no cupsd; tests/cups.rs adds
+/// through both against a real one.)
 async fn helper(b: &Bus) -> Admin {
     let admin = Admin::helper(Client::new("/nonexistent/cups.sock", "anna"), PkHelper::new(b.connect().await));
     assert_eq!(admin.access(), Access::PkHelper);
@@ -167,7 +178,7 @@ async fn helper(b: &Bus) -> Admin {
 #[tokio::test]
 async fn a_printer_added_through_cups_pk_helper_is_ready_to_print() {
     let Some(b) = bus(true).await else { return };
-    helper(&b).await.add(&new(), "iso_a4_210x297mm").await.unwrap();
+    PkHelper::new(b.connect().await).add(&new()).await.unwrap();
     for (method, want) in [("PrinterSetEnabled", true), ("PrinterSetAcceptJobs", true), ("PrinterSetShared", false)] {
         let calls = b.calls(method).await;
         let got: Vec<(String, Option<bool>)> = calls.iter().map(|a| (text(&a[0]), flag(&a[1]))).collect();
@@ -182,7 +193,7 @@ async fn a_printer_added_through_cups_pk_helper_is_ready_to_print() {
 async fn a_refused_step_takes_the_half_added_printer_away() {
     let Some(b) = bus(true).await else { return };
     b.answer("PrinterSetAcceptJobs", "sbs", "'Not authorized'").await;
-    let got = helper(&b).await.add(&new(), "iso_a4_210x297mm").await;
+    let got = PkHelper::new(b.connect().await).add(&new()).await;
     assert!(matches!(got, Err(Error::NotAllowed(_))), "{got:?}");
     assert_eq!(b.calls("PrinterSetEnabled").await.len(), 1);
     assert!(b.calls("PrinterSetShared").await.is_empty());
@@ -195,11 +206,24 @@ async fn a_refused_step_takes_the_half_added_printer_away() {
 async fn a_refused_add_asks_nothing_more() {
     let Some(b) = bus(true).await else { return };
     b.answer("PrinterAdd", "sssss", "'Not authorized'").await;
-    let got = helper(&b).await.add(&new(), "iso_a4_210x297mm").await;
+    let got = PkHelper::new(b.connect().await).add(&new()).await;
     assert!(matches!(got, Err(Error::NotAllowed(_))), "{got:?}");
     for method in ["PrinterSetEnabled", "PrinterSetAcceptJobs", "PrinterSetShared", "PrinterDelete"] {
         assert!(b.calls(method).await.is_empty(), "{method}");
     }
+}
+
+/// A change refused after its first step went through says so (R1-6): "nothing changed" would
+/// be untrue. Refused at the first, nothing did.
+#[tokio::test]
+async fn a_change_refused_half_way_says_part_was_made() {
+    let Some(b) = bus(true).await else { return };
+    b.answer("PrinterSetAcceptJobs", "sbs", "'Not authorized'").await;
+    let got = helper(&b).await.resume("Office").await;
+    assert!(matches!(&got, Err(Error::Partly(e)) if matches!(**e, Error::NotAllowed(_))), "{got:?}");
+    b.answer("PrinterSetEnabled", "sb", "'server-error-device-error'").await;
+    let got = helper(&b).await.resume("Office").await;
+    assert!(matches!(&got, Err(Error::Ipp { status: 0x0504, .. })), "{got:?}");
 }
 
 /// Resume, through cups-pk-helper: enabled, then taking jobs (D-114).
@@ -289,12 +313,12 @@ async fn avahi_that_cant_be_started_isnt_running() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A mock Avahi: ServiceBrowserPrepare gives a browser whose Start announces one printer.
-#[tokio::test]
-async fn avahi_finds_printers_and_resolves_them() {
-    use futures_util::StreamExt;
+/// A mock Avahi on a bus of its own: ServiceBrowserPrepare gives a browser for each type, whose
+/// Start runs `start` (Python, `self` the browser) on the `_ipp._tcp` one; every service resolves
+/// to canon.local. The daemon and the mock go with what's returned.
+async fn mock_avahi(start: &str) -> Option<(zbus::Connection, tokio::process::Child, tokio::process::Child)> {
     if std::env::var("LITUUS_DBUSMOCK").as_deref() != Ok("1") {
-        return;
+        return None;
     }
     let mut daemon = Command::new("dbus-daemon")
         .args(["--session", "--nofork", "--print-address=1"])
@@ -306,7 +330,7 @@ async fn avahi_finds_printers_and_resolves_them() {
     BufReader::new(daemon.stdout.take().unwrap()).read_line(&mut line).await.unwrap();
     let address = line.trim().to_owned();
     let python = std::env::var("LITUUS_PYTHON").unwrap_or_else(|_| "python3".into());
-    let _mock = Command::new(python)
+    let mock = Command::new(python)
         .args(["-m", "dbusmock", "--session", "org.freedesktop.Avahi", "/", "org.freedesktop.Avahi.Server"])
         .env("DBUS_SESSION_BUS_ADDRESS", &address)
         .stdout(Stdio::null())
@@ -327,8 +351,10 @@ async fn avahi_finds_printers_and_resolves_them() {
             conn.call_method(Some("org.freedesktop.Avahi"), "/", Some(MOCK), method, &body).await.unwrap();
         }
     };
-    // Each type's browser: one path; Start announces the printer on it (only for _ipp).
-    let start = "if self.__dbus_object_path__ == '/b/ipp':\n    self.EmitSignal('org.freedesktop.Avahi.ServiceBrowser', 'ItemNew', 'iisssu', [2, 0, 'Canon TS5300 series', '_ipp._tcp', 'local', dbus.UInt32(0)])\n    self.EmitSignal('org.freedesktop.Avahi.ServiceBrowser', 'AllForNow', '', [])";
+    let start = format!(
+        "if self.__dbus_object_path__ == '/b/ipp':\n{}",
+        start.lines().map(|l| format!("    {l}\n")).collect::<String>()
+    );
     for path in ["/b/ipp", "/b/ipps"] {
         conn.call_method(
             Some("org.freedesktop.Avahi"),
@@ -339,7 +365,7 @@ async fn avahi_finds_printers_and_resolves_them() {
                 path,
                 "org.freedesktop.Avahi.ServiceBrowser",
                 std::collections::HashMap::<String, zbus::zvariant::Value>::new(),
-                vec![("Start", "", "", start)],
+                vec![("Start", "", "", start.as_str())],
             ),
         )
         .await
@@ -369,6 +395,14 @@ async fn avahi_finds_printers_and_resolves_them() {
         ),
     )
     .await;
+    Some((conn, daemon, mock))
+}
+
+/// ServiceBrowserPrepare gives a browser whose Start announces one printer.
+#[tokio::test]
+async fn avahi_finds_printers_and_resolves_them() {
+    use futures_util::StreamExt;
+    let Some((conn, _daemon, _mock)) = mock_avahi("self.EmitSignal('org.freedesktop.Avahi.ServiceBrowser', 'ItemNew', 'iisssu', [2, 0, 'Canon TS5300 series', '_ipp._tcp', 'local', dbus.UInt32(0)])\nself.EmitSignal('org.freedesktop.Avahi.ServiceBrowser', 'AllForNow', '', [])").await else { return };
     let mut events = lituus_print::avahi::browse(&conn).await.unwrap();
     let first = tokio::time::timeout(Duration::from_secs(5), events.next()).await.unwrap().unwrap();
     let lituus_print::avahi::Event::Found(s) = first else { panic!("{first:?}") };
@@ -380,4 +414,36 @@ async fn avahi_finds_printers_and_resolves_them() {
     assert!(found[0].driverless && found[0].uri == "ipp://Canon%20TS5300%20series._ipp._tcp.local/", "{found:?}");
     let next = tokio::time::timeout(Duration::from_secs(5), events.next()).await.unwrap();
     assert_eq!(next, Some(lituus_print::avahi::Event::AllForNow));
+}
+
+/// A printer announced on two interfaces, one of which takes it back, stays: the announcement
+/// that went is the one on its interface (old R1-11). AllForNow comes after what it was for.
+#[tokio::test]
+async fn avahi_takes_back_one_announcement_of_a_printer() {
+    use futures_util::StreamExt;
+    let item = |signal: &str, interface: i32| {
+        format!(
+            "self.EmitSignal('org.freedesktop.Avahi.ServiceBrowser', '{signal}', 'iisssu', [{interface}, 0, 'Canon TS5300 series', '_ipp._tcp', 'local', dbus.UInt32(0)])"
+        )
+    };
+    let start = [
+        item("ItemNew", 2),
+        item("ItemNew", 3),
+        item("ItemRemove", 2),
+        "self.EmitSignal('org.freedesktop.Avahi.ServiceBrowser', 'AllForNow', '', [])".into(),
+    ]
+    .join("\n");
+    let Some((conn, _daemon, _mock)) = mock_avahi(&start).await else { return };
+    let mut events = lituus_print::avahi::browse(&conn).await.unwrap();
+    let mut services = Vec::new();
+    loop {
+        let e = tokio::time::timeout(Duration::from_secs(5), events.next()).await.unwrap().unwrap();
+        if e == lituus_print::avahi::Event::AllForNow {
+            break;
+        }
+        lituus_print::avahi::apply(&mut services, e);
+    }
+    let interfaces: Vec<i32> = services.iter().map(|s| s.interface).collect();
+    assert_eq!(interfaces, [3]);
+    assert_eq!(lituus_print::avahi::printers(&services, &[], 1).len(), 1);
 }

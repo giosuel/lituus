@@ -28,7 +28,8 @@ that failed included. While a printer is paused, the sidebar says **paused** in 
 The selected printer's details:
 
 - **Queue**: the jobs waiting or printing, with the time they were sent, and who sent them when it
-  wasn't you. **Cancel** stops one; other people's jobs can be cancelled only by an administrator.
+  wasn't you. CUPS names other people's jobs and their senders only to administrators: anyone else
+  sees "Job 2". **Cancel** stops one; other people's jobs can be cancelled only by an administrator.
 - **What it prints by default**: paper, two-sided, colour and quality, used when an app doesn't
   choose. Lituus writes them where both kinds of apps read them (CUPS's own settings and the
   printer's PPD), so GTK, Qt and LibreOffice follow too.
@@ -54,7 +55,8 @@ New printers aren't shared with other computers, and their paper is the one your
 region use (A4, or Letter in North America).
 
 Printers on the network are found only while Avahi runs. On Arch it comes with CUPS but isn't
-started; the dialog gives the command (`sudo systemctl enable --now avahi-daemon`).
+started; the dialog gives the command (`sudo systemctl enable --now avahi-daemon`). Where Avahi
+isn't installed, the dialog says so, and printers can still be added by their address.
 
 ## Who can change printers
 

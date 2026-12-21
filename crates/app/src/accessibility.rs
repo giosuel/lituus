@@ -171,7 +171,11 @@ pub fn clashes(config: &lituus_hypr::BindConfig, own: &std::path::Path, dir: &st
         let at: Vec<(std::path::PathBuf, usize)> = config
             .binds
             .iter()
-            .filter(|b| b.file != own && b.submap.is_empty() && lituus_hypr::normalized_keys(&b.keys()) == keys)
+            .filter(|b| {
+                !lituus_hypr::same_file(&b.file, own)
+                    && b.submap.is_empty()
+                    && lituus_hypr::normalized_keys(&b.keys()) == keys
+            })
             .map(|b| (b.file.clone(), b.line))
             .collect();
         if at.is_empty() { String::new() } else { crate::setup::lines_named(dir, &at) }

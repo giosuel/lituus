@@ -2,10 +2,13 @@
 //! after polkit asks for the password, as GNOME Settings does it. Each call answers with an
 //! error text, empty when it worked. [`crate::Admin`] is what uses it.
 //!
-//! polkit asks once for a whole add, not once per call: cups-pk-helper checks every call against
-//! its "all-edit" action first, without asking, and asks only for that one, whose default
-//! (auth_admin_keep) keeps the answer for a few minutes. That's from cups-pk-helper's
-//! mechanism and policy, not checked against an installed one here.
+//! polkit asks once for a whole add, not once per call. cups-pk-helper checks each call against
+//! several actions and asks (with the prompt) only for the last, most specific one: for every
+//! call on a printer that is `printer-local-edit` (USB, parallel) or `printer-remote-edit` (all
+//! others), whose default (auth_admin_keep) keeps the answer for a few minutes. So PrinterAdd
+//! and the calls after it share one prompt. Another user's job (`job-not-owned-edit`) and the
+//! device list (`devices-get`) are actions of their own, with a prompt each. (Read from polkit's
+//! log with cups-pk-helper 0.2.7 and polkit 128, the third review's R1.)
 
 use zbus::Connection;
 use zbus::proxy::MethodFlags;
@@ -57,11 +60,20 @@ impl PkHelper {
             .map_err(|e| refused(&e).map_or(Error::DBus(e), |name| Error::NotAllowed(name.into())))?;
         match answer.unwrap_or_default() {
             e if e.is_empty() => Ok(()),
-            e if e.to_lowercase().contains("not authorized") || e.to_lowercase().contains("forbidden") => {
-                Err(Error::NotAllowed(e))
-            }
-            e => Err(Error::Ipp { status: 0, message: e }),
+            e => Err(answer_error(e)),
         }
+    }
+
+    /// A printer's options set one after another for one change (PrinterAddOption,
+    /// PrinterAddOptionDefault): an error after the first is a change made in part
+    /// ([`Error::Partly`]), not one where nothing changed.
+    async fn set_each(&self, name: &str, calls: &[(&str, String, Vec<String>)]) -> Result<(), Error> {
+        for (i, (method, option, values)) in calls.iter().enumerate() {
+            self.call(method, &(name, option.as_str(), values.clone()))
+                .await
+                .map_err(|e| if i > 0 { e.partly() } else { e })?;
+        }
+        Ok(())
     }
 
     pub async fn remove(&self, name: &str) -> Result<(), Error> {
@@ -87,8 +99,12 @@ impl PkHelper {
             self.call("PrinterSetShared", &(name, false)).await
         };
         if let Err(e) = ready.await {
-            let _ = self.remove(name).await;
-            return Err(e);
+            // The queue is new ([`crate::Admin::add`] checks the name first): removed, nothing
+            // changed; if it can't be, part of the change stays.
+            return Err(match self.remove(name).await {
+                Ok(()) => e,
+                Err(_) => e.partly(),
+            });
         }
         Ok(())
     }
@@ -96,7 +112,7 @@ impl PkHelper {
     /// Starts a paused printer again and lets it take jobs.
     pub async fn resume(&self, name: &str) -> Result<(), Error> {
         self.call("PrinterSetEnabled", &(name, true)).await?;
-        self.call("PrinterSetAcceptJobs", &(name, true, "")).await
+        self.call("PrinterSetAcceptJobs", &(name, true, "")).await.map_err(Error::partly)
     }
 
     /// A printer's name for people (printer-info).
@@ -122,8 +138,15 @@ impl PkHelper {
         Ok(devices(&fields))
     }
 
-    /// New defaults: the IPP option, and the PPD's (cups-pk-helper writes those into the PPD).
+    /// New defaults: the PPD's, then the IPP options'. PrinterAddOption is what writes a default
+    /// into the PPD (for PageSize also PageRegion, ImageableArea and PaperDimension, as cupsd's
+    /// own tools do). PrinterAddOptionDefault only sets an IPP `<option>-default`, which a PPD's
+    /// own default hides: cupsd reports the PPD's after it, and apps follow the PPD. The IPP
+    /// options come last because cupsd takes print-quality-default back whenever a PPD is
+    /// written. (Checked against cups-pk-helper 0.2.7 and CUPS 2.4.21 in scripts/cups-test.sh.)
     pub async fn set_options(&self, name: &str, d: &Defaults, ppd_choices: &[(String, String)]) -> Result<(), Error> {
+        let mut calls: Vec<(&str, String, Vec<String>)> =
+            ppd_choices.iter().map(|(key, choice)| ("PrinterAddOption", key.clone(), vec![choice.clone()])).collect();
         let ipp =
             [("media", &d.media), ("sides", &d.sides), ("print-color-mode", &d.color), ("print-quality", &d.quality)];
         for (option, value) in ipp {
@@ -133,15 +156,28 @@ impl PkHelper {
                 } else {
                     v.clone()
                 };
-                self.call("PrinterAddOptionDefault", &(name, option, vec![v])).await?;
+                calls.push(("PrinterAddOptionDefault", option.to_owned(), vec![v]));
             }
         }
-        for (key, choice) in ppd_choices {
-            self.call("PrinterAddOptionDefault", &(name, key.as_str(), vec![choice.clone()])).await?;
-        }
-        Ok(())
+        self.set_each(name, &calls).await
     }
 }
+/// cups-pk-helper's error text as an error. It passes on cupsd's status as CUPS's keyword
+/// ("server-error-device-error"), which becomes that status, with words for it, as the socket's
+/// way gives them (R1-6); its own texts ("Invalid printer name") stay as they are.
+fn answer_error(text: String) -> Error {
+    if let Some((status, words)) = crate::proto::status_named(text.trim()) {
+        let message = if (0x0401..=0x0403).contains(&status) { text } else { words.to_owned() };
+        return crate::proto::status_error(status, message);
+    }
+    let lower = text.to_lowercase();
+    if lower.contains("not authorized") || lower.contains("forbidden") {
+        Error::NotAllowed(text)
+    } else {
+        Error::Ipp { status: 0, message: text }
+    }
+}
+
 /// cupsd's device list as cups-pk-helper flattens it: "device-uri:0", "device-id:0", …
 fn devices(fields: &std::collections::HashMap<String, String>) -> Vec<crate::Device> {
     let mut out = Vec::new();
@@ -162,6 +198,8 @@ fn devices(fields: &std::collections::HashMap<String, String>) -> Vec<crate::Dev
 
 #[cfg(test)]
 mod tests {
+    use crate::Error;
+
     #[test]
     fn the_flattened_device_list_is_read() {
         let fields = [
@@ -177,5 +215,22 @@ mod tests {
         assert_eq!(d.len(), 2);
         assert_eq!(d[0].id, "MFG:Samsung;MDL:ML-2160 Series;CMD:SPL;");
         assert_eq!(d[1].uri, "usb://HP/LaserJet%201020");
+    }
+
+    /// The helper's answers come out as the socket's way's errors: cupsd's status keyword as that
+    /// status, in words (R1-6), a refusal as not allowed, its own texts as they are.
+    #[test]
+    fn the_helpers_answers_are_the_sockets_errors() {
+        let e = super::answer_error("server-error-device-error".into());
+        assert!(
+            matches!(&e, Error::Ipp { status: 0x0504, message } if message == "the printer didn't answer"),
+            "{e:?}"
+        );
+        assert!(matches!(super::answer_error("client-error-not-authorized".into()), Error::NotAllowed(_)));
+        assert!(matches!(super::answer_error("Not authorized".into()), Error::NotAllowed(_)));
+        let own = super::answer_error("Invalid printer name".into());
+        assert!(matches!(&own, Error::Ipp { status: 0, message } if message == "Invalid printer name"), "{own:?}");
+        // A change made in part says so once, however often it's marked.
+        assert!(matches!(e.partly().partly(), Error::Partly(inner) if matches!(*inner, Error::Ipp { .. })));
     }
 }

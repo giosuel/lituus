@@ -4,7 +4,9 @@
 //! those are USB printers that need no driver.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
+use futures_util::future::{self, BoxFuture, FutureExt};
 use futures_util::stream::{self, Stream, StreamExt};
 use zbus::message::Type as MessageType;
 use zbus::zvariant::OwnedObjectPath;
@@ -30,16 +32,53 @@ pub struct Service {
     pub port: u16,
     /// The network interface's index: on the loopback one, it's a USB printer (ipp-usb).
     pub interface: i32,
+    /// IPv4 (0) or IPv6 (1): Avahi announces a printer once per interface and protocol.
+    pub protocol: i32,
     pub txt: HashMap<String, String>,
+}
+
+/// One announcement of a service: Avahi announces a printer once per interface and protocol,
+/// and takes each back on its own (its IPv6 record, the Wi-Fi while the cable stays).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Key {
+    pub interface: i32,
+    pub protocol: i32,
+    pub name: String,
+    pub kind: String,
+    pub domain: String,
+}
+
+impl Service {
+    pub fn key(&self) -> Key {
+        Key {
+            interface: self.interface,
+            protocol: self.protocol,
+            name: self.name.clone(),
+            kind: self.kind.clone(),
+            domain: self.domain.clone(),
+        }
+    }
+}
+
+/// Keeps `services` as Avahi announces them: one per announcement, which [`printers`] makes one
+/// row per printer. An announcement taken back removes only itself (the third review's old R1-11:
+/// one of a printer's took its row away while another still stood).
+pub fn apply(services: &mut Vec<Service>, event: Event) {
+    match event {
+        Event::Found(s) => {
+            let key = s.key();
+            services.retain(|o| o.key() != key);
+            services.push(s);
+        }
+        Event::Gone(key) => services.retain(|o| o.key() != key),
+        Event::AllForNow => {}
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     Found(Service),
-    Gone {
-        name: String,
-        kind: String,
-    },
+    Gone(Key),
     /// Everything there was at the start has been found.
     AllForNow,
 }
@@ -50,6 +89,34 @@ pub enum Event {
 pub async fn running(conn: &Connection) -> bool {
     // Ping: every service answers it, the mocks included, and it starts Avahi where the bus can.
     conn.call_method(Some(NAME), "/", Some("org.freedesktop.DBus.Peer"), "Ping", &()).await.is_ok()
+}
+
+/// Whether Avahi can look for printers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presence {
+    /// It answers ([`running`]).
+    Running,
+    /// Installed, and not started (as on Arch, where it comes with CUPS): starting it is what's
+    /// to do.
+    NotRunning,
+    /// Not installed: there's nothing to start.
+    NotInstalled,
+}
+
+/// Whether Avahi runs on `conn` (None: no system bus), or else is installed.
+pub async fn presence(conn: Option<&Connection>) -> Presence {
+    match conn {
+        Some(c) if running(c).await => Presence::Running,
+        _ if installed() => Presence::NotRunning,
+        _ => Presence::NotInstalled,
+    }
+}
+
+/// avahi-daemon is installed, by the file on disk as for CUPS ([`crate::installed`]). Not by what
+/// the system bus can start: a bus that can't start it (without systemd, or in a sandbox)
+/// doesn't mean it isn't there.
+pub fn installed() -> bool {
+    ["/usr/bin/avahi-daemon", "/usr/sbin/avahi-daemon"].iter().any(|p| std::path::Path::new(p).exists())
 }
 
 fn txt(records: Vec<Vec<u8>>) -> HashMap<String, String> {
@@ -65,27 +132,22 @@ fn txt(records: Vec<Vec<u8>>) -> HashMap<String, String> {
 
 type Resolved = (i32, i32, String, String, String, String, i32, String, u16, Vec<Vec<u8>>, u32);
 
-async fn resolve(
-    conn: &Connection,
-    interface: i32,
-    protocol: i32,
-    name: &str,
-    kind: &str,
-    domain: &str,
-) -> Option<Service> {
+/// The announcement's host, port and TXT record. It stays under the announcement's key, which
+/// takes it back.
+async fn resolve(conn: &Connection, key: Key) -> Option<Service> {
+    let Key { interface, protocol, name, kind, domain } = key;
     let reply = conn
         .call_method(
             Some(NAME),
             "/",
             Some(SERVER),
             "ResolveService",
-            &(interface, protocol, name, kind, domain, -1i32, 0u32),
+            &(interface, protocol, &name, &kind, &domain, -1i32, 0u32),
         )
         .await
         .ok()?;
-    let (iface, _, name, kind, domain, host, _, _address, port, records, _): Resolved =
-        reply.body().deserialize().ok()?;
-    Some(Service { name, kind, domain, host, port, interface: iface, txt: txt(records) })
+    let (_, _, _, _, _, host, _, _address, port, records, _): Resolved = reply.body().deserialize().ok()?;
+    Some(Service { name, kind, domain, host, port, interface, protocol, txt: txt(records) })
 }
 
 /// Avahi's printers as they come and go, for as long as the stream is kept.
@@ -114,26 +176,56 @@ pub async fn browse(conn: &Connection) -> Result<impl Stream<Item = Event> + Unp
         };
         browsers.push(path);
     }
+    // Announcements are resolved side by side (old R1-11: one after another, a printer that
+    // didn't resolve held up every one after it). One that was taken back, or announced again,
+    // while it resolved is dropped: the newest event of each key counts.
     let conn = conn.clone();
-    let events = signals.filter_map(move |m| {
-        let conn = conn.clone();
-        async move {
-            let m = m.ok()?;
-            let member = m.header().member()?.to_string();
+    let newest: Arc<Mutex<HashMap<Key, u64>>> = Arc::default();
+    let mut count = 0u64;
+    // Resolves under way: AllForNow waits for them, or "none found" shows while they run.
+    let (resolving, idle) = tokio::sync::watch::channel(0usize);
+    let resolving = Arc::new(resolving);
+    let events = signals
+        .map(move |m| -> BoxFuture<'static, Option<Event>> {
+            let Ok(m) = m else { return future::ready(None).boxed() };
+            let member = m.header().member().map(|m| m.to_string()).unwrap_or_default();
             match member.as_str() {
                 "ItemNew" | "ItemRemove" => {
-                    let (interface, protocol, name, kind, domain, _): (i32, i32, String, String, String, u32) =
-                        m.body().deserialize().ok()?;
+                    let Ok((interface, protocol, name, kind, domain, _)) =
+                        m.body().deserialize::<(i32, i32, String, String, String, u32)>()
+                    else {
+                        return future::ready(None).boxed();
+                    };
+                    let key = Key { interface, protocol, name, kind, domain };
+                    count += 1;
+                    let this = count;
+                    newest.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), this);
                     if member == "ItemRemove" {
-                        return Some(Event::Gone { name, kind });
+                        return future::ready(Some(Event::Gone(key))).boxed();
                     }
-                    resolve(&conn, interface, protocol, &name, &kind, &domain).await.map(Event::Found)
+                    let (conn, newest, resolving) = (conn.clone(), newest.clone(), resolving.clone());
+                    resolving.send_modify(|n| *n += 1);
+                    async move {
+                        let found = resolve(&conn, key.clone()).await;
+                        resolving.send_modify(|n| *n -= 1);
+                        let current = newest.lock().unwrap_or_else(|e| e.into_inner()).get(&key) == Some(&this);
+                        found.filter(|_| current).map(Event::Found)
+                    }
+                    .boxed()
                 }
-                "AllForNow" => Some(Event::AllForNow),
-                _ => None,
+                "AllForNow" => {
+                    let mut idle = idle.clone();
+                    async move {
+                        let _ = idle.wait_for(|n| *n == 0).await;
+                        Some(Event::AllForNow)
+                    }
+                    .boxed()
+                }
+                _ => future::ready(None).boxed(),
             }
-        }
-    });
+        })
+        .buffer_unordered(64)
+        .filter_map(future::ready);
     // The browsers live as long as the stream: Avahi frees them when the connection closes.
     Ok(stream::unfold((events.boxed(), browsers), |(mut events, b)| async move {
         events.next().await.map(|e| (e, (events, b)))
@@ -218,21 +310,48 @@ fn decoded(uri: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// An address's host (lower case, without a trailing dot), its port if it says one, and its path
+/// without the leading slash.
+fn host_port_path(uri: &str) -> Option<(String, Option<u16>, &str)> {
+    let rest = uri.split_once("://")?.1;
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(v6) => {
+            let (h, after) = v6.split_once(']')?;
+            (h, after.strip_prefix(':'))
+        }
+        None => match authority.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        },
+    };
+    let port = match port {
+        Some(p) => Some(p.parse().ok()?),
+        None => None,
+    };
+    Some((host.trim_end_matches('.').to_ascii_lowercase(), port, path.split(['?', '#']).next().unwrap_or("")))
+}
+
 /// A queue already prints to this service: by the name in a DNS-SD address, or by host and path.
 fn has_queue(s: &Service, queues: &[Printer]) -> bool {
-    let rp = s.txt.get("rp").map(String::as_str).unwrap_or("ipp/print");
+    let rp = s.txt.get("rp").map(String::as_str).unwrap_or("ipp/print").trim_start_matches('/');
+    let host = s.host.trim_end_matches('.').to_ascii_lowercase();
     queues.iter().any(|q| {
         let uri = decoded(&q.device_uri);
         // The whole name, right after "dnssd://": "Office" isn't "Back Office" (the Fable
         // review's S1-10), and a service without a name matches nothing.
-        (!s.name.is_empty()
-            && (uri.contains(&format!("//{}.{}", s.name, s.kind)) || uri.contains(&format!("//{}._ipp", s.name))))
-            || (!s.host.is_empty() && uri.contains(&format!("{}/{rp}", s.host.trim_end_matches('.'))))
-            || (!s.host.is_empty() && uri.contains(&format!("{}:{}/{rp}", s.host.trim_end_matches('.'), s.port)))
+        let by_name = !s.name.is_empty()
+            && (uri.contains(&format!("//{}.{}", s.name, s.kind)) || uri.contains(&format!("//{}._ipp", s.name)));
+        // The whole host, not a part of it: "a.local" isn't "aa.local" (old R1-11).
+        let by_host = !host.is_empty()
+            && host_port_path(&uri)
+                .is_some_and(|(h, port, path)| h == host && path == rp && port.is_none_or(|p| p == s.port));
+        by_name || by_host
     })
 }
 
-/// The services as one row per printer (by UUID and host, else by name; `_ipps` preferred),
+/// The services as one row per printer (by UUID and host, else by name and host; `_ipps` preferred),
 /// without this computer's own shared queues. `loopback` is the loopback interface's index. A
 /// service on another host that repeats a printer's UUID gets its own row rather than taking
 /// over that printer's (the Fable review's S1-10, S2-7).
@@ -243,9 +362,12 @@ pub fn printers(services: &[Service], queues: &[Printer], loopback: i32) -> Vec<
         if s.txt.contains_key("printer-type") {
             continue;
         }
+        // Always with the host: by its name alone, a printer without a UUID lost its row to
+        // another host's `_ipps` service of the same name.
+        let host = s.host.trim_end_matches('.');
         let id = match s.txt.get("uuid").filter(|u| !u.is_empty()) {
-            Some(uuid) => format!("{uuid}@{}", s.host.trim_end_matches('.')),
-            None => s.name.clone(),
+            Some(uuid) => format!("{uuid}@{host}"),
+            None => format!("{}@{host}", s.name),
         };
         match by_id.iter_mut().find(|(i, _)| *i == id) {
             Some(slot) if s.kind.starts_with("_ipps") => slot.1 = s,
@@ -268,7 +390,7 @@ pub fn printers(services: &[Service], queues: &[Printer], loopback: i32) -> Vec<
             host: if s.interface == loopback { String::new() } else { s.host.trim_end_matches('.').to_owned() },
         })
         .collect();
-    out.sort_by_key(|f| (f.added, f.name.to_lowercase()));
+    out.sort_by_key(|f| (f.added, f.name.to_lowercase(), f.host.clone()));
     out
 }
 
@@ -289,8 +411,45 @@ mod tests {
             host: format!("{}.local.", name.split(' ').next().unwrap().to_lowercase()),
             port: 631,
             interface,
+            protocol: 0,
             txt: txt.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
         }
+    }
+
+    /// A printer announced on two interfaces (or over IPv4 and IPv6) is one row, and stays while
+    /// one announcement is taken back (old R1-11).
+    #[test]
+    fn a_printer_stays_while_one_of_its_announcements_goes() {
+        let wired = svc("Brother HL", "_ipp._tcp", &[("uuid", "b")], 2);
+        let wifi = Service { interface: 3, ..wired.clone() };
+        let v6 = Service { protocol: 1, ..wired.clone() };
+        let mut services = Vec::new();
+        for s in [wired.clone(), wifi.clone(), v6.clone(), wired.clone()] {
+            apply(&mut services, Event::Found(s));
+        }
+        assert_eq!(services.len(), 3);
+        assert_eq!(printers(&services, &[], 1).len(), 1);
+        apply(&mut services, Event::Gone(wired.key()));
+        apply(&mut services, Event::Gone(v6.key()));
+        assert_eq!(services, std::slice::from_ref(&wifi));
+        assert_eq!(printers(&services, &[], 1)[0].name, "Brother HL");
+        apply(&mut services, Event::Gone(wifi.key()));
+        assert!(printers(&services, &[], 1).is_empty());
+    }
+
+    /// A queue matches a service by the whole host: "a.local" isn't "aa.local"; and by its port
+    /// when the address says one (old R1-11).
+    #[test]
+    fn a_queue_is_matched_by_its_whole_host() {
+        let s = Service { host: "a.local.".into(), ..svc("A", "_ipp._tcp", &[], 2) };
+        let queue = |uri: &str| Printer { name: "Q".into(), device_uri: uri.into(), ..Printer::default() };
+        let added = |uri: &str| printers(std::slice::from_ref(&s), &[queue(uri)], 1)[0].added;
+        assert!(!added("ipp://aa.local/ipp/print"));
+        assert!(!added("ipp://a.local.example/ipp/print"));
+        assert!(added("ipp://a.local/ipp/print"));
+        assert!(added("ipps://A.local.:631/ipp/print"));
+        assert!(!added("ipp://a.local:8631/ipp/print"));
+        assert!(!added("ipp://a.local/ipp/print/other"));
     }
 
     #[test]
@@ -347,6 +506,24 @@ mod tests {
         let found = printers(&[real, other], &[], 1);
         let hosts: Vec<&str> = found.iter().map(|f| f.uri.as_str()).collect();
         assert_eq!(found.len(), 2, "{hosts:?}");
+    }
+
+    /// A printer without a UUID (older ones announce none) keeps its row when another host
+    /// announces `_ipps` under its name: the rows merged by name alone, `_ipps` won, and the one
+    /// row left was the other host's, under the printer's name.
+    #[test]
+    fn a_service_on_another_host_doesnt_take_over_a_printer_without_a_uuid() {
+        let real = svc("Office", "_ipp._tcp", &[("pdl", "image/urf")], 2);
+        let mut other = svc("Office", "_ipps._tcp", &[("pdl", "image/urf")], 2);
+        other.host = "elsewhere.local.".into();
+        let found = printers(&[real.clone(), other], &[], 1);
+        let hosts: Vec<&str> = found.iter().map(|f| f.host.as_str()).collect();
+        assert_eq!(hosts, ["elsewhere.local", "office.local"], "one row per host");
+        // The printer's own two services are still one row, `_ipps` preferred.
+        let own = svc("Office", "_ipps._tcp", &[("pdl", "image/urf")], 2);
+        let found = printers(&[real, own], &[], 1);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].uri, "ipps://Office._ipps._tcp.local/");
     }
 
     #[test]

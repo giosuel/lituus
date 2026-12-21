@@ -3,15 +3,14 @@
 //! so the thread only keeps the last one for each slider.
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use lituus_sound::{Session, Snapshot, Stream, Volume};
 use lituus_xdg::{Dirs, desktop};
-use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
+use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString};
 
-use crate::{APP, HeroInfo, MainWindow, SoundApp, SoundCard, SoundView, model, update};
+use crate::{APP, HeroInfo, MainWindow, SoundApp, SoundCard, SoundRows, SoundView, model, rows, update};
 
 /// What the page asks the sound server for.
 #[derive(Clone, Debug, PartialEq)]
@@ -637,7 +636,9 @@ pub fn status(state: &State) -> String {
     }
 }
 
-pub fn view(state: &State) -> SoundView {
+/// The page, and its lists apart (`rows`).
+pub fn view(state: &State) -> (SoundView, Rows) {
+    let mut r = Rows::default();
     let max = if state.overamplify { 1.5 } else { 1.0 };
     let mut v = SoundView { max, overamplify: state.overamplify, ..SoundView::default() };
     let Some(snap) = state.snapshot.as_ref() else {
@@ -655,7 +656,7 @@ pub fn view(state: &State) -> SoundView {
             v.state = s("loading");
             v.empty_title = s("Reading PipeWire…");
         }
-        return v;
+        return (v, r);
     };
     v.state = s("list");
     v.error = s(state.error.clone().unwrap_or_default());
@@ -717,9 +718,9 @@ pub fn view(state: &State) -> SoundView {
         v.in_volume = d.volume.percent() as f32 / 100.0;
         v.in_muted = d.muted;
     }
-    v.apps = model(snap.streams.iter().map(|st| app_row(state, snap, st)).collect());
+    r.apps = snap.streams.iter().map(|st| app_row(state, snap, st)).collect();
     v.apps_line = s(streams_line(&snap.streams, "playing"));
-    v.recordings = model(snap.recordings.iter().map(|st| recording_row(state, snap, st)).collect());
+    r.recordings = snap.recordings.iter().map(|st| recording_row(state, snap, st)).collect();
     v.recordings_line = s(streams_line(&snap.recordings, "recording"));
     v.record_from = model(recording_from(snap).map(|d| s(&d.description)).collect());
     v.record_from_details =
@@ -748,7 +749,7 @@ pub fn view(state: &State) -> SoundView {
                 })
                 .collect(),
         );
-    v
+    (v, r)
 }
 
 fn bus(bus: &str) -> &'static str {
@@ -761,28 +762,47 @@ fn bus(bus: &str) -> &'static str {
 }
 
 thread_local! {
-    /// The apps' rows, kept as one model from one render to the next: a new one would build the
-    /// row being dragged again, and its volume slider would stop after the first step.
-    static APPS: Rc<VecModel<SoundApp>> = Rc::new(VecModel::default());
-    /// The same for the apps recording, and the quick popup's apps.
-    static RECORDINGS: Rc<VecModel<SoundApp>> = Rc::new(VecModel::default());
-    static QUICK_ROWS: Rc<VecModel<SoundApp>> = Rc::new(VecModel::default());
+    /// The apps playing and recording, and the quick popup's apps (`rows`): the row being dragged
+    /// keeps its instance, and its volume slider goes on past the first step.
+    static APPS: rows::List<SoundApp> = rows::List::default();
+    static RECORDINGS: rows::List<SoundApp> = rows::List::default();
+    static QUICK_ROWS: rows::List<SoundApp> = rows::List::default();
 }
 
-/// The quick popup's apps, in the model it keeps (see `QUICK_ROWS`).
-pub fn quick_rows(apps: &[SoundApp]) -> ModelRc<SoundApp> {
-    QUICK_ROWS.with(|kept| crate::input::kept(kept, &model(apps.to_vec())))
+/// The page's lists (`rows`), apart from its view.
+#[derive(Debug, Default)]
+pub struct Rows {
+    pub apps: Vec<SoundApp>,
+    pub recordings: Vec<SoundApp>,
+}
+
+/// Binds the page's lists, once.
+pub fn bind_rows(window: &MainWindow) {
+    let g = slint::ComponentHandle::global::<SoundRows>(window);
+    APPS.with(|l| g.set_apps(rows::model(l)));
+    RECORDINGS.with(|l| g.set_recordings(rows::model(l)));
+}
+
+/// The quick popup's apps, for it to bind once.
+pub fn quick_model() -> ModelRc<SoundApp> {
+    QUICK_ROWS.with(rows::model)
+}
+
+/// The quick popup's apps, by stream: an app that starts playing goes first, and the row being
+/// dragged stays the same app's (R6-3).
+pub fn show_quick(apps: &[SoundApp]) {
+    QUICK_ROWS.with(|l| rows::show_by(l, apps.to_vec(), |a| a.id.clone()));
 }
 
 pub fn render(window: &MainWindow, state: &State) {
-    let mut view = view(state);
-    view.apps = APPS.with(|kept| crate::input::kept(kept, &view.apps));
-    view.recordings = RECORDINGS.with(|kept| crate::input::kept(kept, &view.recordings));
+    let (view, r) = view(state);
     // The Cards view goes when the last card with profiles does.
     if view.cards.row_count() == 0 && window.get_sound_tab() > 0 {
         window.set_sound_tab(0);
     }
     window.set_sound(view);
+    APPS.with(|l| rows::show_by(l, r.apps, |a| a.id.clone()));
+    RECORDINGS.with(|l| rows::show_by(l, r.recordings, |a| a.id.clone()));
 }
 
 #[cfg(test)]
@@ -1034,18 +1054,18 @@ mod tests {
     fn the_rows_carry_the_icons_found() {
         let mut state = State { snapshot: Some(snapshot()), ..State::default() };
         let key = icon_key(&state.snapshot.as_ref().unwrap().streams[0]);
-        assert!(!view(&state).apps.row_data(0).unwrap().has_icon);
+        assert!(!view(&state).1.apps[0].has_icon);
         state.icons.insert(key.clone(), None);
-        assert!(!view(&state).apps.row_data(0).unwrap().has_icon);
+        assert!(!view(&state).1.apps[0].has_icon);
         state.icons.insert(key, Some(Image::from_rgba8(SharedPixelBuffer::new(2, 2))));
-        assert!(view(&state).apps.row_data(0).unwrap().has_icon);
+        assert!(view(&state).1.apps[0].has_icon);
         assert!(quick(&state).unwrap().apps[0].has_icon);
     }
 
     #[test]
     fn the_page_shows_the_output_in_use() {
         let state = State { snapshot: Some(snapshot()), ..State::default() };
-        let v = view(&state);
+        let (v, rows) = view(&state);
         assert_eq!(v.state, "list");
         assert_eq!(v.hero.name, "Speakers");
         assert_eq!(v.hero.meta, "Speakers");
@@ -1059,7 +1079,7 @@ mod tests {
         assert_eq!(v.output, 0, "the output in use is the one chosen");
         assert_eq!((v.inputs_names.row_count(), v.input), (1, 0));
         assert_eq!(v.inputs_details.row_data(0).unwrap(), "USB");
-        let app = v.apps.row_data(0).unwrap();
+        let app = rows.apps[0].clone();
         assert_eq!((app.name.as_str(), app.output), ("Firefox", 1));
         assert_eq!(v.sub, "2 outputs · 1 input · 1 app playing");
         assert_eq!(status(&state), "45%");
@@ -1073,7 +1093,7 @@ mod tests {
         snap.sources.clear();
         snap.streams.clear();
         snap.default_sink = Some("bluez_output.AC_80".into());
-        let v = view(&State { snapshot: Some(snap), ..State::default() });
+        let v = view(&State { snapshot: Some(snap), ..State::default() }).0;
         assert_eq!(v.outputs_details.row_data(1).unwrap(), "Headphones");
         assert_eq!(v.output, 1);
         assert_eq!((v.inputs_names.row_count(), v.input), (0, -1));
@@ -1125,8 +1145,8 @@ mod tests {
     #[test]
     fn the_page_shows_the_apps_recording() {
         let state = State { snapshot: Some(recording()), ..State::default() };
-        let v = view(&state);
-        let rows: Vec<(String, i32)> = v.recordings.iter().map(|r| (r.name.to_string(), r.output)).collect();
+        let (v, rows) = view(&state);
+        let rows: Vec<(String, i32)> = rows.recordings.iter().map(|r| (r.name.to_string(), r.output)).collect();
         assert_eq!(rows, [("Discord".to_owned(), 0), ("OBS Studio".to_owned(), 1)]);
         let from: Vec<String> = v.record_from.iter().map(|n| n.to_string()).collect();
         assert_eq!(from, ["Blue Yeti", "Monitor of Speakers"]);
@@ -1140,7 +1160,7 @@ mod tests {
         let mut snap = recording();
         snap.streams.clear();
         snap.recordings[1].corked = true;
-        let v = view(&State { snapshot: Some(snap), ..State::default() });
+        let v = view(&State { snapshot: Some(snap), ..State::default() }).0;
         assert_eq!(v.sub, "2 outputs · 1 input · 1 app recording");
         assert_eq!(v.recordings_line, "1 recording · 1 paused");
         assert_eq!(v.apps_line, "");
@@ -1173,9 +1193,9 @@ mod tests {
     fn a_refused_change_shows_until_dismissed() {
         let mut state =
             State { snapshot: Some(snapshot()), error: Some("Couldn't change that: busy".into()), ..State::default() };
-        assert_eq!(view(&state).error, "Couldn't change that: busy");
+        assert_eq!(view(&state).0.error, "Couldn't change that: busy");
         act(&mut state, "dismiss", "", 0.0);
-        assert_eq!(view(&state).error, "");
+        assert_eq!(view(&state).0.error, "");
     }
 
     #[test]
@@ -1188,14 +1208,14 @@ mod tests {
 
     #[test]
     fn no_pipewire_is_said_plainly() {
-        let v = view(&State { not_running: true, ..State::default() });
+        let v = view(&State { not_running: true, ..State::default() }).0;
         assert_eq!(v.state, "not-running");
         // The sidebar says so too, not with a dash.
         assert_eq!(status(&State { not_running: true, ..State::default() }), "Not running");
         assert!(v.empty_text.contains("PulseAudio"));
         // The command is on its own, for its Copy button.
         assert_eq!(v.empty_command, NOT_RUNNING_COMMAND);
-        let v = view(&State { error: Some("Connection refused".into()), ..State::default() });
+        let v = view(&State { error: Some("Connection refused".into()), ..State::default() }).0;
         assert_eq!((v.state.as_str(), v.empty_title.as_str()), ("loading", "Couldn't reach PipeWire"));
     }
 

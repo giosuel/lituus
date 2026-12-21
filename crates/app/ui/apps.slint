@@ -12,8 +12,8 @@ import { AppChoice, AppTile } from "defaultapps.slint";
 
 /// An app in the list. badge: "Edited", "Can't start"… (tone "accent" or "warn"); faint: hidden.
 /// stop: the list's one stop for Tab (the selected app, or the first when none is).
-export struct AppRow { id: string, name: string, sub: string, app: AppChoice, badge: string, badge-tone: string, selected: bool, stop: bool, checked: bool, faint: bool }
-export struct AppSection { title: string, rows: [AppRow] }
+/// heading: the section's title, on its first app ("" for the others).
+export struct AppRow { heading: string, id: string, name: string, sub: string, app: AppChoice, badge: string, badge-tone: string, selected: bool, stop: bool, checked: bool, faint: bool }
 export struct AppFilter { id: string, label: string, count: string, selected: bool, warn: bool }
 export struct AppAction { id: string, name: string, exec: string }
 /// A field the user changed (D-113): "Changed from" (prefix) what it was (value, in the command's
@@ -33,7 +33,6 @@ export struct AppsView {
     hero-problems: string,
     filters: [AppFilter],
     list-title: string,
-    sections: [AppSection],
     list-note: string,
     show-all: bool,
     selecting: bool,
@@ -54,9 +53,7 @@ export struct AppsView {
     exec-note: string,
     terminal: bool,
     categories: [string],
-    category-lines: [ChipLine],
     keywords: string,
-    actions: [AppAction],
     wm-class: string,
     electron: bool,
     wayland: bool,
@@ -108,6 +105,18 @@ export struct AppsView {
     icon-query: string,
     icon-note: string,
     icon-results: [AppChoice],
+}
+
+/// The page's lists, each bound once to a list that lives as long as the app (rows.rs): set again
+/// with the view on every render, a row's change could be lost (Slint 1.18), and a row with a
+/// field in it would lose what's being typed.
+export global AppsRows {
+    /// The list's apps; each section's first carries its heading.
+    in property <[AppRow]> apps;
+    /// The selected app's quick actions, and its categories in lines (Slint has no wrapping
+    /// layout); a line's chips are a list of their own that stays while the line is there.
+    in property <[AppAction]> actions;
+    in property <[ChipLine]> category-lines;
 }
 
 component AppItem inherits Focusable {
@@ -398,10 +407,10 @@ export component AppsPage inherits VerticalLayout {
                     VerticalLayout {
                         spacing: 0;
                         if root.view.list-title != "": SectionLabel { text: root.view.list-title; height: 30px; vertical-alignment: center; }
-                        for sec in root.view.sections: VerticalLayout {
+                        for r in AppsRows.apps: VerticalLayout {
                             spacing: 0;
-                            if sec.title != "": SectionLabel { text: sec.title; height: 30px; vertical-alignment: center; }
-                            for r in sec.rows: AppItem {
+                            if r.heading != "": SectionLabel { text: r.heading; height: 30px; vertical-alignment: center; }
+                            AppItem {
                                 entry: r;
                                 follow: root.follow-selection;
                                 reveal(top, size) => { app-list.reveal(top, size); }
@@ -582,11 +591,11 @@ export component AppsPage inherits VerticalLayout {
                             // Lines of chips, + Add at the end of the last (none: on its own).
                             VerticalLayout {
                                 spacing: 6px;
-                                for line[l] in root.view.category-lines: HorizontalLayout {
+                                for line[l] in AppsRows.category-lines: HorizontalLayout {
                                     spacing: 6px;
                                     alignment: start;
                                     for c in line.items: Chip { text: c; removable: true; removed => { root.act("category-remove", c); } }
-                                    if l == root.view.category-lines.length - 1: TextField {
+                                    if l == AppsRows.category-lines.length - 1: TextField {
                                         width: 150px * Type.scale;
                                         height: 28px;
                                         label: "Add a category";
@@ -595,7 +604,7 @@ export component AppsPage inherits VerticalLayout {
                                         accepted => { root.act("category-add", self.text); self.text = ""; }
                                     }
                                 }
-                                if root.view.category-lines.length == 0: HorizontalLayout {
+                                if AppsRows.category-lines.length == 0: HorizontalLayout {
                                     alignment: start;
                                     TextField {
                                         width: 150px * Type.scale;
@@ -617,14 +626,14 @@ export component AppsPage inherits VerticalLayout {
                         }
                         // Also with none left, when the user's copy took them out: Reset brings
                         // them back.
-                        if root.view.actions.length > 0 || root.view.was-actions.prefix != "": Field {
+                        if AppsRows.actions.length > 0 || root.view.was-actions.prefix != "": Field {
                             label: "Quick actions";
                             was: root.view.was-actions;
                             hint: "What a launcher offers on the app's menu.";
                             reset => { root.act("reset", "Actions"); }
                             VerticalLayout {
                                 spacing: 4px;
-                                for a in root.view.actions: HorizontalLayout {
+                                for a in AppsRows.actions: HorizontalLayout {
                                     spacing: 10px;
                                     Text { text: a.name; color: Theme.text; font-size: Type.body; width: 170px * Type.scale; vertical-alignment: center; overflow: elide; }
                                     TextField { value: a.exec; item: root.view.id; label: a.name; mono: true; height: 32px; committed => { root.act("action-exec", a.id + "\u{1f}" + self.text); } }

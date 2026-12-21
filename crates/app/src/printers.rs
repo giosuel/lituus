@@ -9,19 +9,18 @@
 //! a Notice says what to install and the changes are greyed out (D-68).
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
-use lituus_print::avahi::{self, Event as AvahiEvent, Found, Link, Service};
+use lituus_print::avahi::{self, Event as AvahiEvent, Found, Link, Presence, Service};
 use lituus_print::{
     Access, Admin, Client, Defaults, Device, Driver, Error, Job, JobState, NewPrinter, Options, Printer, Snapshot,
     State as PrinterState,
 };
-use slint::{SharedString, VecModel};
+use slint::SharedString;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::{FoundRow, HeroInfo, JobRow, MainWindow, PrinterRow, PrintersView, input, model, update};
+use crate::{FoundRow, HeroInfo, JobRow, MainWindow, PrinterRow, PrintersRows, PrintersView, model, rows, update};
 
 /// What a read found.
 #[derive(Debug, Clone, Default)]
@@ -52,9 +51,13 @@ pub struct Add {
     pub open: bool,
     /// Which opening of the dialog this is: what the worker found for an earlier one is dropped.
     pub generation: u64,
-    /// Avahi answers on the bus; None until it's known.
-    pub avahi: Option<bool>,
+    /// Whether Avahi looks for printers, could be started, or isn't installed; None until it's
+    /// known.
+    pub avahi: Option<Presence>,
     pub services: Vec<Service>,
+    /// The loopback interface's index, read when the dialog opens: Avahi's services on it are
+    /// this computer's own queues (R1-10).
+    pub loopback: i32,
     /// USB printers that need a driver (admins only): the device, an installed driver for it,
     /// else the package that has one.
     pub usb: Vec<(Device, Option<String>, Option<&'static str>)>,
@@ -81,6 +84,8 @@ pub struct State {
     pub reread: bool,
     /// The worker's commands.
     pub commands: Option<UnboundedSender<Command>>,
+    /// The printer last resumed, and when (Unix time): one CUPS paused again since says so.
+    pub resumed: Option<(String, i64)>,
 }
 
 impl State {
@@ -237,6 +242,8 @@ struct Worker {
     busy: bool,
     not_running: bool,
     looking: Option<tokio::task::JoinHandle<()>>,
+    /// The local time's offset from UTC: asked when the page opens, not on every read (R1-10).
+    offset: Option<i64>,
 }
 
 impl Worker {
@@ -256,6 +263,7 @@ impl Worker {
             busy: false,
             not_running: false,
             looking: None,
+            offset: None,
         }
     }
 
@@ -293,10 +301,18 @@ impl Worker {
                         None => std::future::pending().await,
                     }
                 } => match signal {
-                    // Read once they're quiet for 150 ms.
+                    // Read once they're quiet for 150 ms, and at the latest a second after the
+                    // first: signals without end mustn't keep the worker from reading and from
+                    // its commands (R4-13).
                     Some(()) => {
                         if let Some(stream) = changes.as_mut() {
-                            while let Ok(Some(())) = tokio::time::timeout(Duration::from_millis(150), stream.next()).await {}
+                            let latest = tokio::time::Instant::now() + Duration::from_secs(1);
+                            loop {
+                                let until = latest.min(tokio::time::Instant::now() + Duration::from_millis(150));
+                                if !matches!(tokio::time::timeout_at(until, stream.next()).await, Ok(Some(()))) {
+                                    break;
+                                }
+                            }
                         }
                         self.read(false).await
                     }
@@ -373,14 +389,14 @@ impl Worker {
     /// Reads everything and hands it to the page; false when the window is gone.
     async fn read(&mut self, probe: bool) -> bool {
         self.last = Some(Instant::now());
+        if probe || self.offset.is_none() {
+            self.offset = Some(local_offset());
+        }
         let mut r = Read {
             installed: lituus_print::installed(),
             elsewhere: lituus_print::elsewhere(),
-            offset: local_offset(),
-            now: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0),
+            offset: self.offset.unwrap_or(0),
+            now: unix_now(),
             ..Read::default()
         };
         match self.client.snapshot().await {
@@ -417,6 +433,11 @@ impl Worker {
         self.not_running = r.not_running;
         deliver(&self.weak, Event::Read(Box::new(r)))
     }
+}
+
+/// Now, in seconds since 1970 (cupsd's times are too).
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 /// The local time's offset from UTC in seconds ("+0100" from `date`).
@@ -479,9 +500,19 @@ async fn missing(printers: &[Printer]) -> HashSet<String> {
 
 fn problem(e: &Error, through_helper: bool) -> String {
     match e {
+        // A change made in steps, refused or failed after the first: "nothing changed" would be
+        // untrue (R1-6).
+        Error::Partly(e) => match &**e {
+            Error::NotAllowed(why) if through_helper => {
+                crate::polkit::refusal(why, PARTLY).unwrap_or_else(|| crate::polkit::not_given(PARTLY))
+            }
+            e => format!("{} Only part of the change was made.", problem(e, through_helper)),
+        },
         // cups-pk-helper's refusal: polkit's error name, or its own text.
         Error::NotAllowed(why) if through_helper => crate::polkit::refusal(why, "nothing changed")
             .unwrap_or_else(|| crate::polkit::not_given("nothing changed")),
+        // The page's list was older than cupsd's (R4-14).
+        Error::Exists(name) => format!("There's a printer named {name} already, so nothing was added."),
         Error::NotAllowed(_) => {
             "Only CUPS's administrators can change printers. With cups-pk-helper you can, with your password.".into()
         }
@@ -491,6 +522,9 @@ fn problem(e: &Error, through_helper: bool) -> String {
         other => format!("That didn't work: {other}."),
     }
 }
+
+/// What a refusal says of a change made in part.
+const PARTLY: &str = "only part of the change was made";
 
 /// A change, the way this user may make it (`admin`); what's wrong in words.
 async fn run_change(client: &Client, admin: Option<&Admin>, change: &Change) -> Result<(), String> {
@@ -514,11 +548,9 @@ async fn run_change(client: &Client, admin: Option<&Admin>, change: &Change) -> 
     result.map_err(|e| problem(&e, admin.access() == Access::PkHelper))
 }
 
-/// After the confirmation: removes the printer.
+/// After the confirmation: removes the printer. It stays selected until it's gone: a removal
+/// that's refused leaves the page on it (R1-10); once it's gone, the default is shown.
 pub fn remove(state: &mut State, name: String) {
-    if state.selected.as_deref() == Some(name.as_str()) {
-        state.selected = None;
-    }
     change(state, Change::Remove(name));
 }
 
@@ -622,7 +654,10 @@ pub fn act(state: &mut State, verb: &str, value: i32, text: &str) {
             change(state, Change::Cancel { job: value, mine });
         }
         "test-page" => change(state, Change::TestPage(name)),
-        "resume" => change(state, Change::Resume(name)),
+        "resume" => {
+            state.resumed = Some((name.clone(), unix_now()));
+            change(state, Change::Resume(name));
+        }
         "make-default" => {
             match Client::local().set_default(&name) {
                 Ok(()) => state.read.snapshot.default = Some(name),
@@ -653,7 +688,7 @@ fn close_add(state: &mut State) {
 fn open_add(state: &mut State) {
     close_add(state);
     let generation = state.add.generation + 1;
-    state.add = Add { open: true, searching: true, generation, ..Add::default() };
+    state.add = Add { open: true, searching: true, generation, loopback: avahi::loopback_index(), ..Add::default() };
     state.send(Command::Look(generation));
 }
 
@@ -675,13 +710,17 @@ async fn look(weak: slint::Weak<MainWindow>, generation: u64, client: Client, us
     }
     // A bus connection of its own: Avahi frees the browsers when it closes, with the dialog.
     let Ok(conn) = zbus::Connection::system().await else {
-        post(Box::new(|a: &mut Add| (a.avahi, a.searching) = (Some(false), false)));
+        let presence = avahi::presence(None).await;
+        post(Box::new(move |a: &mut Add| (a.avahi, a.searching) = (Some(presence), false)));
         return;
     };
     // "On" only once it's being browsed: an Avahi that can't be, finds nothing (R1-3).
-    let events = if avahi::running(&conn).await { avahi::browse(&conn).await.ok() } else { None };
-    let on = events.is_some();
-    post(Box::new(move |a: &mut Add| a.avahi = Some(on)));
+    let mut presence = avahi::presence(Some(&conn)).await;
+    let events = if presence == Presence::Running { avahi::browse(&conn).await.ok() } else { None };
+    if events.is_none() && presence == Presence::Running {
+        presence = Presence::NotRunning;
+    }
+    post(Box::new(move |a: &mut Add| a.avahi = Some(presence)));
     let Some(mut events) = events else {
         post(Box::new(|a: &mut Add| a.searching = false));
         return;
@@ -692,12 +731,8 @@ async fn look(weak: slint::Weak<MainWindow>, generation: u64, client: Client, us
     loop {
         let event = tokio::time::timeout(Duration::from_millis(400), events.next()).await;
         let change: DialogChange = match event {
-            Ok(Some(AvahiEvent::Found(s))) => Box::new(move |a: &mut Add| {
-                a.services.retain(|o| !(o.name == s.name && o.kind == s.kind));
-                a.services.push(s);
-            }),
-            Ok(Some(AvahiEvent::Gone { name, kind })) => {
-                Box::new(move |a: &mut Add| a.services.retain(|o| !(o.name == name && o.kind == kind)))
+            Ok(Some(e @ (AvahiEvent::Found(_) | AvahiEvent::Gone(_)))) => {
+                Box::new(move |a: &mut Add| avahi::apply(&mut a.services, e))
             }
             Ok(Some(AvahiEvent::AllForNow)) => {
                 all_for_now += 1;
@@ -724,7 +759,7 @@ async fn look(weak: slint::Weak<MainWindow>, generation: u64, client: Client, us
 /// The dialog's rows: Avahi's printers and USB ones, each once.
 fn found(state: &State) -> Vec<Found> {
     let queues = &state.read.snapshot.printers;
-    let mut rows = avahi::printers(&state.add.services, queues, avahi::loopback_index());
+    let mut rows = avahi::printers(&state.add.services, queues, state.add.loopback);
     for (d, ppd, package) in &state.add.usb {
         let id = lituus_print::drivers::device_id(&d.id);
         let title =
@@ -749,12 +784,14 @@ fn found(state: &State) -> Vec<Found> {
     rows
 }
 
-/// The names a new queue can't have: the printers', and cupsd's temporary queues' (R1-2). A
-/// temporary queue is named as the new printer would be, and cups-pk-helper's PrinterAdd can't
-/// make it permanent: it would vanish minutes later.
+/// The names a new queue can't have: the printers', and on cups-pk-helper's way cupsd's
+/// temporary queues' too (R1-2). A temporary queue is named as the new printer would be. Through
+/// the socket the add takes it over and makes it permanent (R1-8: no "Name_2" beside it that print
+/// dialogs show twice); PrinterAdd can't, and the queue would go minutes later.
 fn taken(state: &State) -> Vec<String> {
     let snapshot = &state.read.snapshot;
-    snapshot.printers.iter().map(|p| p.name.clone()).chain(snapshot.temporary.iter().cloned()).collect()
+    let temporary = snapshot.temporary.iter().filter(|_| state.read.access != Access::Admin);
+    snapshot.printers.iter().map(|p| p.name.clone()).chain(temporary.cloned()).collect()
 }
 
 fn local_paper() -> String {
@@ -825,6 +862,11 @@ fn add_address(state: &mut State, typed: &str) {
         );
         return;
     };
+    // As the found printers are: one that's added already isn't added twice (R1-10).
+    if let Some(p) = state.read.snapshot.printers.iter().find(|p| p.device_uri == uri) {
+        state.add.error = Some(format!("That printer is added already, as “{}”.", p.title()));
+        return;
+    }
     let new = NewPrinter {
         name: lituus_print::queue_name(&host, &taken(state)),
         uri,
@@ -911,18 +953,28 @@ fn quoted(text: &str) -> String {
 /// S-413, S-414): CUPS stopped it after a job failed, someone paused it (with or without a
 /// reason), or it refuses new jobs. Resume, beside it, undoes both.
 fn pause_notice(state: &State, p: &Printer) -> Option<(String, String)> {
+    let at = |time: i64| when(time, state.read.now, state.read.offset);
     let since = |what: &str| match p.state_since {
         0 => what.to_owned(),
-        at => format!("{what} since {}", when(at, state.read.now, state.read.offset)),
+        time => format!("{what} since {}", at(time)),
     };
+    // Resumed, and paused again since (the printer still doesn't answer): said, with when, or
+    // Resume looks like it did nothing (R1-9).
+    let again = p.state_since > 0
+        && state.resumed.as_ref().is_some_and(|(name, resumed)| name == &p.name && p.state_since >= *resumed);
     if p.state == PrinterState::Stopped {
         if let Some(job) = failed_job(state, p) {
             let name = if job.name.is_empty() { format!("Job {}", job.id) } else { job.name.clone() };
             let fix = if p.networked() { "is on and on the network" } else { "is on and connected" };
+            let (title, still) = if again {
+                (format!("Paused again at {}", at(p.state_since)), " still")
+            } else {
+                ("CUPS paused it after a job failed".into(), "")
+            };
             return Some((
-                "CUPS paused it after a job failed".into(),
+                title,
                 format!(
-                    "{name} couldn't be sent: {} Resume once the printer {fix}; the job is tried again.",
+                    "{name}{still} couldn't be sent: {} Resume once the printer {fix}; the job is tried again.",
                     quoted(&p.message)
                 ),
             ));
@@ -932,7 +984,8 @@ fn pause_notice(state: &State, p: &Printer) -> Option<(String, String)> {
             None => "Someone paused it, with cupsdisable or another printer app.".into(),
         };
         let refusing = if p.accepting { "" } else { " New jobs are refused too." };
-        return Some((since("Paused"), format!("{who} Jobs wait in the queue until it's resumed.{refusing}")));
+        let title = if again { format!("Paused again at {}", at(p.state_since)) } else { since("Paused") };
+        return Some((title, format!("{who} Jobs wait in the queue until it's resumed.{refusing}")));
     }
     if !p.accepting {
         let who = match reason(p) {
@@ -1089,7 +1142,8 @@ fn address(uri: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn add_view(state: &State, v: &mut PrintersView) {
+/// The Add dialog, and the printers it found (`out`).
+fn add_view(state: &State, v: &mut PrintersView, out: &mut Vec<FoundRow>) {
     let a = &state.add;
     v.add_open = a.open;
     if !a.open {
@@ -1097,50 +1151,53 @@ fn add_view(state: &State, v: &mut PrintersView) {
     }
     let rows = found(state);
     let mut primary = true;
-    v.add_rows = model(
-        rows.iter()
-            .map(|f| {
-                // A network printer says where it is: two of one name on two hosts look alike
-                // otherwise (S1-10).
-                let link = match (&f.link, f.host.as_str()) {
-                    (Link::Usb, _) => "USB".to_owned(),
-                    (_, "") => "Network".to_owned(),
-                    (_, host) => format!("Network · {host}"),
-                };
-                let (meta, action, note) = if f.added {
-                    (format!("{link} · already added"), "added", String::new())
-                } else if f.driverless {
-                    (format!("{link} · driverless, nothing to install"), "add", String::new())
-                } else if f.ppd.is_some() {
-                    (format!("{link} · its driver is installed"), "add", String::new())
-                } else if let Some(p) = &f.needs {
-                    (format!("{link} · needs a driver: {p}"), "install", format!("Install {p} first"))
-                } else {
-                    (format!("{link} · needs a driver"), "install", "Needs a driver".to_string())
-                };
-                let row = FoundRow {
-                    id: s(&f.id),
-                    name: s(&f.name),
-                    meta: s(meta),
-                    action: s(action),
-                    note: s(note),
-                    primary: primary && action == "add",
-                    busy: a.adding.as_deref() == Some(f.id.as_str()),
-                };
-                if action == "add" {
-                    primary = false;
-                }
-                row
-            })
-            .collect(),
-    );
+    *out = rows
+        .iter()
+        .map(|f| {
+            // A network printer says where it is: two of one name on two hosts look alike
+            // otherwise (S1-10).
+            let link = match (&f.link, f.host.as_str()) {
+                (Link::Usb, _) => "USB".to_owned(),
+                (_, "") => "Network".to_owned(),
+                (_, host) => format!("Network · {host}"),
+            };
+            let (meta, action, note) = if f.added {
+                (format!("{link} · already added"), "added", String::new())
+            } else if f.driverless {
+                (format!("{link} · driverless, nothing to install"), "add", String::new())
+            } else if f.ppd.is_some() {
+                (format!("{link} · its driver is installed"), "add", String::new())
+            } else if let Some(p) = &f.needs {
+                (format!("{link} · needs a driver: {p}"), "install", format!("Install {p} first"))
+            } else {
+                (format!("{link} · needs a driver"), "install", "Needs a driver".to_string())
+            };
+            let row = FoundRow {
+                id: s(&f.id),
+                name: s(&f.name),
+                meta: s(meta),
+                action: s(action),
+                note: s(note),
+                primary: primary && action == "add",
+                busy: a.adding.as_deref() == Some(f.id.as_str()),
+            };
+            if action == "add" {
+                primary = false;
+            }
+            row
+        })
+        .collect();
     v.add_searching = a.searching;
     v.add_avahi = s(match a.avahi {
-        Some(false) => "off",
-        Some(true) => "on",
+        Some(Presence::NotInstalled) => "missing",
+        Some(Presence::NotRunning) => "off",
+        Some(Presence::Running) => "on",
         None => "",
     });
-    v.avahi_command = s("sudo systemctl enable --now avahi-daemon");
+    // Only where there's something to start. Not installed: what's missing, and no install
+    // command, as for CUPS (D-84); `systemctl enable` would answer "Unit not found" (R1-4).
+    v.avahi_command =
+        s(if a.avahi == Some(Presence::NotRunning) { "sudo systemctl enable --now avahi-daemon" } else { "" });
     v.add_error = s(a.error.clone().unwrap_or_default());
     v.add_busy = a.adding.is_some();
     v.add_address_busy = a.adding.as_deref() == Some("address");
@@ -1148,7 +1205,9 @@ fn add_view(state: &State, v: &mut PrintersView) {
     v.driver_link = s(if needs_driver { lituus_print::drivers::OPENPRINTING } else { "" });
 }
 
-pub fn view(state: &State) -> PrintersView {
+/// The page, and its lists apart (`rows`).
+pub fn view(state: &State) -> (PrintersView, Rows) {
+    let mut r = Rows::default();
     let mut v = PrintersView {
         error: s(state.error.clone().or(state.read.error.clone()).unwrap_or_default()),
         ..PrintersView::default()
@@ -1156,9 +1215,9 @@ pub fn view(state: &State) -> PrintersView {
     let read = &state.read;
     if !state.loaded {
         v.state = s("loading");
-        return v;
+        return (v, r);
     }
-    add_view(state, &mut v);
+    add_view(state, &mut v, &mut r.found);
     v.elsewhere = s(read
         .elsewhere
         .as_deref()
@@ -1178,7 +1237,7 @@ pub fn view(state: &State) -> PrintersView {
             tone: s("warn"),
             detail: SharedString::default(),
         };
-        return v;
+        return (v, r);
     }
     v.sub = s(sub(state));
     v.working = state.working;
@@ -1199,25 +1258,18 @@ pub fn view(state: &State) -> PrintersView {
             tone: s("muted"),
             detail: s(&read.snapshot.server),
         };
-        return v;
+        return (v, r);
     };
     v.state = s("list");
-    v.printers = model(
-        read.snapshot
-            .printers
-            .iter()
-            .map(|q| {
-                let (meta, tone) = row_meta(state, q);
-                PrinterRow {
-                    id: s(&q.name),
-                    name: s(q.title()),
-                    meta: s(meta),
-                    tone: s(tone),
-                    selected: q.name == p.name,
-                }
-            })
-            .collect(),
-    );
+    r.printers = read
+        .snapshot
+        .printers
+        .iter()
+        .map(|q| {
+            let (meta, tone) = row_meta(state, q);
+            PrinterRow { id: s(&q.name), name: s(q.title()), meta: s(meta), tone: s(tone), selected: q.name == p.name }
+        })
+        .collect();
     let default = is_default(state, p);
     let (words, tone) = state_words(state, p);
     let queued: Vec<&Job> = read.snapshot.jobs.iter().filter(|j| j.printer == p.name && !j.state.done()).collect();
@@ -1249,18 +1301,16 @@ pub fn view(state: &State) -> PrintersView {
     v.name = s(p.title());
     v.id = s(&p.name);
     v.is_default = default;
-    v.jobs = model(
-        queued
-            .iter()
-            .map(|j| JobRow {
-                id: j.id,
-                name: s(if j.name.is_empty() { format!("Job {}", j.id) } else { j.name.clone() }),
-                meta: s(job_meta(state, j)),
-                can_cancel: j.mine || v.can_change,
-                warn: is_failed(state, j),
-            })
-            .collect(),
-    );
+    r.jobs = queued
+        .iter()
+        .map(|j| JobRow {
+            id: j.id,
+            name: s(if j.name.is_empty() { format!("Job {}", j.id) } else { j.name.clone() }),
+            meta: s(job_meta(state, j)),
+            can_cancel: j.mine || v.can_change,
+            warn: is_failed(state, j),
+        })
+        .collect();
     let o = read.options.get(&p.name).cloned().unwrap_or_default();
     let paper = papers(&o);
     v.papers = model(paper.iter().map(|(_, l)| s(l)).collect());
@@ -1284,22 +1334,42 @@ pub fn view(state: &State) -> PrintersView {
         v.paused_title = s(title);
         v.paused_text = s(text);
     }
-    v
+    (v, r)
 }
 
 thread_local! {
-    // The rows' models, kept across renders: a row replaced while it's clicked loses the click.
-    static PRINTERS: Rc<VecModel<PrinterRow>> = Rc::new(VecModel::default());
-    static JOBS: Rc<VecModel<JobRow>> = Rc::new(VecModel::default());
-    static FOUND: Rc<VecModel<FoundRow>> = Rc::new(VecModel::default());
+    // The lists (`rows`): a row replaced while it's clicked loses the click.
+    static PRINTERS: rows::List<PrinterRow> = rows::List::default();
+    static JOBS: rows::List<JobRow> = rows::List::default();
+    static FOUND: rows::List<FoundRow> = rows::List::default();
+}
+
+/// The page's lists (`rows`), apart from its view.
+#[derive(Debug, Default)]
+pub struct Rows {
+    pub printers: Vec<PrinterRow>,
+    /// The selected printer's.
+    pub jobs: Vec<JobRow>,
+    /// The Add dialog's.
+    pub found: Vec<FoundRow>,
+}
+
+/// Binds the page's lists, once.
+pub fn bind_rows(window: &MainWindow) {
+    let g = slint::ComponentHandle::global::<PrintersRows>(window);
+    PRINTERS.with(|l| g.set_printers(rows::model(l)));
+    JOBS.with(|l| g.set_jobs(rows::model(l)));
+    FOUND.with(|l| g.set_found(rows::model(l)));
 }
 
 pub fn render(window: &MainWindow, state: &State) {
-    let mut v = view(state);
-    v.printers = PRINTERS.with(|m| input::kept(m, &v.printers));
-    v.jobs = JOBS.with(|m| input::kept(m, &v.jobs));
-    v.add_rows = FOUND.with(|m| input::kept(m, &v.add_rows));
+    let (v, r) = view(state);
     window.set_printers(v);
+    // By key: a job that's done, or a printer that's found, doesn't move a click onto its
+    // neighbour (R6-3).
+    PRINTERS.with(|l| rows::show_by(l, r.printers, |p| p.id.clone()));
+    JOBS.with(|l| rows::show_by(l, r.jobs, |j| j.id));
+    FOUND.with(|l| rows::show_by(l, r.found, |f| f.id.clone()));
 }
 
 #[cfg(test)]
@@ -1377,7 +1447,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_page_shows_the_default_printer_its_queue_and_options() {
-        let v = view(&sample());
+        let (v, rows) = view(&sample());
         assert_eq!(v.state, "list");
         assert_eq!(v.sub, "2 printers and Print to PDF");
         assert_eq!(
@@ -1385,11 +1455,11 @@ pub(crate) mod tests {
             ("Brother HL-L2350DW", "Ready · your default printer · 2 in the queue")
         );
         assert_eq!(v.hero.detail, "CUPS 2.4 · driverless");
-        let rows: Vec<_> = v.printers.iter().map(|r| (r.name.to_string(), r.meta.to_string())).collect();
-        assert_eq!(rows[0], ("Brother HL-L2350DW".into(), "Ready · your default".into()));
-        assert_eq!(rows[1], ("HP OfficeJet Pro 8020".into(), "Not found on the network".into()));
-        assert_eq!(rows[2], ("Print to PDF".into(), "Ready · cups-pdf".into()));
-        let jobs: Vec<_> = v.jobs.iter().map(|j| (j.name.to_string(), j.meta.to_string())).collect();
+        let printers: Vec<_> = rows.printers.iter().map(|r| (r.name.to_string(), r.meta.to_string())).collect();
+        assert_eq!(printers[0], ("Brother HL-L2350DW".into(), "Ready · your default".into()));
+        assert_eq!(printers[1], ("HP OfficeJet Pro 8020".into(), "Not found on the network".into()));
+        assert_eq!(printers[2], ("Print to PDF".into(), "Ready · cups-pdf".into()));
+        let jobs: Vec<_> = rows.jobs.iter().map(|j| (j.name.to_string(), j.meta.to_string())).collect();
         assert_eq!(jobs[0].1, format!("Printing · page 1 of 2 · {}", when(1_795_659_060, 1_795_660_000, 0)));
         assert!(jobs[1].1.starts_with("Waiting · 12 pages · ") && jobs[1].1.ends_with(" · by anna"), "{jobs:?}");
         assert_eq!(v.papers.iter().map(|p| p.to_string()).collect::<Vec<_>>(), ["A4", "Letter"]);
@@ -1415,9 +1485,8 @@ pub(crate) mod tests {
         assert_eq!(state.selected.as_deref(), Some(names[1].as_str()));
         move_selection(&mut state, 10);
         assert_eq!(state.selected.as_ref(), names.last());
-        let v = view(&state);
-        let selected: Vec<_> =
-            slint::Model::iter(&v.printers).filter(|r| r.selected).map(|r| r.id.to_string()).collect();
+        let (_, rows) = view(&state);
+        let selected: Vec<_> = rows.printers.iter().filter(|r| r.selected).map(|r| r.id.to_string()).collect();
         assert_eq!(selected.as_slice(), &names[names.len() - 1..]);
     }
 
@@ -1425,21 +1494,21 @@ pub(crate) mod tests {
     fn another_printer_can_be_made_the_default_and_says_it_isnt_found() {
         let mut state = sample();
         state.selected = Some("HP".into());
-        let v = view(&state);
+        let (v, rows) = view(&state);
         assert!(!v.is_default);
         assert_eq!((v.hero.meta.as_str(), v.hero.tone.as_str()), ("Not found on the network", "warn"));
         assert!(v.color_enabled && v.color == 0 && v.color_note.is_empty());
-        assert_eq!(v.jobs.row_count(), 0);
+        assert_eq!(rows.jobs.len(), 0);
     }
 
     #[test]
     fn with_no_printers_the_page_says_none_yet() {
         let mut state = State { loaded: true, ..State::default() };
         state.read.snapshot.server = "CUPS 2.4".into();
-        let v = view(&state);
+        let (v, rows) = view(&state);
         assert_eq!((v.state.as_str(), v.sub.as_str()), ("empty", "No printers"));
         assert_eq!((v.hero.name.as_str(), v.hero.detail.as_str()), ("No printers yet", "CUPS 2.4"));
-        assert_eq!(v.printers.row_count(), 0);
+        assert_eq!(rows.printers.len(), 0);
         assert!(v.error.is_empty(), "{}", v.error);
         assert_eq!(status(&state), "");
     }
@@ -1449,37 +1518,37 @@ pub(crate) mod tests {
         let mut state = State { loaded: true, ..State::default() };
         state.read.not_running = true;
         state.read.installed = true;
-        let v = view(&state);
+        let v = view(&state).0;
         assert_eq!((v.state.as_str(), v.command.as_str()), ("no-cups", "sudo systemctl enable --now cups.socket"));
         assert_eq!(status(&state), "Not running");
         // Not installed: no install command (D-84), and Add a printer is greyed out.
         state.read.installed = false;
-        let v = view(&state);
+        let v = view(&state).0;
         assert_eq!((v.state.as_str(), v.command.as_str(), v.can_change), ("no-cups", "", false));
         assert_eq!(status(&state), "missing");
-        assert_eq!(view(&State::default()).state, "loading");
+        assert_eq!(view(&State::default()).0.state, "loading");
     }
 
     #[test]
     fn who_may_change_printers_shows() {
         let mut state = sample();
         state.read.access = Access::None;
-        let v = view(&state);
+        let (v, rows) = view(&state);
         assert!(!v.can_change && v.access == "none");
         // Other users' jobs need an admin; one's own never.
-        let cancel: Vec<bool> = v.jobs.iter().map(|j| j.can_cancel).collect();
+        let cancel: Vec<bool> = rows.jobs.iter().map(|j| j.can_cancel).collect();
         assert_eq!(cancel, [true, false]);
         state.read.access = Access::PkHelper;
-        assert_eq!(view(&state).access, "no-agent");
+        assert_eq!(view(&state).0.access, "no-agent");
         state.read.agent = true;
-        assert_eq!(view(&state).access, "password");
+        assert_eq!(view(&state).0.access, "password");
     }
 
     #[test]
     fn the_add_dialog_lists_what_it_found_once_each() {
         let mut state = sample();
         state.add.open = true;
-        state.add.avahi = Some(true);
+        state.add.avahi = Some(Presence::Running);
         let svc = |name: &str, kind: &str, txt: &[(&str, &str)]| Service {
             name: name.into(),
             kind: kind.into(),
@@ -1487,6 +1556,7 @@ pub(crate) mod tests {
             host: format!("{}.local.", name.split(' ').next().unwrap().to_lowercase()),
             port: 631,
             interface: 2,
+            protocol: 0,
             txt: txt.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
         };
         state.add.services = vec![
@@ -1504,14 +1574,14 @@ pub(crate) mod tests {
             None,
             Some("splix"),
         )];
-        let v = view(&state);
-        let rows: Vec<_> = v
-            .add_rows
+        let (v, rows) = view(&state);
+        let found: Vec<_> = rows
+            .found
             .iter()
             .map(|r| (r.name.to_string(), r.meta.to_string(), r.action.to_string(), r.primary))
             .collect();
         assert_eq!(
-            rows,
+            found,
             [
                 (
                     "Canon TS5300 series".into(),
@@ -1523,17 +1593,72 @@ pub(crate) mod tests {
                 ("Samsung ML-2160 Series".into(), "USB · needs a driver: splix".into(), "install".into(), false),
             ]
         );
-        assert_eq!(v.add_rows.row_data(2).unwrap().note, "Install splix first");
+        assert_eq!(rows.found[2].note, "Install splix first");
         assert_eq!(v.driver_link, lituus_print::drivers::OPENPRINTING);
     }
 
-    /// A new printer isn't named as one of cupsd's temporary queues, which would stay temporary
-    /// and go minutes later (R1-2).
+    /// A change refused or failed after its first step says only part was made, and an add
+    /// under a name cupsd has already says why nothing was added (R1-6, R4-14).
+    #[test]
+    fn half_done_changes_and_taken_names_are_said() {
+        let refused =
+            Error::Partly(Box::new(Error::NotAllowed("org.freedesktop.PolicyKit1.Error.NotAuthorized".into())));
+        assert_eq!(problem(&refused, true), "The password wasn't given, so only part of the change was made.");
+        let failed =
+            Error::Partly(Box::new(Error::Ipp { status: 0x0504, message: "the printer didn't answer".into() }));
+        assert_eq!(problem(&failed, true), "CUPS said: the printer didn't answer. Only part of the change was made.");
+        assert_eq!(
+            problem(&Error::Exists("Office".into()), false),
+            "There's a printer named Office already, so nothing was added."
+        );
+    }
+
+    /// Avahi installed and not started has a command that starts it; Avahi that isn't installed
+    /// has none, and says so (R1-4).
+    #[test]
+    fn the_add_dialog_tells_avahi_not_running_from_not_installed() {
+        let mut state = sample();
+        state.add.open = true;
+        state.add.avahi = Some(Presence::NotRunning);
+        let v = view(&state).0;
+        assert_eq!(
+            (v.add_avahi.as_str(), v.avahi_command.as_str()),
+            ("off", "sudo systemctl enable --now avahi-daemon")
+        );
+        state.add.avahi = Some(Presence::NotInstalled);
+        let v = view(&state).0;
+        assert_eq!((v.add_avahi.as_str(), v.avahi_command.as_str()), ("missing", ""));
+        state.add.avahi = Some(Presence::Running);
+        assert_eq!(view(&state).0.add_avahi, "on");
+    }
+
+    /// Through cups-pk-helper a new printer isn't named as one of cupsd's temporary queues, which
+    /// would stay temporary and go minutes later (R1-2); an admin's add takes it over (R1-8).
     #[test]
     fn a_new_printer_isnt_named_as_a_temporary_queue() {
         let mut state = sample();
         state.read.snapshot.temporary = vec!["Canon_TS5300_series".into()];
+        state.read.access = Access::PkHelper;
         assert_eq!(lituus_print::queue_name("Canon TS5300 series", &taken(&state)), "Canon_TS5300_series_2");
+        // An admin's add takes it over (R1-8).
+        state.read.access = Access::Admin;
+        assert_eq!(lituus_print::queue_name("Canon TS5300 series", &taken(&state)), "Canon_TS5300_series");
+    }
+
+    /// An address that's a printer's already isn't added a second time, as a found printer
+    /// that's added isn't (R1-10).
+    #[test]
+    fn an_address_thats_added_already_isnt_added_again() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = sample();
+        state.commands = Some(tx);
+        open_add(&mut state);
+        while rx.try_recv().is_ok() {}
+        act(&mut state, "add-address", 0, "hp-officejet.local");
+        assert_eq!(state.add.error.as_deref(), Some("That printer is added already, as “HP OfficeJet Pro 8020”."));
+        assert!(rx.try_recv().is_err() && state.add.adding.is_none());
+        act(&mut state, "add-address", 0, "canon.local");
+        assert!(matches!(rx.try_recv(), Ok(Command::Add { .. })));
     }
 
     /// The page's clicks become the worker's commands: one's own job is cancelled as itself,
@@ -1571,14 +1696,14 @@ pub(crate) mod tests {
     fn a_paused_printer_says_why_and_has_resume() {
         let mut state = sample();
         assert_eq!((status(&state).as_str(), paused(&state)), ("2", false));
-        assert_eq!(view(&state).paused_title, "");
+        assert_eq!(view(&state).0.paused_title, "");
         let brother = &mut state.read.snapshot.printers[0];
         brother.state = PrinterState::Stopped;
         brother.reasons = vec!["paused".into()];
         brother.message = "Paused".into();
         // 01:20 UTC, before the sample's jobs were sent.
         brother.state_since = 1_795_659_060 - 51 * 60;
-        let v = view(&state);
+        let (v, rows) = view(&state);
         assert_eq!(v.paused_title, "Paused since 01:20");
         assert_eq!(
             v.paused_text,
@@ -1589,9 +1714,9 @@ pub(crate) mod tests {
             (v.hero.meta.as_str(), v.hero.tone.as_str()),
             ("Paused · your default printer · 2 in the queue", "warn")
         );
-        assert_eq!(v.printers.row_data(0).unwrap().meta, "Paused · your default");
-        assert_eq!(v.jobs.row_data(0).unwrap().meta, "Printing · page 1 of 2 · 02:11");
-        assert!(!v.jobs.row_data(0).unwrap().warn);
+        assert_eq!(rows.printers[0].meta, "Paused · your default");
+        assert_eq!(rows.jobs[0].meta, "Printing · page 1 of 2 · 02:11");
+        assert!(!rows.jobs[0].warn);
         assert_eq!((status(&state).as_str(), paused(&state)), ("paused", true));
 
         // With a reason (cupsdisable -r), and refusing jobs too (cupsreject).
@@ -1599,7 +1724,7 @@ pub(crate) mod tests {
         brother.message = "Swapping the toner".into();
         brother.accepting = false;
         brother.state_since = 0;
-        let v = view(&state);
+        let v = view(&state).0;
         assert_eq!(v.paused_title, "Paused");
         assert_eq!(
             v.paused_text,
@@ -1611,7 +1736,7 @@ pub(crate) mod tests {
         brother.state = PrinterState::Idle;
         brother.reasons.clear();
         brother.message = "Rejecting Jobs".into();
-        let v = view(&state);
+        let v = view(&state).0;
         assert_eq!(v.paused_title, "Not taking jobs");
         assert_eq!(
             v.paused_text,
@@ -1633,7 +1758,7 @@ pub(crate) mod tests {
         brother.message = message.into();
         state.read.snapshot.jobs[0].state = JobState::Pending;
         state.read.snapshot.jobs[0].printer_message = message.into();
-        let v = view(&state);
+        let (v, rows) = view(&state);
         assert_eq!(v.paused_title, "CUPS paused it after a job failed");
         assert_eq!(
             v.paused_text,
@@ -1641,22 +1766,35 @@ pub(crate) mod tests {
              the network; the job is tried again."
         );
         assert_eq!(v.hero.meta, "Paused after a job failed · your default printer · 2 in the queue");
-        let (failed, waiting) = (v.jobs.row_data(0).unwrap(), v.jobs.row_data(1).unwrap());
+        let (failed, waiting) = (rows.jobs[0].clone(), rows.jobs[1].clone());
         assert_eq!((failed.meta.as_str(), failed.warn), ("Couldn't be sent · 2 pages · 02:11", true));
         assert_eq!((waiting.meta.as_str(), waiting.warn), ("Waiting · 12 pages · 02:12 · by anna", false));
 
         // Not answering on the network either: still Paused, in the list too.
         state.read.missing.insert("Brother".into());
-        assert_eq!(view(&state).printers.row_data(0).unwrap().meta, "Paused · your default");
+        assert_eq!(view(&state).1.printers[0].meta, "Paused · your default");
         state.read.missing.remove("Brother");
+
+        // Resumed, and paused again by CUPS since: said, with when (R1-9). Paused before the
+        // Resume (a read from before it): as it was.
+        let now = state.read.now;
+        state.resumed = Some(("Brother".into(), now - 120));
+        state.read.snapshot.printers[0].state_since = now - 60;
+        let v = view(&state).0;
+        assert_eq!(v.paused_title, "Paused again at 02:25");
+        assert!(v.paused_text.starts_with("invoice-2026-11.pdf still couldn't be sent: "), "{}", v.paused_text);
+        state.read.snapshot.printers[0].state_since = now - 180;
+        assert_eq!(view(&state).0.paused_title, "CUPS paused it after a job failed");
+        state.resumed = None;
+        state.read.snapshot.printers[0].state_since = 0;
 
         // On USB: connected rather than on the network.
         state.read.snapshot.printers[0].device_uri = "usb://Brother/HL-L2350DW".into();
-        assert!(view(&state).paused_text.contains("once the printer is on and connected;"));
+        assert!(view(&state).0.paused_text.contains("once the printer is on and connected;"));
 
         // The job left the queue (cancelled): CUPS's message is quoted as a reason.
         state.read.snapshot.jobs.remove(0);
-        let v = view(&state);
+        let v = view(&state).0;
         assert_eq!(v.paused_title, "Paused");
         assert!(v.paused_text.starts_with("Someone paused it: “The printer is not responding.”"), "{}", v.paused_text);
     }

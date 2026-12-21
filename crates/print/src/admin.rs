@@ -73,6 +73,19 @@ impl Admin {
     /// computer's locale uses (`paper`) when the printer has it. `new.ppd` is a driver's name, or
     /// "everywhere" for a driverless printer, which cupsd asks about itself.
     pub async fn add(&self, new: &NewPrinter, paper: &str) -> Result<(), Error> {
+        // Asked of cupsd now, not of the page's list, which may be older: an add under a
+        // printer's name changes that printer (CUPS-Add-Modify-Printer and PrinterAdd both do),
+        // and the helper's way removes the queue again when a later step fails (R4-14). cupsd's
+        // names don't tell case apart. A temporary queue (one cupsd made on its own for a printer
+        // a print dialog found) is taken over through the socket, made permanent by
+        // `printer-is-temporary=false` (R1-8); the helper can't clear the flag, so there the
+        // queue would go minutes later, and its name is taken.
+        let (printers, temporary, _) = self.client.printers_and_server().await?;
+        let helper = matches!(self.way, Way::Helper(_));
+        let mut taken = printers.iter().map(|p| &p.name).chain(temporary.iter().filter(|_| helper));
+        if taken.any(|n| n.eq_ignore_ascii_case(&new.name)) {
+            return Err(Error::Exists(new.name.clone()));
+        }
         match &self.way {
             Way::Socket => self.client.add(new).await?,
             Way::Helper(pk) => pk.add(new).await?,

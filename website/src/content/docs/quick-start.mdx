@@ -56,6 +56,10 @@ desktop, though some of their settings work only on Hyprland
    </TabItem>
    </Tabs>
 
+   Hyprland runs keys with the `PATH` it got at login, which may not have `~/.local/bin` yet. If
+   <kbd>Super</kbd> <kbd>N</kbd> does nothing, write the full path instead of `lituus`
+   (`~/.local/bin/lituus` after the install script).
+
    With `hyprland.conf`, the quick popup needs three more rules; they're on
    [Hyprland](/guide/hyprland/#hyprlandconf), and in the repository's
    [`extras/`](https://github.com/giosuel/lituus/tree/main/extras) folder with the rest.

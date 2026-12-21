@@ -126,6 +126,8 @@ Waybar's own modules can open the popup on their page:
 }
 ```
 
+Like keys, these run with the bar's `PATH`: if `lituus` isn't on it, write its full path.
+
 ## Notifications
 
 While the window isn't showing, Lituus sends a desktop notification when a connection comes up,
