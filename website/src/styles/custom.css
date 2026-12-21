@@ -61,6 +61,8 @@ main:has(.vc-landing) .content-panel:first-of-type { display: none; }
   max-width: 40rem;
   margin: 0 auto 1.4rem;
 }
+/* The install command, under the lead (D-119). */
+.vc-install { max-width: 34rem; margin: 0 auto 1.4rem; text-align: left; }
 .vc-badges { display: flex; flex-wrap: wrap; gap: 0.4rem; justify-content: center; margin: 0 0 1.6rem; }
 .sl-markdown-content .vc-badges img { height: 20px; margin: 0; }
 .vc-actions { display: flex; flex-wrap: wrap; gap: 0.7rem; justify-content: center; margin: 0 0 2.2rem; }

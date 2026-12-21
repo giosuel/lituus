@@ -29,12 +29,14 @@ export default defineConfig({
       },
       lastUpdated: false,
       sidebar: [
-        { label: 'Installing', link: '/install/' },
         {
-          label: 'Guide',
-          // In the app's order: setting up, then the pages as its sidebar lists them.
+          label: 'Getting started',
+          items: ['introduction', 'quick-start', 'install', 'guide/hyprland'],
+        },
+        {
+          label: 'User manual',
+          // The pages in the app's order: the window, then its sidebar's pages as it lists them.
           items: [
-            'guide/hyprland',
             'guide/window',
             'guide/network',
             'guide/bluetooth',

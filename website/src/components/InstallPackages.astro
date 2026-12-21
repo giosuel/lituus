@@ -1,0 +1,34 @@
+---
+// The install commands for the latest release's packages, a tab per kind of distribution, under
+// the install script on Quick start and Installing. The version is filled in at build time
+// (site.config.mjs), and $(…) picks the package for the machine's architecture (x86-64 or ARM64),
+// in bash, zsh and fish alike.
+import { Code, TabItem, Tabs } from '@astrojs/starlight/components';
+import { latestVersion } from '../../site.config.mjs';
+
+const v = latestVersion();
+const url = `https://github.com/giosuel/lituus/releases/download/v${v}`;
+
+const arch = 'paru -S lituus-bin';
+const debian = [
+  `curl -fLO ${url}/lituus_${v}-1_$(dpkg --print-architecture).deb`,
+  `sudo apt install ./lituus_${v}-1_*.deb`,
+].join('\n');
+const fedora = `sudo dnf install ${url}/lituus-${v}-1.$(uname -m).rpm`;
+const opensuse = `sudo zypper install --allow-unsigned-rpm ${url}/lituus-${v}-1.$(uname -m).rpm`;
+---
+
+<Tabs syncKey="distro">
+  <TabItem label="Arch">
+    <Code code={arch} lang="sh" wrap hangingIndent={4} />
+  </TabItem>
+  <TabItem label="Debian, Ubuntu">
+    <Code code={debian} lang="sh" wrap hangingIndent={4} />
+  </TabItem>
+  <TabItem label="Fedora">
+    <Code code={fedora} lang="sh" wrap hangingIndent={4} />
+  </TabItem>
+  <TabItem label="openSUSE">
+    <Code code={opensuse} lang="sh" wrap hangingIndent={4} />
+  </TabItem>
+</Tabs>
