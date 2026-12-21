@@ -49,6 +49,11 @@ start_cups() {
   inside '
     grep -q "^Listen /lituus/cups.sock" /etc/cups/cupsd.conf || echo "Listen /lituus/cups.sock" >> /etc/cups/cupsd.conf
     mkdir -p /run/dbus
+    # The Arch image has the launch helper of the bus as root:root 4710 instead of root:dbus 4110
+    # (pacman -Qkk dbus says so), and pacman -S --needed leaves it so. The bus runs as dbus and
+    # then can not start cups-pk-helper ("Permission denied"). Set what the package says.
+    chown root:dbus /usr/lib/dbus-daemon-launch-helper
+    chmod 4110 /usr/lib/dbus-daemon-launch-helper
     sed -i "s|<listen>.*</listen>|<listen>unix:path=/lituus/system_bus_socket</listen>|" /usr/share/dbus-1/system.conf
     dbus-daemon --system --fork
     ln -sf /lituus/system_bus_socket /run/dbus/system_bus_socket
