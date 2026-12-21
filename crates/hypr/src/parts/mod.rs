@@ -145,6 +145,30 @@ pub fn left_in_conf(dir: &Path, page: &str) -> bool {
     ConfigFile::new(dir, false).read_section(page).is_some() && ConfigFile::new(dir, true).read_section(page).is_none()
 }
 
+/// The line (from 1) of Lituus's file `file` an error Hyprland reports is on
+/// (`Hyprland::config_errors`): `…/lituus.lua:12: …` from Lua, also after
+/// `require("lituus"): `, and `… lituus.conf at line 12: …` from hyprlang. None: it's in
+/// another file.
+pub fn line_of(error: &str, file: &Path) -> Option<usize> {
+    let name = file.file_name()?.to_str()?;
+    error.match_indices(name).find_map(|(at, _)| {
+        // The file's own name, not one ending in it (`my-lituus.lua`).
+        if !error[..at].chars().next_back().is_none_or(|c| matches!(c, '/' | ' ' | '"' | '.')) {
+            return None;
+        }
+        let rest = &error[at + name.len()..];
+        let line = rest.strip_prefix(':').or_else(|| rest.strip_prefix(" at line "))?;
+        let digits = &line[..line.find(|c: char| !c.is_ascii_digit()).unwrap_or(line.len())];
+        digits.parse().ok()
+    })
+}
+
+/// The errors Hyprland reports in Lituus's file `file` (its text `text`), each with the page
+/// whose part its line is in: "Shortcuts". An error before the first part has none.
+pub fn errors_by_page(errors: &[String], file: &Path, text: &str) -> Vec<(Option<String>, String)> {
+    errors.iter().filter_map(|e| Some((crate::config::page_at(text, line_of(e, file)?), e.clone()))).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +182,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// Hyprland's errors, as 0.57.2 and hyprlang word them, by the part their line is in.
+    #[test]
+    fn errors_in_lituus_file_by_page() {
+        let file = Path::new("/home/me/.config/hypr/lituus.lua");
+        assert_eq!(line_of("/home/me/.config/hypr/lituus.lua:12: hl.bind: expected a dispatcher", file), Some(12));
+        assert_eq!(line_of("require(\"lituus\"): /hy/p/lituus.lua:1: attempt to call a nil value", file), Some(1));
+        assert_eq!(line_of("...nfig/hypr/lituus.lua:3: x", file), Some(3));
+        assert_eq!(line_of("/home/me/.config/hypr/hyprland.lua:5: <eof> expected near 'require'", file), None);
+        assert_eq!(line_of("/home/me/my-lituus.lua:5: x", file), None);
+        assert_eq!(line_of("lituus.lua: no line", file), None);
+        let conf = Path::new("/c/lituus.conf");
+        assert_eq!(line_of("Config error in file /c/lituus.conf at line 7: invalid dispatcher", conf), Some(7));
+        let text = "-- Lituus's file: its pages add their settings here.\n\n\
+                    -- Written by Lituus (Shortcuts). Change it in Lituus.\n\
+                    hl.bind(\"SUPER + Q\", hl.dsp.nothing())\n\
+                    -- Written by Lituus (Power). Change it in Lituus: the lid and the power button.\n\
+                    hl.bind(\"XF86PowerOff\", nope)\n";
+        let errors = [
+            "/c/lituus.lua:4: attempt to call a nil value (field 'nothing')".to_owned(),
+            "/c/lituus.lua:6: hl.bind: expected a dispatcher".to_owned(),
+            "/c/lituus.lua:1: first line".to_owned(),
+            "/c/hyprland.lua:2: the user's own".to_owned(),
+        ];
+        let found = errors_by_page(&errors, Path::new("/c/lituus.lua"), text);
+        let pages: Vec<Option<&str>> = found.iter().map(|(p, _)| p.as_deref()).collect();
+        assert_eq!(pages, [Some("Shortcuts"), Some("Power"), None]);
     }
 
     /// Start at login's part comes over to lituus.lua too, starting this Lituus.

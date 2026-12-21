@@ -274,17 +274,86 @@ fn confirm(weak: &slint::Weak<MainWindow>) {
     });
 }
 
-/// The line at the end of the user's Hyprland config, and Hyprland reading it again.
+/// The line at the end of the user's Hyprland config, and Hyprland reading it again. If Hyprland
+/// then can't read the config (a hyprland.lua that ends in `return`, R2-4), the line is taken
+/// back, Hyprland reads it again as it was, and what it said is said.
 fn add_load_line() -> Result<(), String> {
     let file = file();
     let main = shorten_home(&file.main_path().display().to_string(), &home());
+    let hyprland = Hyprland::from_env();
+    // Errors there already aren't the line's.
+    let before = hyprland.as_ref().ok().and_then(|h| h.config_errors().ok()).unwrap_or_default();
     // Added once: after a reload that failed, Set up only reloads again.
-    let added = if file.loaded() { Ok(()) } else { file.add_load_line().map(|_| ()) };
-    added.map_err(|e| format!("Couldn't add it to {main}: {e}.")).and_then(|()| {
-        Hyprland::from_env().and_then(|h| h.request("reload")).map(|_| ()).map_err(|e| {
-            format!("Added to {main}, but Hyprland didn't reload: {e}. It loads Lituus's file the next time it starts.")
-        })
-    })
+    let added = if file.loaded() { None } else { Some(file.add_load_line()) };
+    let backup = added.transpose().map_err(|e| format!("Couldn't add it to {main}: {e}."))?;
+    let reloaded = hyprland.and_then(|h| h.request("reload").map(|_| h)).map_err(|e| {
+        format!("Added to {main}, but Hyprland didn't reload: {e}. It loads Lituus's file the next time it starts.")
+    })?;
+    let new: Vec<String> =
+        reloaded.config_errors().unwrap_or_default().into_iter().filter(|e| !before.contains(e)).collect();
+    if new.is_empty() {
+        return Ok(());
+    }
+    let said = new.join(" ");
+    let Some(backup) = backup else {
+        return Err(format!("Hyprland reports an error in its config: {said}"));
+    };
+    match file.take_back_load_line(&backup) {
+        Ok(true) => {
+            let _ = reloaded.request("reload");
+            Err(format!(
+                "Hyprland couldn't read {main} with Lituus's line at its end, so Lituus took the line out again. Hyprland said: {said}"
+            ))
+        }
+        _ => Err(format!(
+            "Hyprland couldn't read {main} with Lituus's line at its end: {said} Your config as it was is in {}.",
+            shorten_home(&backup.display().to_string(), &home())
+        )),
+    }
+}
+
+/// Hyprland read its config again (`configreloaded`), or Lituus just found it: the errors it
+/// reports in Lituus's file, each on the page whose part has its line, in that page's notice
+/// about Lituus's file. Hyprland reads a page's save by itself, so this is where the page learns
+/// that Hyprland couldn't (R2-4). A notice that said so goes once the part reads.
+pub(crate) fn config_reloaded(weak: &slint::Weak<MainWindow>) {
+    let Ok(errors) = Hyprland::from_env().and_then(|h| h.config_errors()) else { return };
+    let file = file();
+    let text = std::fs::read_to_string(file.path()).unwrap_or_default();
+    let found = parts::errors_by_page(&errors, &file.path(), &text);
+    let _ = weak.upgrade_in_event_loop(move |window| show_errors(&window, &found));
+}
+
+thread_local! {
+    /// The pages whose notice says Hyprland couldn't read their part (`config_reloaded`).
+    static ERROR_SHOWN: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Hyprland's errors in Lituus's file (`parts::errors_by_page`) on their pages.
+fn show_errors(window: &MainWindow, found: &[(Option<String>, String)]) {
+    let setup = window.global::<Setup>();
+    let mut notes = setup.get_carried();
+    ERROR_SHOWN.with(|shown| {
+        let mut shown = shown.borrow_mut();
+        for (page, field) in PARTS {
+            let errors: Vec<&str> =
+                found.iter().filter(|(p, _)| p.as_deref() == Some(page)).map(|(_, e)| e.as_str()).collect();
+            if !errors.is_empty() {
+                let text = format!(
+                    "Hyprland reports an error in this page's part of Lituus's file: {} A change here writes the part again.",
+                    errors.join(" ")
+                );
+                set_note(&mut notes, field, CarriedNote { tone: "warn".into(), text: text.into() });
+                if !shown.contains(&field) {
+                    shown.push(field);
+                }
+            } else if let Some(i) = shown.iter().position(|f| *f == field) {
+                shown.remove(i);
+                set_note(&mut notes, field, CarriedNote::default());
+            }
+        }
+    });
+    setup.set_carried(notes);
 }
 
 // ---- moving to hyprland.lua --------------------------------------------------------------------
@@ -503,6 +572,29 @@ mod tests {
         let n = notes(&left);
         assert_eq!(n.shortcuts.tone, "warn");
         assert!(n.shortcuts.text.contains("ALT + Tab: cyclenext visible"), "{}", n.shortcuts.text);
+    }
+
+    /// An error Hyprland reports in a page's part of Lituus's file is said on that page, and goes
+    /// once the part reads; another page's notice stays as it was (R2-4).
+    #[test]
+    fn hyprlands_errors_in_lituus_file_are_said_on_their_page() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = MainWindow::new().unwrap();
+        let carried = Carried { done: vec!["Power".into()], ..Carried::default() };
+        window.global::<Setup>().set_carried(notes(&carried));
+        let power = window.global::<Setup>().get_carried().power;
+        let error = "/c/lituus.lua:4: attempt to call a nil value (field 'nothing')".to_owned();
+        show_errors(&window, &[(Some("Shortcuts".into()), error.clone()), (None, "/c/lituus.lua:1: x".into())]);
+        let n = window.global::<Setup>().get_carried();
+        assert_eq!(n.shortcuts.tone, "warn");
+        assert!(n.shortcuts.text.contains(&error), "{}", n.shortcuts.text);
+        assert_eq!(n.power, power);
+        assert_eq!(n.displays.text, "");
+        // Read without an error: the notice goes, the other stays.
+        show_errors(&window, &[]);
+        let n = window.global::<Setup>().get_carried();
+        assert_eq!(n.shortcuts.text, "");
+        assert_eq!(n.power, power);
     }
 
     #[test]

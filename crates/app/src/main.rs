@@ -2335,6 +2335,8 @@ fn spawn_hyprland_watcher(weak: slint::Weak<MainWindow>) {
             if let Ok(h) = lituus_hypr::Hyprland::from_env() {
                 // `activewindow>>class,title` for the quick popup.
                 let popup = format!("{APP_ID},{QUICK_TITLE}");
+                // Errors from before Lituus started, or before Hyprland did.
+                setup::config_reloaded(&weak);
                 let _ = h.events(|name, data| {
                     match name {
                         "monitoraddedv2" | "monitorremovedv2" => displays::hotplugged(&weak),
@@ -2349,6 +2351,8 @@ fn spawn_hyprland_watcher(weak: slint::Weak<MainWindow>) {
                             displays::refresh(&weak);
                             input::refresh(&weak);
                             shortcuts::refresh(&weak);
+                            // What Hyprland couldn't read in Lituus's file (R2-4).
+                            setup::config_reloaded(&weak);
                         }
                         // A keyboard switched layouts (Super+Space, say).
                         "activelayout" => input::refresh(&weak),

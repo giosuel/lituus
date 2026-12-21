@@ -100,6 +100,13 @@ impl Hyprland {
         self.json("version")
     }
 
+    /// What Hyprland reports wrong in its config since it last read it (`hyprctl configerrors`),
+    /// one error each: `/home/me/.config/hypr/lituus.lua:12: …`. Empty: it read it all.
+    pub fn config_errors(&self) -> Result<Vec<String>, Error> {
+        let lines: Vec<String> = self.json("configerrors")?;
+        Ok(lines.into_iter().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect())
+    }
+
     /// The keyboards and pointers.
     pub fn devices(&self) -> Result<Devices, Error> {
         Ok(Devices::parse(&self.request("j/devices")?)?)
@@ -250,6 +257,32 @@ mod tests {
             seen
         });
         (Hyprland::at(dir), handle)
+    }
+
+    /// Hyprland's config errors, as 0.57 sends them (`configErrorsRequest`): a JSON list of the
+    /// lines, with one empty line when there's none.
+    #[test]
+    fn config_errors_are_hyprlands_lines() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        let (h, server) = fake(
+            |r| {
+                assert_eq!(r, "j/configerrors");
+                match ASKED.fetch_add(1, Ordering::SeqCst) {
+                    0 => "[\n\t\"\"\n]\n".to_owned(),
+                    1 => "[\n\t\"/hy/p/lituus.lua:1: hl.bind: expected a dispatcher\",\n\t\"require(\\\"lituus\\\"): x\"\n]\n".to_owned(),
+                    _ => "not json".to_owned(),
+                }
+            },
+            "",
+        );
+        assert_eq!(h.config_errors().unwrap(), Vec::<String>::new());
+        assert_eq!(
+            h.config_errors().unwrap(),
+            ["/hy/p/lituus.lua:1: hl.bind: expected a dispatcher", "require(\"lituus\"): x"]
+        );
+        assert!(h.config_errors().is_err());
+        server.join().unwrap();
     }
 
     /// A title that isn't UTF-8 doesn't end the event stream (the Fable review's C2-8).

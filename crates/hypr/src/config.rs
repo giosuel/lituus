@@ -116,6 +116,21 @@ impl ConfigFile {
         Ok(backup)
     }
 
+    /// Takes back what `add_load_line` added, when Hyprland can't read the config with it (a
+    /// hyprland.lua that ends in `return`, R2-4): the config is cut back to its copy (`backup`),
+    /// where it is, so a link stays a link, and the copy goes. Only when it still starts as the
+    /// copy has it: otherwise it was changed since, and is left alone. Whether it was taken back.
+    pub fn take_back_load_line(&self, backup: &Path) -> std::io::Result<bool> {
+        let main = self.main_path();
+        let was = std::fs::read(backup)?;
+        if !std::fs::read(&main)?.starts_with(&was) {
+            return Ok(false);
+        }
+        std::fs::OpenOptions::new().write(true).open(&main)?.set_len(was.len() as u64)?;
+        std::fs::remove_file(backup)?;
+        Ok(true)
+    }
+
     /// Where the user's config loads Lituus's file: the file and line of the `require("lituus")`
     /// or of the `source` that names lituus.conf, in the main config or any file it loads in
     /// turn (dotfiles keep the user's own lines in one, as ML4W's conf/custom.conf). None: it
@@ -455,6 +470,32 @@ mod tests {
         assert!(std::fs::read_to_string(&dotfiles).unwrap().ends_with("require(\"lituus\")\n"));
         // No config at all: nothing to add it to.
         assert!(ConfigFile::new(dir("setup-none"), true).add_load_line().is_err());
+    }
+
+    /// A load line Hyprland can't read (after a `return`, R2-4) is taken back: the config is as
+    /// it was, still a link, and its copy goes. One changed since is left alone.
+    #[test]
+    fn a_load_line_is_taken_back_where_it_was_added() {
+        let d = dir("setup-take-back");
+        let dotfiles = dir("setup-take-back-dotfiles").join("hyprland.lua");
+        let mine = "local M = {}\nreturn M";
+        std::fs::write(&dotfiles, mine).unwrap();
+        std::os::unix::fs::symlink(&dotfiles, d.join("hyprland.lua")).unwrap();
+        let file = ConfigFile::new(&d, true);
+        let backup = file.add_load_line().unwrap();
+        assert!(std::fs::read_to_string(&dotfiles).unwrap().ends_with("require(\"lituus\")\n"));
+        assert!(file.take_back_load_line(&backup).unwrap());
+        assert_eq!(std::fs::read_to_string(&dotfiles).unwrap(), mine);
+        assert!(std::fs::symlink_metadata(file.main_path()).unwrap().file_type().is_symlink());
+        assert!(!backup.exists());
+        // Changed in between: left as it is, with its copy.
+        let backup = file.add_load_line().unwrap();
+        std::fs::write(&dotfiles, "-- rewritten\n").unwrap();
+        assert!(!file.take_back_load_line(&backup).unwrap());
+        assert_eq!(std::fs::read_to_string(&dotfiles).unwrap(), "-- rewritten\n");
+        assert!(backup.exists());
+        std::fs::remove_dir_all(&d).unwrap();
+        std::fs::remove_dir_all(dotfiles.parent().unwrap()).unwrap();
     }
 
     /// Only what Hyprland runs counts. A `require("lituus")` in a Lua file hyprland.lua never
