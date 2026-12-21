@@ -15,9 +15,9 @@ Lituus never edits a system file. The first change to an app copies its desktop 
 `~/.local/share/applications`, which apps read first, and every change after goes to that copy;
 the rest of the file (other keys, translations, comments) stays as it is.
 
-Each field you changed says what it was ("Changed from obsidian %U"), with a **Reset** of its own;
-with the pointer on Reset, it says what the field goes back to. **Runs on Wayland** is a field of
-its own, though it's part of the command: its Reset takes out only its flag. **Reset all
+Each field you changed says what it was ("Changed from obsidian %U") and has its own **Reset**;
+with the pointer on Reset, it says what the field goes back to. **Runs on Wayland** is a separate
+field, though it's part of the command: its Reset takes out only its flag. **Reset all
 changes**, at the end of the app's details, deletes the copy, and the system's file counts again.
 The list marks the app **Edited**, and the **Edited** filter says what each one changes. A copy
 that says the same as the system's file (one another tool left, or one changed back) isn't counted
@@ -60,8 +60,9 @@ all again** leaves them hidden.
 
 - **A program** your package manager didn't install: an AppImage, a script, a game. For an
   AppImage, Lituus reads its own name, description, categories and icon, and makes it executable.
-- **A website**, in a window of its own with its own place in the launcher. That needs a
-  Chromium-based browser (Chromium, Brave, Vivaldi, Chrome, Edge); Firefox has no app windows.
+- **A website**, which opens in a separate window and has its own entry in the launcher. That
+  needs a Chromium-based browser (Chromium, Brave, Vivaldi, Chrome, Edge); Firefox has no app
+  windows.
 
 **Remove…**, beside **Open** in the details of an app you added, deletes its file after asking.
 

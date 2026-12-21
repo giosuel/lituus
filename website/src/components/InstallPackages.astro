@@ -9,7 +9,7 @@ import { latestVersion } from '../../site.config.mjs';
 const v = latestVersion();
 const url = `https://github.com/giosuel/lituus/releases/download/v${v}`;
 
-const arch = 'paru -S lituus-bin';
+const arch = 'yay -S lituus-bin';
 const debian = [
   `curl -fLO ${url}/lituus_${v}-1_$(dpkg --print-architecture).deb`,
   `sudo apt install ./lituus_${v}-1_*.deb`,

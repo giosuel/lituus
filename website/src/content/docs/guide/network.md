@@ -3,9 +3,9 @@ title: Network
 description: Wi-Fi, wired connections, VPNs (WireGuard, OpenVPN, Cisco AnyConnect) and the hotspot, through NetworkManager, and where passwords are kept.
 ---
 
-The Network pages (Wi-Fi, Wired, VPN and Hotspot) drive NetworkManager, so `nmcli`, nm-applet and
-other tools keep working alongside Lituus, and what they change shows up at once. **+** at the top
-of the Wi-Fi, Wired and VPN pages adds a connection of any kind.
+The Network pages (Wi-Fi, Wired, VPN and Hotspot) work through NetworkManager. You can still use
+`nmcli`, nm-applet and other NetworkManager tools, and what they change shows up in Lituus at once.
+**+** at the top of the Wi-Fi, Wired and VPN pages adds a connection of any kind.
 
 ![The Wi-Fi page: the network you're on, the networks in range, and the details of the connected one](../../../assets/screenshots/network.png)
 
@@ -23,7 +23,7 @@ WPA Enterprise networks (802.1X, such as eduroam) take PEAP, TTLS, TLS or PWD. C
 list opens its editor, set up like any new connection: yours alone, the password in your keyring,
 and the server's certificate checked against the system's certificates (or the CA certificate your
 network gives you). Fill in the **Server domain** your network's instructions name: without it, any
-server with a certificate from a public authority is believed, and a fake access point could take
+server with a certificate from a public authority is trusted, and a fake access point could take
 your password.
 
 ## Wired

@@ -50,7 +50,7 @@ const pages = [
   { icon: 'image', name: 'Wallpaper', text: 'A picture per monitor, with awww or hyprpaper.', href: '/guide/wallpaper/' },
   { icon: 'sunset', name: 'Night light', text: 'Warmer screens from sunset, with hyprsunset.', href: '/guide/night-light/' },
   { icon: 'grid', name: 'Apps', text: 'What your launcher shows and how each app starts.', href: '/guide/apps/' },
-  { icon: 'open', name: 'Default apps', text: 'Which app opens links, files and the terminal.', href: '/guide/default-apps/' },
+  { icon: 'open', name: 'Default apps', text: 'The apps for links and each kind of file, and the terminal.', href: '/guide/default-apps/' },
   { icon: 'cpu', name: 'System', text: 'Hardware, storage, and updates for your packages.', href: '/guide/system/' },
   { icon: 'globe', name: 'Date & language', text: 'Time zone, the time, language and formats.', href: '/guide/date-language/' },
   { icon: 'access', name: 'Accessibility', text: 'Larger text, contrast, less motion, zoom and Orca.', href: '/guide/accessibility/' },
@@ -61,9 +61,9 @@ const tools = ['NetworkManager', 'BlueZ', 'PipeWire', 'CUPS', 'systemd', 'Hyprla
 const highlights = [
   {
     eyebrow: 'Ctrl K',
-    title: 'Find any setting, and change it right there',
-    text: 'The command palette searches every page, setting and action. Switch to dark mode or pick another theme without leaving the keyboard.',
-    points: ['Every page, setting and action', 'Settings change in the palette itself', 'Keyboard first, on every page'],
+    title: 'Search every page, setting and action',
+    text: 'Type “dark” and the command palette lists Lituus’s Mode and built-in theme along with the Appearance page. You can flip a switch or move a slider in the palette itself, without opening its page.',
+    points: ['With nothing typed, it shows the quick settings and what you used last', 'Ctrl Enter goes to the setting on its page'],
     link: { href: '/guide/window/#ctrl-k', label: 'The window' },
     image: palette,
     alt: 'The command palette over the Wi-Fi page, with the Mode and Built-in theme settings changed in place.',
@@ -71,26 +71,26 @@ const highlights = [
   {
     eyebrow: 'Displays',
     title: 'Drag your monitors into place',
-    text: 'Modes, scale, HDR and VRR, written to Hyprland. A change goes back by itself unless you keep it, so a mode your screen can’t show undoes itself.',
-    points: ['Workspaces on each monitor', 'Profiles that switch when you plug in', 'In a file of Lituus’s own, not yours'],
+    text: 'Set each monitor’s mode, scale, rotation, HDR and VRR. After Apply you have 15 seconds to keep the change, or the old settings come back, so a mode the screen can’t show doesn’t leave it black.',
+    points: ['Workspaces bound to each monitor', 'Profiles that switch when you plug monitors in or out', 'Saved in Lituus’s own file, not in your config'],
     link: { href: '/guide/displays/', label: 'Displays' },
     image: displays,
     alt: 'The Displays page: a laptop screen and an external monitor side by side, with the resolution, refresh rate and scale of the selected one.',
   },
   {
     eyebrow: 'Sound',
-    title: 'A volume for every app',
-    text: 'See what’s playing, set each app’s volume and send it to another output, live with PipeWire. The same sliders are in the quick popup, a click from the tray.',
-    points: ['Outputs, inputs, ports and balance', 'Sound cards’ profiles', 'Louder than 100 % when you need it'],
+    title: 'A volume for each app',
+    text: 'Each app playing sound gets its own volume, mute and output, and apps that record get the same with their input. Changes apply live through PipeWire. The quick popup has the same sliders for up to three apps.',
+    points: ['Outputs, inputs, ports, balance and sound card profiles', 'Volume up to 150 % once you turn on Louder than 100 %'],
     link: { href: '/guide/sound/', label: 'Sound' },
     image: sound,
     alt: 'The Sound page: the speakers’ volume, the output and input, and two apps playing, each with its own volume and output.',
   },
   {
     eyebrow: 'Wallpaper & colours',
-    title: 'Your wallpaper, and its colours',
-    text: 'Pictures from a folder on each monitor, with awww or hyprpaper, a slideshow and a command after each change. Lituus takes its accent from the colours matugen makes from your wallpaper.',
-    points: ['A picture per monitor', 'Follows each new wallpaper’s colours', 'Five built-in themes otherwise, dark and light'],
+    title: 'Wallpapers through awww or hyprpaper',
+    text: 'Pick a picture from a folder for each monitor or let a slideshow change them, and run a command after each change. If matugen makes colours from your wallpaper, Lituus takes its accent colour from them.',
+    points: ['Favourites from any folder', 'Transitions and animated GIFs with awww', 'Five built-in themes for when you don’t follow the wallpaper'],
     link: { href: '/guide/wallpaper/', label: 'Wallpaper' },
     image: wallpaper,
     alt: 'The Wallpaper page: the pictures on two monitors, a folder of pictures to choose from, and the slideshow and backend settings.',
@@ -108,13 +108,14 @@ const svg = (name: string, size = 20) =>
   <section class="hero">
     <a class="pill" href="https://github.com/giosuel/lituus/releases/latest">
       <span class="pill__tag">v{version}</span>
-      <span>Still at 0.x: expect changes between releases</span>
+      <span>Still 0.x, so expect changes between releases</span>
       <Fragment set:html={svg('arrow', 14)} />
     </a>
-    <h1>Your desktop’s settings,<br /><span class="gradient">one window.</span></h1>
+    <h1>A settings app<br /><span class="gradient">for Hyprland</span></h1>
     <p class="lead">
-      The settings app <strong>Hyprland</strong> doesn’t come with. Network, Bluetooth, displays, sound,
-      printers and a dozen more pages in one native app, written in Rust.
+      One window for your network, Bluetooth, displays, sound, printers, power, wallpaper and more.
+      It’s a native app written in Rust, and most of its pages work on desktops other than Hyprland
+      too.
       <span class="lead__made">Designed by humans and built by machines.</span>
     </p>
     <div class="install"><InstallScript /></div>
@@ -122,7 +123,7 @@ const svg = (name: string, size = 20) =>
       <a class="button button--primary" href="/quick-start/">Get started <Fragment set:html={svg('arrow', 16)} /></a>
       <a class="button" href="https://github.com/giosuel/lituus">View on GitHub</a>
     </div>
-    <p class="meta">Free and open source · x86-64 and ARM64 · Any distribution</p>
+    <p class="meta">For Linux on x86-64 and ARM64, with NetworkManager</p>
 
     <div class="stage">
       <figure class="stage__window">
@@ -138,21 +139,22 @@ const svg = (name: string, size = 20) =>
   </section>
 
   <section class="tools">
-    <p class="eyebrow">It drives what your system already runs</p>
+    <p class="eyebrow">It talks to what your system already runs</p>
     <ul>
       {tools.map((tool) => <li>{tool}</li>)}
     </ul>
-    <p class="tools__note">so their own tools keep working alongside it.</p>
+    <p class="tools__note">nmcli, bluetoothctl and pavucontrol still work, and what they change shows up in Lituus.</p>
   </section>
 
   <section class="quick">
     <div class="quick__text">
       <p class="eyebrow">From the tray</p>
-      <h2>Quick settings, a click from your bar</h2>
+      <h2>A quick popup under the tray icon</h2>
       <p>
-        Lituus waits in your bar’s tray. Click its icon for Wi-Fi, Bluetooth, Night light, the
-        microphone and the volume, each with a page of its own, or right-click for your networks
-        and VPNs.
+        While Lituus runs, its icon sits in your bar’s tray. Click it for Wi-Fi, Bluetooth, Night
+        light, the microphone and the volume, or right-click it for a menu with your networks and
+        VPNs. From the popup you can join a new Wi-Fi network, password included, or switch to
+        another output without opening the main window.
       </p>
     </div>
     <QuickDemo />
@@ -190,8 +192,8 @@ const svg = (name: string, size = 20) =>
   </section>
 
   <section class="pages">
-    <h2>Every setting, one window</h2>
-    <p class="section-lead">The settings app GNOME and KDE users take for granted, for the desktops that leave it to you.</p>
+    <h2>What’s in it</h2>
+    <p class="section-lead">GNOME and KDE come with a settings app. On Hyprland it’s often nm-applet, blueman, pavucontrol and a text editor.</p>
     <div class="grid">
       {
         pages.map((p) => (
@@ -208,15 +210,16 @@ const svg = (name: string, size = 20) =>
   <section class="hypr">
     <div class="hypr__text">
       <p class="eyebrow">Made for Hyprland</p>
-      <h2>At home on a tiling desktop</h2>
+      <h2>Its own file next to your config</h2>
       <p>
-        Lituus writes what its pages set for Hyprland into a file of its own, and never touches yours.
-        One line at the end of your config loads it; <strong>Set up…</strong> adds it for you.
+        Pages that change Hyprland’s settings write them
+        to <code>~/.config/hypr/lituus.lua</code> (or <code>lituus.conf</code>), not to your config. One line at the end of your config loads
+        that file; <strong>Set up…</strong> shows you the line and adds it.
       </p>
       <ul class="checks">
-        <li><Fragment set:html={svg('check', 16)} />Starts at login, in the tray</li>
-        <li><Fragment set:html={svg('check', 16)} />Its own keys for zoom and the screen reader</li>
-        <li><Fragment set:html={svg('check', 16)} />Network, Bluetooth, Sound and Printers work on any desktop</li>
+        <li><Fragment set:html={svg('check', 16)} />Can start at login, from that same file</li>
+        <li><Fragment set:html={svg('check', 16)} />Keys for the zoom (Super =, Super -) and the screen reader (Super Alt S)</li>
+        <li><Fragment set:html={svg('check', 16)} />Without Hyprland, only Displays and Input are greyed out</li>
       </ul>
       <a class="more" href="/guide/hyprland/">Hyprland in the guide <Fragment set:html={svg('arrow', 14)} /></a>
     </div>
@@ -226,8 +229,8 @@ const svg = (name: string, size = 20) =>
   </section>
 
   <section class="cta">
-    <h2>Install it in one line</h2>
-    <p>The latest release’s AppImage, for you alone and without root. Run it again to update.</p>
+    <h2>Install</h2>
+    <p>The script puts the latest release’s AppImage in your home folder, without root. Run it again to update.</p>
     <div class="install"><InstallScript /></div>
     <div class="actions">
       <a class="button button--primary" href="/quick-start/">Quick start <Fragment set:html={svg('arrow', 16)} /></a>
@@ -256,8 +259,9 @@ const svg = (name: string, size = 20) =>
     letter-spacing: -0.025em;
     font-weight: 700;
     margin: 0 0 0.9rem;
+    text-wrap: balance;
   }
-  .vc-landing p { margin: 0; line-height: 1.65; }
+  .vc-landing p { margin: 0; line-height: 1.65; text-wrap: pretty; }
   .vc-landing code {
     font-family: var(--sl-font-mono);
     font-size: 0.88em;
@@ -336,7 +340,6 @@ const svg = (name: string, size = 20) =>
     max-width: 40rem;
     margin: 0 auto 2rem !important;
   }
-  .lead strong { color: var(--sl-color-white); font-weight: 600; }
   .lead__made { display: block; margin-top: 0.5rem; color: var(--sl-color-white); font-weight: 500; }
   .install { max-width: 30rem; margin: 0 auto 1.6rem; text-align: left; }
   .actions { display: flex; flex-wrap: wrap; gap: 0.75rem; justify-content: center; }

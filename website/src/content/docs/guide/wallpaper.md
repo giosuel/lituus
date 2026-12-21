@@ -15,7 +15,7 @@ The top of the page shows your monitors with the picture each one has now. Below
 pictures (`~/Pictures/Wallpapers` if you have one, else `~/Pictures`) in a grid: click one to set
 it. <kbd>/</kbd> searches them, the order is **Newest first** or another you choose, and **Random**
 sets one at random. Choose another folder, go back to one you used before, and include its
-subfolders' pictures; a subfolder is a tile of its own, which opens it.
+subfolders' pictures; a subfolder shows as a tile that opens it.
 
 The star at a picture's top right (or <kbd>F</kbd> on a picture) makes it a favourite. **Favourites**
 is the grid's first part, with your favourites from any folder; a second click on the star takes a
