@@ -349,15 +349,171 @@ pub struct Setting {
     pub line: usize,
 }
 
+/// What a setting sets, and to what: each value as `setting_value` makes it, so the pages compare
+/// a later line with Lituus's own (R7-3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Set {
-    /// The rule's output: a connector or "desc:…".
-    Monitor(String),
-    /// An `input` option, as `InputSettings::from_fields` names it: "kb_layout",
-    /// "touchpad.tap_to_click".
-    Input(String),
-    /// A device's option: the device's name, the option ("sensitivity").
-    Device(String, String),
+    /// A monitor's rule: its output (a connector or "desc:…"), and the fields it gives, by their
+    /// Lua names ("mode", "scale", "reserved_area.top").
+    Monitor(String, Vec<(String, String)>),
+    /// An `input` option, as `InputSettings::from_fields` names it ("kb_layout",
+    /// "touchpad.tap_to_click"), and its value.
+    Input(String, String),
+    /// A device's option: the device's name, the option ("sensitivity"), and its value.
+    Device(String, String, String),
+}
+
+impl Set {
+    /// What it sets, without the value: the monitor's output, "kb_layout", "mouse:sensitivity".
+    pub fn target(&self) -> String {
+        match self {
+            Set::Monitor(output, _) => output.clone(),
+            Set::Input(option, _) => option.clone(),
+            Set::Device(name, option, _) => format!("{name}:{option}"),
+        }
+    }
+
+    /// Whether this one, run after `mine` (Lituus's for the same option, device option or
+    /// monitor; for a monitor, all its rules' fields together), undoes some of what `mine` sets.
+    /// A monitor rule with Lua is merged into the rule Hyprland has, so only the fields it gives
+    /// count; a hyprlang one replaces the rule, but not the room `addreserved` keeps, which only
+    /// such a line changes.
+    pub fn undoes(&self, mine: &Set, lua: bool) -> bool {
+        match (self, mine) {
+            (Set::Monitor(_, later), Set::Monitor(_, mine)) => {
+                let field = |fields: &[(String, String)], k: &str| {
+                    fields
+                        .iter()
+                        .find(|(f, _)| f == k)
+                        .map(|(_, v)| v.clone())
+                        .or_else(|| MONITOR_DEFAULTS.iter().find(|(f, _)| *f == k).map(|(_, v)| (*v).to_owned()))
+                };
+                // hyprlang keeps a monitor's reserved room apart from its rule (`addreserved`).
+                let reserved = |k: &str| k.starts_with("reserved_area.");
+                if lua || later.iter().all(|(k, _)| reserved(k)) {
+                    later.iter().any(|(k, v)| field(mine, k).is_some_and(|m| m != *v))
+                } else {
+                    later
+                        .iter()
+                        .chain(mine)
+                        .filter(|(k, _)| !reserved(k))
+                        .any(|(k, _)| field(later, k) != field(mine, k))
+                }
+            }
+            (Set::Input(a, v), Set::Input(b, w)) => a == b && v != w,
+            (Set::Device(n, a, v), Set::Device(m, b, w)) => n == m && a == b && v != w,
+            _ => false,
+        }
+    }
+}
+
+/// A monitor rule's fields as Hyprland has them when a rule doesn't give them, as Lituus's rules
+/// write them (`MonitorRule::lua`): a rule is the same with or without them.
+const MONITOR_DEFAULTS: [(&str, &str); 4] = [("transform", "0"), ("bitdepth", "8"), ("cm", "srgb"), ("disabled", "0")];
+
+/// A setting's value as the pages compare it: what Hyprland reads the same is the same text.
+/// Quotes go, words for true and false are 1 and 0, and numbers are as Rust prints them
+/// (`1.50` and `"1.5"` are `1.5`; `3840x2160@60.000` is `3840x2160@60`).
+pub fn setting_value(value: &str) -> String {
+    let v = value.trim().trim_matches('"').trim();
+    match v.to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" => return "1".to_owned(),
+        "false" | "no" | "off" => return "0".to_owned(),
+        _ => {}
+    }
+    let mut out = String::new();
+    let mut number = String::new();
+    let flush = |number: &mut String, out: &mut String| {
+        match number.parse::<f64>() {
+            Ok(n) if number != "-" && number != "." => out.push_str(&n.to_string()),
+            _ => out.push_str(number),
+        }
+        number.clear();
+    };
+    let chars: Vec<char> = v.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        let starts_negative = c == '-' && number.is_empty() && chars.get(i + 1).is_some_and(char::is_ascii_digit);
+        if c.is_ascii_digit() || (c == '.' && !number.is_empty()) || starts_negative {
+            number.push(c);
+        } else {
+            flush(&mut number, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut number, &mut out);
+    out
+}
+
+/// A value Lituus can't tell: the same as none.
+const UNKNOWN: &str = "\u{1}unknown";
+
+/// A Lua value as `setting_value` has it; a table's fields come apart (`fields`).
+fn lua_value_text(v: &Value) -> Option<String> {
+    match v {
+        Value::Text(t) => Some(setting_value(t)),
+        Value::Int(i) => Some(i.to_string()),
+        Value::Float(f) => Some(setting_value(&f.to_string())),
+        Value::Bool(b) => Some(if *b { "1" } else { "0" }.to_owned()),
+        _ => None,
+    }
+}
+
+/// A Lua table's fields with their values (`lua_value_text`), a table in it as `outer.inner`;
+/// `skip` aren't taken.
+fn lua_fields(fields: &[(Option<String>, Value)], skip: &[&str]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (k, v) in fields {
+        let Some(k) = k.as_deref().filter(|k| !skip.contains(k)) else { continue };
+        match v {
+            Value::Table(inner) => {
+                out.extend(lua_fields(inner, &[]).into_iter().map(|(k2, v)| (format!("{k}.{k2}"), v)))
+            }
+            // A value it can't tell (a name it doesn't follow) may be anything.
+            _ => out.push((k.to_owned(), lua_value_text(v).unwrap_or_else(|| UNKNOWN.to_owned()))),
+        }
+    }
+    out
+}
+
+/// A hyprlang `monitor = OUTPUT, …` line's output and fields, by their Lua names:
+/// `disable`, `addreserved, TOP, BOTTOM, LEFT, RIGHT`, or `MODE, POSITION, SCALE` and pairs
+/// (`transform, 1`). None for a rule without an output (the one for monitors no rule names).
+fn conf_monitor(value: &str) -> Option<(String, Vec<(String, String)>)> {
+    let parts: Vec<&str> = value.split(',').map(str::trim).collect();
+    let output = (*parts.first()?).to_owned();
+    if output.is_empty() {
+        return None;
+    }
+    let rest = &parts[1..];
+    let mut fields = Vec::new();
+    match rest.first().copied() {
+        Some("disable" | "disabled") => fields.push(("disabled".to_owned(), "1".to_owned())),
+        Some("addreserved") => {
+            for (k, v) in ["top", "bottom", "left", "right"].iter().zip(&rest[1..]) {
+                fields.push((format!("reserved_area.{k}"), setting_value(v)));
+            }
+        }
+        _ => {
+            for (k, v) in ["mode", "position", "scale"].iter().zip(rest) {
+                fields.push(((*k).to_owned(), setting_value(v)));
+            }
+            for pair in rest.get(3..).unwrap_or_default().chunks(2) {
+                if let [k, v] = pair {
+                    fields.push((conf_monitor_field(k), setting_value(v)));
+                }
+            }
+        }
+    }
+    Some((output, fields))
+}
+
+/// A field of a hyprlang monitor rule (also in a `monitorv2` block) by its Lua name.
+fn conf_monitor_field(name: &str) -> String {
+    match name {
+        "sdrbrightness" => "sdr_brightness".to_owned(),
+        "sdrsaturation" => "sdr_saturation".to_owned(),
+        n => n.replace('-', "_"),
+    }
 }
 
 impl Config {
@@ -1484,30 +1640,19 @@ impl Chunk<'_> {
 fn lua_settings(call: &str, table: &Value) -> Vec<Set> {
     let Value::Table(fields) = table else { return Vec::new() };
     match call {
-        "hl.monitor" => {
-            table.field("output").and_then(Value::as_text).map(|o| Set::Monitor(o.to_owned())).into_iter().collect()
-        }
+        "hl.monitor" => table
+            .field("output")
+            .and_then(Value::as_text)
+            .map(|o| Set::Monitor(o.to_owned(), lua_fields(fields, &["output"])))
+            .into_iter()
+            .collect(),
         "hl.device" => {
             let Some(name) = table.field("name").and_then(Value::as_text) else { return Vec::new() };
-            fields
-                .iter()
-                .filter_map(|(k, _)| k.as_deref().filter(|k| *k != "name"))
-                .map(|k| Set::Device(name.to_owned(), k.to_owned()))
-                .collect()
+            lua_fields(fields, &["name"]).into_iter().map(|(k, v)| Set::Device(name.to_owned(), k, v)).collect()
         }
         _ => {
             let Some(Value::Table(input)) = table.field("input") else { return Vec::new() };
-            let mut out = Vec::new();
-            for (k, v) in input {
-                let Some(k) = k else { continue };
-                match v {
-                    Value::Table(inner) => out.extend(
-                        inner.iter().filter_map(|(k2, _)| k2.as_ref()).map(|k2| Set::Input(format!("{k}.{k2}"))),
-                    ),
-                    _ => out.push(Set::Input(k.clone())),
-                }
-            }
-            out
+            lua_fields(input, &[]).into_iter().map(|(k, v)| Set::Input(k, v)).collect()
         }
     }
 }
@@ -1802,11 +1947,52 @@ fn read_conf(path: &Path, vars: &mut HashMap<String, String>, config: &mut Confi
     }
     seen.push(canonical);
     let Ok(text) = std::fs::read_to_string(path) else { return };
+    conf_text(&text, path, vars, config, Some(seen));
+}
+
+/// The settings hyprlang `text` (a part of Lituus's file) makes, as if it were `file`; its
+/// `source` lines aren't followed.
+fn conf_settings(text: &str, file: &Path) -> Vec<Setting> {
+    let mut config = Config::default();
+    conf_text(text, file, &mut HashMap::new(), &mut config, None);
+    config.settings
+}
+
+/// The settings a part of Lituus's file makes (`text`, in Lua or hyprlang, as if it were
+/// `file`): what a later line of the user's config is compared with (`Set::undoes`).
+pub fn settings_in(text: &str, file: &Path, lua: bool) -> Vec<Setting> {
+    if lua { parse_lua(text, file).settings } else { conf_settings(text, file) }
+}
+
+/// A `device { … }` block being read: the device's name, and its options with their values and
+/// lines.
+struct DeviceBlock {
+    name: String,
+    options: Vec<(String, String, usize)>,
+}
+
+/// A `monitorv2 { … }` block being read: its output with its line, and its other fields.
+#[derive(Default)]
+struct MonitorBlock {
+    output: Option<(String, usize)>,
+    fields: Vec<(String, String)>,
+}
+
+/// Reads the hyprlang `text` of `path` into `config`, and the files its `source` lines name
+/// with `seen` (the files read so far); without, they aren't read.
+fn conf_text(
+    text: &str,
+    path: &Path,
+    vars: &mut HashMap<String, String>,
+    config: &mut Config,
+    mut seen: Option<&mut Vec<PathBuf>>,
+) {
     let dir = path.parent().unwrap_or(Path::new("."));
     let mut submap: (String, String) = Default::default();
-    // The blocks the line is in ("input", "touchpad"), and the device block's name and options.
+    // The blocks the line is in ("input", "touchpad"), and the device or monitorv2 block.
     let mut blocks: Vec<String> = Vec::new();
-    let mut device: Option<(String, Vec<(String, usize)>)> = None;
+    let mut device: Option<DeviceBlock> = None;
+    let mut monitor: Option<MonitorBlock> = None;
     let is_device = |b: &str| b == "device" || b.starts_with("device:");
     for (i, raw) in text.lines().enumerate() {
         let line = conf_line(raw);
@@ -1814,21 +2000,37 @@ fn read_conf(path: &Path, vars: &mut HashMap<String, String>, config: &mut Confi
         if let Some(block) = trimmed.strip_suffix('{').filter(|b| !b.contains('=')).map(str::trim) {
             if is_device(block) {
                 // `device:name {` before Hyprland 0.38.
-                device = Some((block.strip_prefix("device:").unwrap_or_default().trim().to_owned(), Vec::new()));
+                let name = block.strip_prefix("device:").unwrap_or_default().trim().to_owned();
+                device = Some(DeviceBlock { name, options: Vec::new() });
+            } else if block == "monitorv2" {
+                monitor = Some(MonitorBlock::default());
             }
             blocks.push(block.to_owned());
             continue;
         }
         if trimmed == "}" {
-            if blocks.pop().is_some_and(|b| is_device(&b))
-                && let Some((name, options)) = device.take()
-                && !name.is_empty()
-            {
-                config.settings.extend(options.into_iter().map(|(option, line)| Setting {
-                    what: Set::Device(name.clone(), option),
-                    file: path.to_path_buf(),
-                    line,
-                }));
+            match blocks.pop() {
+                Some(b) if is_device(&b) => {
+                    if let Some(DeviceBlock { name, options }) = device.take()
+                        && !name.is_empty()
+                    {
+                        config.settings.extend(options.into_iter().map(|(option, value, line)| Setting {
+                            what: Set::Device(name.clone(), option, value),
+                            file: path.to_path_buf(),
+                            line,
+                        }));
+                    }
+                }
+                Some(b) if b == "monitorv2" => {
+                    if let Some(MonitorBlock { output: Some((output, line)), fields }) = monitor.take() {
+                        config.settings.push(Setting {
+                            what: Set::Monitor(output, fields),
+                            file: path.to_path_buf(),
+                            line,
+                        });
+                    }
+                }
+                _ => {}
             }
             continue;
         }
@@ -1840,11 +2042,19 @@ fn read_conf(path: &Path, vars: &mut HashMap<String, String>, config: &mut Confi
             continue;
         }
         let value = substitute(value, vars);
-        if let Some((device_name, options)) = device.as_mut() {
+        if let Some(block) = device.as_mut() {
             if name == "name" {
-                *device_name = value;
+                block.name = value;
             } else {
-                options.push((name.replace('-', "_"), i + 1));
+                block.options.push((name.replace('-', "_"), setting_value(&value), i + 1));
+            }
+            continue;
+        }
+        if let Some(block) = monitor.as_mut().filter(|_| blocks.last().is_some_and(|b| b == "monitorv2")) {
+            if name == "output" {
+                block.output = Some((value, i + 1));
+            } else {
+                block.fields.push((conf_monitor_field(name), setting_value(&value)));
             }
             continue;
         }
@@ -1854,6 +2064,7 @@ fn read_conf(path: &Path, vars: &mut HashMap<String, String>, config: &mut Confi
         }
         match name {
             "source" => {
+                let Some(seen) = seen.as_deref_mut() else { continue };
                 // Noted also when the file isn't there (yet), or was read before.
                 for target in sourced(&expand_home(&value, dir)) {
                     let before = config.ran();
@@ -1886,18 +2097,16 @@ fn is_conf_exec(name: &str) -> bool {
 }
 
 /// What a hyprlang line `name = value` in `blocks` sets of what Lituus's pages write: a
-/// monitor's rule (`monitor = DP-1, …`, or `output` in a `monitorv2` block) or an `input` option,
-/// in a block or as `input:touchpad:tap-to-click`.
+/// monitor's rule (`monitor = DP-1, …`; a `monitorv2` block is read as a whole) or an `input`
+/// option, in a block or as `input:touchpad:tap-to-click`.
 fn conf_setting(blocks: &[String], name: &str, value: &str) -> Option<Set> {
     let path: Vec<&str> = blocks.iter().map(String::as_str).chain(name.split(':')).map(str::trim).collect();
     match path.as_slice() {
-        ["monitor"] => {
-            let output = value.split(',').next().unwrap_or_default().trim();
-            // A rule without an output is for the monitors no rule names.
-            (!output.is_empty()).then(|| Set::Monitor(output.to_owned()))
+        // A rule without an output is for the monitors no rule names.
+        ["monitor"] => conf_monitor(value).map(|(output, fields)| Set::Monitor(output, fields)),
+        ["input", rest @ ..] if !rest.is_empty() => {
+            Some(Set::Input(rest.join(".").replace('-', "_"), setting_value(value)))
         }
-        ["monitorv2", "output"] => Some(Set::Monitor(value.to_owned())),
-        ["input", rest @ ..] if !rest.is_empty() => Some(Set::Input(rest.join(".").replace('-', "_"))),
         _ => None,
     }
 }
@@ -2478,5 +2687,104 @@ hl.define_submap("plain", function() hl.bind("G", hl.dsp.exec_cmd("gimp")) end)
         assert_eq!(split_lua_keys("super_l + A + B"), (vec!["SUPER_L".into()], "A + B".into()));
         assert_eq!(split_conf_mods("SUPER_SHIFT"), ["SUPER", "SHIFT"]);
         assert_eq!(modifier_bit("ctrl"), Some(4));
+    }
+
+    /// What a later line is compared with (R7-3): each value as Hyprland reads it.
+    #[test]
+    fn values_as_hyprland_reads_them() {
+        assert_eq!(setting_value("\"1.50\""), "1.5");
+        assert_eq!(setting_value("true"), "1");
+        assert_eq!(setting_value("Off"), "0");
+        assert_eq!(setting_value("3840x2160@60.000"), "3840x2160@60");
+        assert_eq!(setting_value("-1920x0"), "-1920x0");
+        assert_eq!(setting_value("-0.25"), "-0.25");
+        assert_eq!(setting_value("1.18.1"), "1.18.1");
+        assert_eq!(setting_value("grp:win_space_toggle,ctrl:nocaps"), "grp:win_space_toggle,ctrl:nocaps");
+        assert_eq!(setting_value(",intl"), ",intl");
+    }
+
+    /// Lituus's own parts read to the same settings in Lua and in hyprlang, so a later line in
+    /// either is compared with the same values; and a later one that sets them the same doesn't
+    /// undo them, one that sets something else does (R7-3).
+    #[test]
+    fn lituus_parts_read_alike_in_both_languages() {
+        use crate::input::{Device, DeviceSettings, InputSettings, MouseSettings};
+        let file = Path::new("lituus.lua");
+        let sorted = |text: &str, lua: bool| {
+            let mut sets: Vec<Set> = settings_in(text, file, lua).into_iter().map(|s| s.what).collect();
+            sets.sort_by_key(|s| format!("{s:?}"));
+            sets
+        };
+        let mut input = InputSettings::default();
+        input.keyboard.repeat_rate = 33;
+        input.keyboard.numlock = true;
+        input.mouse.sensitivity = -0.25;
+        input.touchpad.tap_to_click = false;
+        input.devices.push(Device {
+            name: "logitech-mx-master-3s".into(),
+            settings: DeviceSettings::Mouse(MouseSettings { sensitivity: 0.4, ..MouseSettings::default() }),
+        });
+        let lua = sorted(&input.file(true), true);
+        assert_eq!(lua, sorted(&input.file(false), false));
+        assert!(lua.contains(&Set::Input("numlock_by_default".into(), "1".into())), "{lua:?}");
+        assert!(lua.contains(&Set::Device("logitech-mx-master-3s".into(), "sensitivity".into(), "0.4".into())));
+
+        let all: Vec<crate::model::Monitor> =
+            serde_json::from_str(include_str!("../tests/fixtures/monitors.json")).unwrap();
+        let mut rules: Vec<crate::rules::MonitorRule> =
+            all.iter().map(|m| crate::rules::MonitorRule::from_monitor(m, &all)).collect();
+        rules[1].vrr = Some(1);
+        rules[2].transform = 1;
+        rules[2].reserved = [40, 0, 0, 0];
+        let by_output = |sets: Vec<Setting>| {
+            let mut rules: Vec<(String, Vec<(String, String)>)> = Vec::new();
+            for s in sets {
+                let Set::Monitor(output, fields) = s.what else { continue };
+                match rules.iter_mut().find(|(o, _)| *o == output) {
+                    Some((_, all)) => all.extend(fields),
+                    None => rules.push((output, fields)),
+                }
+            }
+            rules
+        };
+        let lua = by_output(settings_in(&crate::rules::file(true, None, &rules, &[]), file, true));
+        let conf = by_output(settings_in(&crate::rules::file(false, None, &rules, &[]), file, false));
+        assert_eq!(lua.len(), rules.len());
+        for ((output, lua), (_, conf)) in lua.iter().zip(&conf) {
+            let (lua, conf) = (Set::Monitor(output.clone(), lua.clone()), Set::Monitor(output.clone(), conf.clone()));
+            assert!(!lua.undoes(&conf, true) && !conf.undoes(&lua, false), "{lua:?}\n{conf:?}");
+        }
+        // Lua: a later rule gives only what it changes.
+        let (output, mine) = &lua[2];
+        let mine = Set::Monitor(output.clone(), mine.clone());
+        let later = |fields: &[(&str, &str)]| {
+            Set::Monitor(output.clone(), fields.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect())
+        };
+        assert!(!later(&[("transform", "1")]).undoes(&mine, true));
+        assert!(later(&[("transform", "0")]).undoes(&mine, true));
+        assert!(!later(&[("sdr_min_luminance", "0.005")]).undoes(&mine, true));
+        assert!(later(&[("reserved_area.top", "0")]).undoes(&mine, true));
+        // hyprlang: a later rule replaces it, but not the room it reserves.
+        let conf_mine = Set::Monitor(output.clone(), conf[2].1.clone());
+        let Set::Monitor(_, same) = &conf_mine else { unreachable!() };
+        let main: Vec<(&str, &str)> =
+            same.iter().filter(|(k, _)| !k.starts_with("reserved")).map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert!(!later(&main).undoes(&conf_mine, false));
+        assert!(later(&main[..3]).undoes(&conf_mine, false), "transform 1 is lost");
+        assert!(later(&[("reserved_area.top", "10")]).undoes(&conf_mine, false));
+    }
+
+    /// A `monitorv2` block is one rule, with its fields.
+    #[test]
+    fn a_monitorv2_block_is_one_rule() {
+        let text = "monitorv2 {\n  output = DP-1\n  mode = 2560x1440@144\n  sdrbrightness = 1.2\n}\n";
+        let sets: Vec<Set> = settings_in(text, Path::new("hyprland.conf"), false).into_iter().map(|s| s.what).collect();
+        assert_eq!(
+            sets,
+            [Set::Monitor(
+                "DP-1".into(),
+                vec![("mode".into(), "2560x1440@144".into()), ("sdr_brightness".into(), "1.2".into())]
+            )]
+        );
     }
 }

@@ -350,10 +350,19 @@ mod tests {
     }
 
     /// What Hyprland makes of a config, as the readers see it: the settings Lituus's pages write
-    /// (once each) and the binds, with no file or line.
+    /// (once each, with their values) and the binds, with no file or line.
     fn made(dir: &Path, lua: bool) -> (Vec<String>, Vec<String>) {
         let config = crate::read_binds(dir, lua);
-        let mut settings: Vec<String> = config.settings.iter().map(|s| format!("{:?}", s.what)).collect();
+        // A monitor by its output: its fields are written with defaults in Lua, and hyprlang keeps
+        // the reserved room on a line of its own (`Set::undoes` compares them).
+        let mut settings: Vec<String> = config
+            .settings
+            .iter()
+            .map(|s| match &s.what {
+                crate::Set::Monitor(output, _) => format!("Monitor {output}"),
+                what => format!("{what:?}"),
+            })
+            .collect();
         settings.sort();
         settings.dedup();
         let mut binds: Vec<String> = config

@@ -665,10 +665,14 @@ mod tests {
         assert_eq!(
             names(&later),
             [
-                (Set::Monitor("desc:Dell U2720Q".into()), "monitors.lua".into(), 1),
-                (Set::Device("mouse".into(), "sensitivity".into()), "monitors.lua".into(), 2),
-                (Set::Input("kb_layout".into()), "hyprland.lua".into(), 5),
-                (Set::Input("touchpad.tap_to_click".into()), "hyprland.lua".into(), 5),
+                (
+                    Set::Monitor("desc:Dell U2720Q".into(), vec![("mode".into(), "preferred".into())]),
+                    "monitors.lua".into(),
+                    1
+                ),
+                (Set::Device("mouse".into(), "sensitivity".into(), "1".into()), "monitors.lua".into(), 2),
+                (Set::Input("kb_layout".into(), "us".into()), "hyprland.lua".into(), 5),
+                (Set::Input("touchpad.tap_to_click".into(), "0".into()), "hyprland.lua".into(), 5),
             ]
         );
         let binds: Vec<(&str, usize)> = later.binds.iter().map(|b| (b.key.as_str(), b.line)).collect();
@@ -701,11 +705,22 @@ mod tests {
         assert_eq!(
             names(&later),
             [
-                (Set::Monitor("DP-1".into()), "after.conf".into(), 1),
-                (Set::Input("kb_layout".into()), "hyprland.conf".into(), 5),
-                (Set::Input("touchpad.tap_to_click".into()), "hyprland.conf".into(), 7),
-                (Set::Device("mouse".into(), "sensitivity".into()), "hyprland.conf".into(), 11),
-                (Set::Input("repeat_rate".into()), "hyprland.conf".into(), 14),
+                (
+                    Set::Monitor(
+                        "DP-1".into(),
+                        vec![
+                            ("mode".into(), "preferred".into()),
+                            ("position".into(), "auto".into()),
+                            ("scale".into(), "1".into())
+                        ]
+                    ),
+                    "after.conf".into(),
+                    1
+                ),
+                (Set::Input("kb_layout".into(), "de".into()), "hyprland.conf".into(), 5),
+                (Set::Input("touchpad.tap_to_click".into(), "0".into()), "hyprland.conf".into(), 7),
+                (Set::Device("mouse".into(), "sensitivity".into(), "1".into()), "hyprland.conf".into(), 11),
+                (Set::Input("repeat_rate".into(), "30".into()), "hyprland.conf".into(), 14),
             ]
         );
         let binds: Vec<(&str, usize)> = later.binds.iter().map(|b| (b.key.as_str(), b.line)).collect();

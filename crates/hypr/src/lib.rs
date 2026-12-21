@@ -17,7 +17,7 @@ pub use autostart::{START_SECTION, background_command, start_conf_to_lua, start_
 pub use binds::{
     Action, Bind, Config as BindConfig, Exec, Flags, LiveBind, Ran, Require, Set, Setting, Source, Unbind,
     Value as LuaValue, conf_keys, lua_string, lua_text, modifier_bit, normalized_keys, parse_conf, parse_lua,
-    read as read_binds,
+    read as read_binds, setting_value, settings_in,
 };
 pub use config::{
     ConfigFile, Later, config_dir, page_at, reads_lua, same_file, same_lines, section, sections_of, with_section,

@@ -398,7 +398,7 @@ fn loaded(state: &mut State, read: Result<(Hyprland, bool, Vec<Monitor>), lituus
                 .later_in(&config)
                 .settings
                 .into_iter()
-                .filter(|s| matches!(s.what, Set::Monitor(_)))
+                .filter(|s| matches!(s.what, Set::Monitor(..)))
                 .cloned()
                 .collect();
             state.saved = file.read_section(SECTION);
@@ -1331,19 +1331,28 @@ fn names(output: &str, m: &Monitor) -> bool {
     }
 }
 
-/// The lines of the user's config that set a monitor of Lituus's file again after it, as the
-/// status says it; none when nothing does.
+/// The lines of the user's config that set a monitor of Lituus's file again after it, otherwise
+/// than Lituus's file does (R7-3), as the status says it; none when nothing does.
 fn overridden(state: &State) -> Option<String> {
     let file = state.file.as_ref()?;
-    let mine = lituus_hypr::unreported(state.saved.as_deref()?);
+    let mine = lituus_hypr::settings_in(state.saved.as_deref()?, &file.path(), file.lua);
     let mut monitors = Vec::new();
     let at: Vec<(PathBuf, usize)> = state
         .later
         .iter()
         .filter_map(|s| {
-            let Set::Monitor(output) = &s.what else { return None };
+            let Set::Monitor(output, _) = &s.what else { return None };
             let m = state.monitors.iter().find(|m| names(output, m))?;
-            mine.iter().any(|w| names(&w.output, m)).then(|| {
+            // Lituus's rules for the monitor, their fields together.
+            let fields: Vec<(String, String)> = mine
+                .iter()
+                .filter_map(|w| match &w.what {
+                    Set::Monitor(o, fields) if names(o, m) => Some(fields.clone()),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            (!fields.is_empty() && s.what.undoes(&Set::Monitor(output.clone(), fields), file.lua)).then(|| {
                 if !monitors.contains(&m.name) {
                     monitors.push(m.name.clone());
                 }
@@ -1573,14 +1582,16 @@ pub fn view(state: &State) -> (DisplaysView, Rows) {
     } else if state.saved.is_none() {
         // Lituus hasn't written its file yet, and nothing changed.
         ("No changes".to_owned(), "faint")
+    } else if let Some(over) = overridden(state) {
+        // The user's config sets these monitors otherwise after Lituus's file (R6-5, R7-3): said
+        // as soon as it's saved, while Hyprland may still have Lituus's settings, which that line
+        // undoes when Hyprland reads its config again; and then not as "older settings".
+        (over, "warn")
     } else if saved && not_loaded {
         // Written, but Hyprland's config doesn't read it (the banner above says so).
         ("Applied; lost when Hyprland restarts".to_owned(), "warn")
     } else if saved {
         ("Everything is applied and saved".to_owned(), "muted")
-    } else if let Some(over) = overridden(state) {
-        // Not older: the user's config sets these monitors again after Lituus's file (R6-5).
-        (over, "warn")
     } else {
         // Changed outside Lituus, or by "Name monitors by description".
         ("The config file has older settings than the monitors now".to_owned(), "warn")
@@ -2361,6 +2372,59 @@ mod tests {
         let v = view(&st).0;
         assert_eq!(v.status, "The config file has older settings than the monitors now");
         assert!(v.can_save);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A later monitor rule is named as soon as the change it undoes is kept, not only once it
+    /// has won (when Hyprland reads its config again, and the change is gone): "Everything is
+    /// applied and saved" was the wrong thing to say then (R7-3).
+    #[test]
+    fn a_later_rule_is_named_right_after_keep() {
+        let (mut st, dir) = state_in("later-keep");
+        std::fs::write(dir.join("hyprland.lua"), "require(\"lituus\")\nrequire(\"monitors\")\n").unwrap();
+        std::fs::write(
+            dir.join("monitors.lua"),
+            "hl.monitor({ output = \"desc:Samsung Electric Company Odyssey G81SF\", mode = \"preferred\", scale = 2 })\n",
+        )
+        .unwrap();
+        reread(&mut st, &fixture());
+        let w = weak();
+        let dp5 = st.monitors.iter().position(|m| m.name == "DP-5").unwrap();
+        act(&w, &mut st, "select", &dp5.to_string(), 0.0);
+        act(&w, &mut st, "rate", "1", 0.0);
+        act(&w, &mut st, "apply", "", 0.0);
+        act(&w, &mut st, "keep", "", 0.0);
+        let mut applied = fixture();
+        applied.iter_mut().find(|m| m.name == "DP-5").unwrap().refresh_rate = 144.0;
+        reread(&mut st, &applied);
+        assert_eq!(
+            view(&st).0.status,
+            "A later line in your config overrides this: monitors.lua, line 1 sets DP-5 again after Lituus's file"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A later rule that sets a monitor as Lituus's file does changes nothing, so it isn't named:
+    /// with Lua it's merged into Lituus's rule, and only the fields it gives count (R7-3).
+    #[test]
+    fn a_later_rule_that_agrees_isnt_named() {
+        let (mut st, dir) = state_in("later-agrees");
+        act(&weak(), &mut st, "save", "", 0.0);
+        std::fs::write(dir.join("hyprland.lua"), "require(\"lituus\")\nrequire(\"monitors\")\n").unwrap();
+        let later = |rule: &str| {
+            std::fs::write(dir.join("monitors.lua"), format!("hl.monitor({{ output = \"DP-5\", {rule} }})\n")).unwrap();
+        };
+        for same in ["scale = 1.50", "scale = \"1.5\", vrr = 1", "sdr_min_luminance = 0.005"] {
+            later(same);
+            reread(&mut st, &fixture());
+            assert_eq!(view(&st).0.status, "Everything is applied and saved", "{same}");
+        }
+        later("scale = 2");
+        reread(&mut st, &fixture());
+        assert_eq!(
+            view(&st).0.status,
+            "A later line in your config overrides this: monitors.lua, line 1 sets DP-5 again after Lituus's file"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -379,7 +379,7 @@ fn loaded(state: &mut State, read: Result<Read, lituus_hypr::Error>, older: bool
                 .later_in(&config)
                 .settings
                 .into_iter()
-                .filter(|s| matches!(s.what, Set::Input(_) | Set::Device(..)))
+                .filter(|s| matches!(s.what, Set::Input(..) | Set::Device(..)))
                 .cloned()
                 .collect();
             state.saved = file.read_section(SECTION);
@@ -884,18 +884,38 @@ fn bar(state: &State) -> InputBar {
         (note.clone(), String::new(), "warn")
     } else if state.reverted {
         ("Reverted, and saved to".to_owned(), path, "accent")
-    } else if let Some((what, _)) = &state.last {
-        if state.applied {
-            (format!("{what} and saved to"), path, "accent")
-        } else {
-            ("Applying…".to_owned(), String::new(), "accent")
+    } else if let Some((what, before)) = &state.last {
+        let later = overriding(state, Some(&changed(state, before)));
+        match &state.file {
+            // A later line of the config sets what changed otherwise, and undoes the change when
+            // Hyprland reads its config again: said now (R6-5, R7-3), not only once it has.
+            Some(file) if state.applied && !later.is_empty() => (
+                format!(
+                    "{what}, but {} sets it differently after Lituus's file, and wins when Hyprland reads its config again. Saved to",
+                    crate::setup::lines_named(&file.dir, &later)
+                ),
+                path,
+                "warn",
+            ),
+            _ if state.applied => (format!("{what} and saved to"), path, "accent"),
+            _ => ("Applying…".to_owned(), String::new(), "accent"),
         }
     } else {
-        match &state.saved {
-            None => ("Changes apply at once and are saved to".to_owned(), path, "faint"),
-            Some(t) if *t == text_now => ("Your settings are in".to_owned(), path, "faint"),
+        let later = overriding(state, None);
+        match (&state.saved, &state.file) {
+            (None, _) => ("Changes apply at once and are saved to".to_owned(), path, "faint"),
+            // Hyprland may still have Lituus's settings, until a later line wins.
+            (Some(t), Some(file)) if *t == text_now && !later.is_empty() => (
+                format!(
+                    "A later line in your config overrides this when Hyprland reads it again: {} sets them differently after Lituus's file, in",
+                    crate::setup::lines_named(&file.dir, &later)
+                ),
+                path,
+                "warn",
+            ),
+            (Some(t), _) if *t == text_now => ("Your settings are in".to_owned(), path, "faint"),
             // Set elsewhere in the config, after Lituus's file.
-            Some(_) => (overridden(state, &path), path, "warn"),
+            (Some(_), _) => (overridden(state, &path), path, "warn"),
         }
     };
     InputBar {
@@ -907,30 +927,52 @@ fn bar(state: &State) -> InputBar {
         // Saving what a later line set wouldn't change what wins.
         can_save: state.last.is_none()
             && state.saved.as_ref().is_some_and(|t| *t != text_now)
-            && overriding(state).is_empty(),
+            && overriding(state, None).is_empty(),
         not_loaded: state.file.is_some() && !state.loaded,
         load_line: s(state.file.as_ref().map(ConfigFile::load_line).unwrap_or_default()),
     }
 }
 
-/// The lines of the user's config that set Lituus's options or devices again after its file
-/// (R6-5): they win at every load.
-fn overriding(state: &State) -> Vec<(PathBuf, usize)> {
-    let mine = |s: &&Setting| match &s.what {
-        Set::Input(option) => OPTIONS.contains(&option.as_str()),
-        Set::Device(name, _) => state.own(name).is_some(),
-        Set::Monitor(_) => false,
-    };
-    let mut at: Vec<(PathBuf, usize)> = state.later.iter().filter(mine).map(|s| (s.file.clone(), s.line)).collect();
+/// The lines of the user's config that set Lituus's options or devices differently after its file
+/// (R6-5, R7-3): they win whenever Hyprland reads its config. `only`: of these (`Set::target`).
+fn overriding(state: &State, only: Option<&[String]>) -> Vec<(PathBuf, usize)> {
+    let (Some(file), Some(saved)) = (&state.file, state.saved.as_deref()) else { return Vec::new() };
+    let mine = lituus_hypr::settings_in(saved, &file.path(), file.lua);
+    let mut at: Vec<(PathBuf, usize)> = state
+        .later
+        .iter()
+        .filter(|s| only.is_none_or(|only| only.contains(&s.what.target())))
+        .filter(|s| mine.iter().any(|m| s.what.undoes(&m.what, file.lua)))
+        .map(|s| (s.file.clone(), s.line))
+        .collect();
     // A block's options are on one line in Lua.
     at.dedup();
     at
 }
 
+/// What the last change changed in Lituus's part, from the settings `before` it: "repeat_rate",
+/// "logitech-mx-master-3s:sensitivity" (`Set::target`).
+fn changed(state: &State, before: &InputSettings) -> Vec<String> {
+    let file = state.file.as_ref().map_or_else(|| PathBuf::from("lituus.lua"), ConfigFile::path);
+    let sets = |settings: &InputSettings| -> Vec<lituus_hypr::Set> {
+        lituus_hypr::settings_in(&settings.file(state.lua), &file, state.lua).into_iter().map(|s| s.what).collect()
+    };
+    let (was, now) = (sets(before), sets(&state.settings));
+    let mut targets: Vec<String> = was
+        .iter()
+        .filter(|s| !now.contains(s))
+        .chain(now.iter().filter(|s| !was.contains(s)))
+        .map(|s| s.target())
+        .collect();
+    targets.sort();
+    targets.dedup();
+    targets
+}
+
 /// Why Hyprland's settings differ from Lituus's file: the lines that set them after it, else
 /// only that something later does.
 fn overridden(state: &State, path: &str) -> String {
-    let at = overriding(state);
+    let at = overriding(state, None);
     match &state.file {
         Some(file) if !at.is_empty() => format!(
             "A later line in your config overrides this: {} sets them again after Lituus's file, so Hyprland's settings differ from {path}.",
@@ -2089,6 +2131,62 @@ B: PROP=5
         reread(&mut st);
         assert!(bar(&st).text.starts_with("Hyprland's settings differ from"), "{}", bar(&st).text);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The bar names a later line of the user's config as soon as a change is made, while
+    /// Hyprland still has Lituus's setting: when Hyprland reads its config again that line wins
+    /// and the change is gone, and only then did the bar say so (R6-5, R7-3).
+    #[test]
+    fn a_later_line_is_named_as_the_change_is_made() {
+        let b = numlock_with_later("later-now", "hl.config({ input = { numlock_by_default = false } })\n");
+        assert_eq!(b.tone, "warn", "{}", b.text);
+        assert!(
+            b.text.starts_with(
+                "Num Lock at login applied, but input.lua, line 1 sets it differently after Lituus's file"
+            ),
+            "{}",
+            b.text
+        );
+    }
+
+    /// Only a later line that sets what changed, and otherwise than Lituus's file, is named
+    /// (R7-3): not one for the layout when Num Lock changes, nor one that sets Num Lock the same.
+    #[test]
+    fn only_a_later_line_that_undoes_the_change_is_named() {
+        for (name, later) in [
+            ("later-other", "hl.config({ input = { kb_layout = \"de\" } })\n"),
+            ("later-same", "hl.config({ input = { numlock_by_default = true } })\n"),
+            ("later-same-words", "hl.config({ input = { numlock_by_default = \"yes\", repeat_delay = 600 } })\n"),
+        ] {
+            let b = numlock_with_later(name, later);
+            assert_eq!(b.tone, "accent", "{name}: {}", b.text);
+            assert!(b.text.ends_with(" and saved to"), "{name}: {}", b.text);
+        }
+    }
+
+    /// The bar after Num Lock is turned on, with `later` in a file Hyprland's config loads after
+    /// Lituus's.
+    fn numlock_with_later(name: &str, later: &str) -> InputBar {
+        let (mut st, dir) = state_in(name);
+        std::fs::write(dir.join("hyprland.lua"), "require(\"lituus\")\nrequire(\"input\")\n").unwrap();
+        std::fs::write(dir.join("input.lua"), later).unwrap();
+        // The config is read again; Hyprland's settings are as before.
+        let devices = devices();
+        let pointers = classify(&devices, &kernel_devices(PROC), &udev);
+        let options = vec![
+            ("kb_layout".to_owned(), Value::Text("ch,us".into())),
+            ("kb_variant".to_owned(), Value::Text(",".into())),
+            ("kb_options".to_owned(), Value::Text("grp:win_space_toggle,lv3:ralt_switch".into())),
+            ("repeat_delay".to_owned(), Value::Number(600.0)),
+        ];
+        let read = Read { hypr: Hyprland::at("/nonexistent"), lua: true, devices, options, pointers };
+        loaded(&mut st, Ok(read), false);
+        st.hypr = None;
+        assert!(!st.settings.keyboard.numlock);
+        act(&weak(), &mut st, "numlock", "", 0.0);
+        let b = bar(&st);
+        std::fs::remove_dir_all(&dir).unwrap();
+        b
     }
 
     #[test]
