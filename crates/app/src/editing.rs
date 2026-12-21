@@ -23,9 +23,8 @@ pub struct Extras {
     pub wg_key: Option<String>,
     /// A note at the top: what an import did.
     pub banner: String,
-    /// The UUID of an import whose certificates were saved already: they're deleted if the
-    /// connection isn't.
-    pub import: Option<String>,
+    /// An import's certificates and keys, written when the connection is first saved.
+    pub files: crate::openvpn::PendingFiles,
 }
 
 /// Settings in a [`Command`]: compared by identity, since only the editor makes them.
@@ -85,11 +84,8 @@ pub struct EditorState {
     wg_key: Option<String>,
     wg_shown: bool,
     banner: String,
-    /// See [`Extras::import`].
-    import: Option<String>,
-    /// A save went out from this editor: an import's files may belong to a connection now, even
-    /// when no answer came back (closed while saving) or one came back failed after the add.
-    sent: bool,
+    /// See [`Extras::files`]: sent with every save until the connection exists.
+    files: crate::openvpn::PendingFiles,
 }
 
 impl EditorState {
@@ -225,8 +221,7 @@ impl EditorState {
             wg_key: None,
             wg_shown: false,
             banner: String::new(),
-            import: None,
-            sent: false,
+            files: Default::default(),
         }
     }
 
@@ -1305,21 +1300,7 @@ fn edit_rows(weak: &slint::Weak<MainWindow>, change: impl FnOnce(&mut EditorStat
 }
 
 fn close(app: &mut App) {
-    discard(app.editor.take());
-}
-
-/// An editor closed or replaced: an import that was never saved leaves no certificates behind.
-fn discard(state: Option<EditorState>) {
-    if let Some(uuid) = state.as_ref().and_then(unsaved_import) {
-        crate::openvpn::remove_files(&crate::home(), uuid);
-    }
-}
-
-/// The import whose files go with its editor: one never saved, and never sent to be saved. A
-/// save still on its way, or one that failed after the add, may have made a connection that
-/// uses them; at worst, a failed save leaves its few files behind.
-fn unsaved_import(state: &EditorState) -> Option<&str> {
-    state.import.as_deref().filter(|_| state.path.is_none() && !state.sent)
+    app.editor = None;
 }
 
 fn apply(app: &mut App) {
@@ -1343,14 +1324,14 @@ fn apply(app: &mut App) {
     // The keyring is changed in the same save, for every kind of secret.
     let keyring = crate::secrets::KeyringChanges::new(state.path.as_ref().map(|_| &state.original), &settings);
     state.busy = true;
-    state.sent = true;
-    let command = Command::SaveConnection {
+    let command = Command::SaveConnection(Box::new(crate::view::Save {
         path: state.path.clone(),
         settings: Shared(Arc::new(settings)),
         keyring,
+        files: if state.path.is_none() { state.files.clone() } else { Default::default() },
         reapply: state.active.clone(),
         ports,
-    };
+    }));
     send(app, command);
 }
 
@@ -1411,15 +1392,15 @@ pub fn open(
     let mut state = EditorState::new(path, settings, zones, app.snapshot.as_ref(), new);
     state.wg_key = extras.wg_key;
     state.banner = extras.banner;
-    state.import = extras.import;
-    discard(app.editor.replace(state));
+    state.files = extras.files;
+    app.editor = Some(state);
 }
 
 /// Opens the editor for a new connection with its form filled in already (see
 /// [`EditorState::new_filled`]).
 pub fn open_new(app: &mut App, kind: Kind, form: Form, zones: Vec<String>) {
     let state = EditorState::new_filled(kind, form, zones, app.snapshot.as_ref());
-    discard(app.editor.replace(state));
+    app.editor = Some(state);
 }
 
 /// A file was chosen for one of the editor's path fields ("eap.ca-cert", "ovpn.key", …).
@@ -1551,21 +1532,6 @@ mod tests {
         let mut form = state.form.clone();
         assert_eq!(take_typed(&mut form, &ui), Default::default());
         assert!(form.ip4.dns.is_empty() && form.ip6.dns.is_empty());
-    }
-
-    /// An import's certificates go with its editor only if no save was ever sent: a save on its
-    /// way (the editor closed meanwhile) may have made the connection that uses them.
-    #[test]
-    fn an_import_sent_to_be_saved_keeps_its_files() {
-        let snap = home();
-        let mut state = EditorState::new(None, Settings::new(), Vec::new(), Some(&snap), Some(Kind::Ethernet));
-        state.import = Some("0b5e9c3a-1111-4222-8333-944455556666".into());
-        assert_eq!(unsaved_import(&state), Some("0b5e9c3a-1111-4222-8333-944455556666"));
-        state.sent = true;
-        assert_eq!(unsaved_import(&state), None, "a save went out");
-        state.sent = false;
-        state.path = Some("/c/9".into());
-        assert_eq!(unsaved_import(&state), None, "saved");
     }
 
     /// Esc and the back arrow ask before throwing edits away (D-77): a saved connection's once it

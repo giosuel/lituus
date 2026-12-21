@@ -18,6 +18,18 @@ pub const AUTH: [(&str, &str); 4] = [
     ("password-tls", "Password + certificates"),
     ("static-key", "Static key"),
 ];
+/// The secrets a `connection-type` signs in with, as their keys in `vpn.secrets`: the one place
+/// that says it, for reading a profile, writing it and answering NetworkManager. The Storage row
+/// shows the first one's; both of "password-tls" are written alike.
+pub fn secret_keys(connection_type: &str) -> &'static [&'static str] {
+    match connection_type {
+        "password" => &["password"],
+        "tls" => &["cert-pass"],
+        "password-tls" => &["password", "cert-pass"],
+        _ => &[],
+    }
+}
+
 /// How the TLS key is used, by index: (data key, label).
 pub const TLS_KEY_MODES: [(&str, &str); 3] =
     [("ta", "tls-auth"), ("tls-crypt", "tls-crypt"), ("tls-crypt-v2", "tls-crypt-v2")];
@@ -78,8 +90,14 @@ pub fn is_openvpn(s: &Settings) -> bool {
 pub fn read(s: &Settings) -> OvpnForm {
     let d = data(s);
     let get = |k: &str| d.get(k).cloned().unwrap_or_default();
-    let flags: u32 =
-        d.get("password-flags").or_else(|| d.get("cert-pass-flags")).and_then(|f| f.parse().ok()).unwrap_or(0);
+    let auth = AUTH.iter().position(|(t, _)| *t == get("connection-type")).unwrap_or(0);
+    // The storage of the secret this sign-in uses: a profile switched from a password to
+    // certificates still has its old `password-flags`.
+    let flags: u32 = secret_keys(AUTH[auth].0)
+        .first()
+        .and_then(|key| d.get(&format!("{key}-flags")))
+        .and_then(|f| f.parse().ok())
+        .unwrap_or(0);
     let (tls_key, tls_key_mode) = if !get("tls-crypt-v2").is_empty() {
         (get("tls-crypt-v2"), 2)
     } else if !get("tls-crypt").is_empty() {
@@ -96,7 +114,7 @@ pub fn read(s: &Settings) -> OvpnForm {
     OvpnForm {
         gateway: get("remote"),
         tcp: get("proto-tcp") == "yes",
-        auth: AUTH.iter().position(|(t, _)| *t == get("connection-type")).unwrap_or(0),
+        auth,
         username: get("username"),
         password: String::new(),
         key_password: String::new(),
@@ -193,22 +211,16 @@ pub fn write(s: &mut Settings, initial: Option<&OvpnForm>, f: &OvpnForm) {
         2 => "2",
         _ => "0",
     };
-    let uses_password = matches!(AUTH[f.auth].0, "password" | "password-tls");
-    let uses_cert = matches!(AUTH[f.auth].0, "tls" | "password-tls");
-    if edited!(storage) || edited!(auth) || !f.password.is_empty() || !f.key_password.is_empty() {
-        if uses_password {
-            set("password-flags", flags);
-        }
-        if uses_cert {
-            set("cert-pass-flags", flags);
+    let keys = secret_keys(AUTH[f.auth].0);
+    let typed = |key: &str| if key == "cert-pass" { &f.key_password } else { &f.password };
+    if edited!(storage) || edited!(auth) || keys.iter().any(|k| !typed(k).is_empty()) {
+        for key in keys {
+            set(&format!("{key}-flags"), flags);
         }
     }
     if f.storage != 2 {
-        if uses_password && !f.password.is_empty() {
-            secrets.insert("password".into(), f.password.clone());
-        }
-        if uses_cert && !f.key_password.is_empty() {
-            secrets.insert("cert-pass".into(), f.key_password.clone());
+        for key in keys.iter().filter(|k| !typed(k).is_empty()) {
+            secrets.insert((*key).into(), typed(key).clone());
         }
     }
     let vpn = s.entry("vpn".into()).or_default();
@@ -294,13 +306,42 @@ pub fn remove_files(home: &Path, uuid: &str) {
     }
 }
 
+/// An import's inline certificates and keys, as (path, contents): written when its connection is
+/// first saved, so an import that's never saved (closed, or Lituus ended) leaves nothing on disk.
+/// Its `Debug` shows the paths, never a key.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct PendingFiles(pub Vec<(PathBuf, String)>);
+
+impl std::fmt::Debug for PendingFiles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.0.iter().map(|(path, _)| path)).finish()
+    }
+}
+
+impl PendingFiles {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Writes them, readable by the user alone; if one can't be written, none stays.
+    pub fn write(&self, home: &Path, uuid: &str) -> Result<(), String> {
+        for (path, contents) in &self.0 {
+            if let Err(e) = lituus_fs::write_private(path, contents) {
+                remove_files(home, uuid);
+                return Err(format!("Couldn't save {}: {e}.", path.display()));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A `.ovpn` file, turned into NetworkManager-openvpn's settings. Certificates and keys written
-/// inline (`<ca>…</ca>`) are saved as files in `cert_dir`, since the plugin wants paths.
+/// inline (`<ca>…</ca>`) become files in `cert_dir`, since the plugin wants paths.
 pub struct Imported {
     pub name: String,
     pub form: OvpnForm,
-    /// Files to write: (path, contents).
-    pub files: Vec<(PathBuf, String)>,
+    /// Files to write when the connection is saved.
+    pub files: PendingFiles,
     /// Directives the plugin has no setting for.
     pub ignored: Vec<String>,
 }
@@ -467,7 +508,7 @@ pub fn import(text: &str, file_name: &str, cert_dir: &Path) -> Result<Imported, 
     };
     ignored.sort();
     ignored.dedup();
-    Ok(Imported { name, form: f, files, ignored })
+    Ok(Imported { name, form: f, files: PendingFiles(files), ignored })
 }
 
 #[cfg(test)]
@@ -507,8 +548,8 @@ abcd
         assert_eq!(AUTH[i.form.auth].0, "password");
         assert_eq!(i.form.ca, dir.join("ca.pem").to_string_lossy());
         assert_eq!((i.form.tls_key_mode, i.form.compression), (1, 1));
-        assert_eq!(i.files.len(), 2);
-        assert!(i.files[0].1.contains("BEGIN CERTIFICATE"));
+        assert_eq!(i.files.0.len(), 2);
+        assert!(i.files.0[0].1.contains("BEGIN CERTIFICATE"));
         assert_eq!(i.ignored, ["script-security"]);
         assert_eq!(check(None, &i.form).0, "Type your username.");
     }
@@ -536,6 +577,65 @@ abcd
         let after = data(&s);
         assert_eq!(after["remote"], "vpn3.uzh.ch:1194");
         assert_eq!(after.len(), before.len());
+    }
+
+    /// The storage shown is the one of the secret the sign-in uses. A profile switched from
+    /// a password (kept by NetworkManager) to certificates keeps its old `password-flags`, and
+    /// `read` took the storage from there.
+    #[test]
+    fn the_storage_is_read_from_the_secret_the_sign_in_uses() {
+        let mut s: Settings = HashMap::new();
+        let password = OvpnForm {
+            gateway: "vpn.example.org".into(),
+            auth: 0,
+            username: "a".into(),
+            password: "pw".into(),
+            storage: 1, // all users
+            ..OvpnForm::default()
+        };
+        write(&mut s, None, &password);
+        assert_eq!(data(&s)["password-flags"], "0");
+        // Switched to certificates.
+        let initial = read(&s);
+        let tls = OvpnForm { auth: 1, cert: "/c/cert.pem".into(), key: "/c/key.pem".into(), ..initial.clone() };
+        write(&mut s, Some(&initial), &tls);
+        assert_eq!(data(&s)["cert-pass-flags"], "0");
+        // Later: the key's password is to be kept for me only.
+        let initial = read(&s);
+        let mine = OvpnForm { storage: 0, key_password: "key pass".into(), ..initial.clone() };
+        write(&mut s, Some(&initial), &mine);
+        assert_eq!(data(&s)["cert-pass-flags"], "1");
+        // Opened again, it says so, and a new key password stays in the keyring.
+        let reopened = read(&s);
+        assert_eq!(reopened.storage, 0, "a key password kept for me only reads as another storage");
+        let renewed = OvpnForm { key_password: "new key pass".into(), ..reopened.clone() };
+        write(&mut s, Some(&reopened), &renewed);
+        assert_eq!(data(&s)["cert-pass-flags"], "1", "a new key password left the keyring");
+    }
+
+    /// An import's certificates and keys are written only when its connection is saved: all of
+    /// them, or, when one can't be written, none (R4-8). Their keys never show in a log.
+    #[test]
+    fn an_imports_files_are_written_whole_or_not_at_all() {
+        let home = std::env::temp_dir().join(format!("lituus-pending-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let uuid = "0b5e9c3a-1111-4222-8333-944455556666";
+        let dir = cert_dir(&home, uuid);
+        let files = PendingFiles(vec![(dir.join("ca.pem"), "CA".into()), (dir.join("key.pem"), "SECRET KEY".into())]);
+        assert!(!format!("{files:?}").contains("SECRET KEY"), "a key in the log: {files:?}");
+        assert!(!dir.exists(), "nothing is written before the save");
+        files.write(&home, uuid).unwrap();
+        let written =
+            (std::fs::read_to_string(dir.join("ca.pem")).ok(), std::fs::read_to_string(dir.join("key.pem")).ok());
+        remove_files(&home, uuid);
+        // The second can't be written (its folder is a file): the first doesn't stay.
+        let broken = PendingFiles(vec![(dir.join("ca.pem"), "CA".into()), (dir.join("ca.pem/key.pem"), "K".into())]);
+        let failed = broken.write(&home, uuid);
+        let left = dir.exists();
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(written, (Some("CA".into()), Some("SECRET KEY".into())));
+        assert!(failed.is_err());
+        assert!(!left, "a half-written import stays on disk");
     }
 
     /// NetworkManager-openvpn runs as root: `~/` is expanded, and a relative path refused.

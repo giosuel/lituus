@@ -149,6 +149,13 @@ pub const MACS: [(&str, &str); 6] = [
 pub const WIFI_MODES: [&str; 3] = ["infrastructure", "ap", "adhoc"];
 /// `802-1x.eap` choices.
 pub const EAP_METHODS: [(&str, &str); 4] = [("peap", "PEAP"), ("ttls", "TTLS"), ("tls", "TLS"), ("pwd", "PWD")];
+
+/// The secret an 802.1X method signs in with, as its key in `802-1x`: TLS uses its private key's
+/// password, the others a password. The one place that says it, for reading a profile, writing it
+/// and answering NetworkManager; the secret's storage is in `<key>-flags`.
+pub fn eap_secret(method: &str) -> &'static str {
+    if method == "tls" { "private-key-password" } else { "password" }
+}
 /// `802-1x.phase2-auth` choices, for PEAP and TTLS.
 pub const PHASE2: [(&str, &str); 6] =
     [("mschapv2", "MSCHAPv2"), ("pap", "PAP"), ("chap", "CHAP"), ("mschap", "MSCHAP"), ("gtc", "GTC"), ("md5", "MD5")];
@@ -221,6 +228,17 @@ pub struct EapForm {
     /// A new password for the private key; empty leaves the saved one.
     pub key_password: String,
     pub domain: String,
+}
+
+impl EapForm {
+    /// What was typed for the secret this method signs in with ([`eap_secret`]).
+    fn typed_secret(&self) -> &String {
+        if eap_secret(EAP_METHODS[self.method].0) == "private-key-password" {
+            &self.key_password
+        } else {
+            &self.password
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -571,7 +589,7 @@ fn read_eap(s: &Settings) -> EapForm {
     let method = strings(s, "802-1x", "eap").into_iter().next().unwrap_or_else(|| "peap".into());
     let phase2 =
         string(s, "802-1x", "phase2-auth").or_else(|| string(s, "802-1x", "phase2-autheap")).unwrap_or_default();
-    let flags = int(s, "802-1x", "password-flags").unwrap_or(0);
+    let flags = int(s, "802-1x", &format!("{}-flags", eap_secret(&method))).unwrap_or(0);
     EapForm {
         enabled: s.contains_key("802-1x"),
         method: EAP_METHODS.iter().position(|(m, _)| *m == method).unwrap_or(0),
@@ -861,7 +879,7 @@ fn check_eap(kind: Kind, initial: Option<&Form>, f: &Form, e: &mut Errors) {
     let tls = EAP_METHODS[x.method].0 == "tls";
     // A password is needed unless one is saved already for the same way of signing in.
     let had = saved_eap_password(kind, initial, f);
-    let secret = if tls { &x.key_password } else { &x.password };
+    let secret = x.typed_secret();
     if secret.is_empty() && !had && x.storage != 2 && !tls {
         e.eap_secret = "Type the password.".into();
     }
@@ -1257,7 +1275,6 @@ fn write_eap(s: &mut Settings, kind: Kind, initial: Option<&EapForm>, e: &EapFor
             fresh || initial.is_none_or(|i| i.$field != e.$field)
         };
     }
-    let tls = EAP_METHODS[e.method].0 == "tls";
     if edited!(method) {
         put(s, X, "eap", Value::from(vec![EAP_METHODS[e.method].0.to_owned()]));
     }
@@ -1300,8 +1317,10 @@ fn write_eap(s: &mut Settings, kind: Kind, initial: Option<&EapForm>, e: &EapFor
         2 => 2,
         _ => 0,
     };
-    let (secret, secret_key) = if tls { (&e.key_password, "private-key-password") } else { (&e.password, "password") };
-    if edited!(storage) || !secret.is_empty() {
+    let secret_key = eap_secret(EAP_METHODS[e.method].0);
+    let secret = e.typed_secret();
+    // A new method signs in with another secret (TLS's key password): it takes the storage shown.
+    if edited!(storage) || edited!(method) || !secret.is_empty() {
         put(s, X, &format!("{secret_key}-flags"), Value::from(flags));
     }
     if !secret.is_empty() && e.storage != 2 {
@@ -1752,6 +1771,45 @@ mod tests {
         // Unchanged, it stays as it was.
         let out = write(kind, &s, Some(&initial), &initial, "me");
         assert_eq!(string(&out, "802-1x", "phase2-autheap").as_deref(), Some("gtc"));
+    }
+
+    /// TLS keeps its private key's password where `write_eap` puts its storage:
+    /// `private-key-password-flags`. Read from `password-flags` (which TLS doesn't use), a key
+    /// password kept "for me only" showed as "All users", and typing a new one moved it out of
+    /// the keyring into NetworkManager's files, the keyring's copy deleted as stale.
+    #[test]
+    fn a_tls_key_passwords_storage_is_read_where_it_is_written() {
+        let mut f = new_form(Kind::Ethernet, "wired");
+        f.eap = EapForm {
+            enabled: true,
+            method: 2, // TLS
+            identity: "a".into(),
+            client_cert: "/etc/c.pem".into(),
+            private_key: "/etc/k.pem".into(),
+            key_password: "key pass".into(),
+            storage: 0, // for me only
+            ..f.eap
+        };
+        let saved = write(Kind::Ethernet, &new_settings(Kind::Ethernet, "u"), None, &f, "me");
+        assert_eq!(int(&saved, "802-1x", "private-key-password-flags"), Some(1));
+        let (kind, initial) = read(&saved);
+        assert_eq!(initial.eap.storage, 0, "a key password kept for me only reads as another storage");
+        let mut f = initial.clone();
+        f.eap.key_password = "new key pass".into();
+        let out = write(kind, &saved, Some(&initial), &f, "me");
+        assert_eq!(int(&out, "802-1x", "private-key-password-flags"), Some(1), "a new key password left the keyring");
+        // From PEAP to TLS, the storage shown goes with the method.
+        let mut s = saved.clone();
+        put(&mut s, "802-1x", "eap", Value::from(vec!["peap".to_owned()]));
+        put(&mut s, "802-1x", "password-flags", Value::from(1u32));
+        remove(&mut s, "802-1x", "private-key-password-flags");
+        let (_, peap_form) = read(&s);
+        let mut tls = peap_form.clone();
+        tls.eap.method = 2;
+        tls.eap.client_cert = "/etc/c.pem".into();
+        tls.eap.private_key = "/etc/k.pem".into();
+        let out = write(kind, &s, Some(&peap_form), &tls, "me");
+        assert_eq!(read(&out).1.eap.storage, 0, "switched to TLS, the key password's storage isn't the one shown");
     }
 
     /// wpa_supplicant runs as root in /: `~/` is expanded, and a relative path refused.
