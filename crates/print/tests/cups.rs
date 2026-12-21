@@ -291,6 +291,28 @@ async fn a_driverless_printer_is_added_ready_with_the_local_paper_and_not_shared
     assert!(!c.printers().await.unwrap().iter().any(|p| p.name == "Added"));
 }
 
+/// An add under the name of a printer there is already is refused, and leaves that printer as it
+/// was, whichever way: it would have changed its address and driver, and the helper's way removed
+/// the queue when a later step failed (R4-14). Names don't tell case apart.
+#[tokio::test]
+async fn an_add_doesnt_take_over_a_printer_there_is() {
+    let Some(c) = client() else { return };
+    let before = printer(&c, "Virtual").await;
+    for name in ["Virtual", "virtual"] {
+        let new = NewPrinter {
+            name: name.into(),
+            uri: "ipp://localhost:9/ipp/print".into(),
+            ppd: "everywhere".into(),
+            info: "Another printer".into(),
+            location: String::new(),
+        };
+        let got = way(&c).await.add(&new, "iso_a4_210x297mm").await;
+        assert!(matches!(&got, Err(Error::Exists(n)) if n == name), "{got:?}");
+    }
+    let after = printer(&c, "Virtual").await;
+    assert_eq!((&after.device_uri, after.title()), (&before.device_uri, before.title()));
+}
+
 /// An add that fails leaves nothing behind, whichever way it was made: no queue in the list, and
 /// none of cupsd's that the next add of the same name would trip over.
 #[tokio::test]

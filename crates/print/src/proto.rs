@@ -180,12 +180,44 @@ impl Answer {
         if self.ok() {
             return Ok(self);
         }
-        let message = self.message();
-        Err(match self.status {
-            0x0401..=0x0403 => Error::NotAllowed(message),
-            status => Error::Ipp { status, message },
-        })
+        Err(status_error(self.status, self.message()))
     }
+}
+
+/// An IPP status that isn't success, as an error: 0x0401 to 0x0403 are "not allowed".
+pub(crate) fn status_error(status: u16, message: String) -> Error {
+    match status {
+        0x0401..=0x0403 => Error::NotAllowed(message),
+        status => Error::Ipp { status, message },
+    }
+}
+
+/// An IPP status by its keyword, as CUPS names it (`ippErrorString`), with words for it where
+/// cupsd gives none: cups-pk-helper answers with the keyword alone ("server-error-device-error"),
+/// where cupsd's socket answers with a message (the third review's R1-6).
+pub(crate) fn status_named(keyword: &str) -> Option<(u16, &'static str)> {
+    Some(match keyword {
+        "client-error-bad-request" => (0x0400, "the request was refused"),
+        "client-error-forbidden" => (0x0401, "not allowed"),
+        "client-error-not-authenticated" => (0x0402, "not allowed"),
+        "client-error-not-authorized" => (0x0403, "not allowed"),
+        "client-error-not-possible" => (0x0404, "that isn't possible now"),
+        "client-error-timeout" => (0x0405, "it took too long"),
+        "client-error-not-found" => (0x0406, "there's no such printer or job"),
+        "client-error-gone" => (0x0407, "that printer or job is gone"),
+        "client-error-document-format-not-supported" => (0x040A, "it can't take that kind of document"),
+        "client-error-attributes-or-values-not-supported" => (0x040B, "it doesn't take that setting"),
+        "client-error-uri-scheme-not-supported" => (0x040C, "it doesn't know that kind of address"),
+        "client-error-conflicting-attributes" => (0x040E, "those settings don't go together"),
+        "server-error-internal-error" => (0x0500, "an error inside CUPS"),
+        "server-error-operation-not-supported" => (0x0501, "it can't do that"),
+        "server-error-service-unavailable" => (0x0502, "it isn't available now"),
+        "server-error-device-error" => (0x0504, "the printer didn't answer"),
+        "server-error-temporary-error" => (0x0505, "a passing error; try again"),
+        "server-error-not-accepting-jobs" => (0x0506, "the printer isn't taking jobs"),
+        "server-error-busy" => (0x0507, "it's busy; try again"),
+        _ => return None,
+    })
 }
 
 pub(crate) fn parse(body: &[u8]) -> Result<Answer, Error> {

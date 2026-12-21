@@ -5497,6 +5497,27 @@ mod tests {
         );
     }
 
+    /// Someone who can't change printers is told so with no printers yet too: there the
+    /// greyed-out "Add a printer…" is all the page has, and nothing else says why (R1-3).
+    #[test]
+    fn the_printers_page_says_who_cant_change_them_with_no_printers_too() {
+        let window = window();
+        window.set_page("printers".into());
+        window.window().set_size(LogicalSize::new(2000.0, 1070.0));
+        let mut state = super::printers::State { loaded: true, ..Default::default() };
+        state.read.access = lituus_print::Access::None;
+        super::printers::render(&window, &state);
+        let says = |title: &str| ElementHandle::find_by_accessible_label(&window, title).next().is_some();
+        assert!(says("No printers yet"));
+        assert!(says("You can't change printers"));
+        state.read.access = lituus_print::Access::PkHelper;
+        super::printers::render(&window, &state);
+        assert!(says("No password prompt is running"));
+        state.read.agent = true;
+        super::printers::render(&window, &state);
+        assert!(!says("No password prompt is running") && !says("You can't change printers"));
+    }
+
     /// Date & language (S-183, S-184): set automatically, the zone and its picker, the language and
     /// the formats; without a polkit agent, the warning and every control greyed out (D-86).
     #[test]

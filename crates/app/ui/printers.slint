@@ -58,8 +58,9 @@ export struct PrintersView {
     /// Empty while it prints.
     paused-title: string,
     paused-text: string,
-    /// The Add dialog (S-187): what it found, whether it's still looking, Avahi "on", "off" or ""
-    /// (not known yet), and an error from adding.
+    /// The Add dialog (S-187): what it found, whether it's still looking, Avahi "on", "off"
+    /// (installed, not started: avahi-command starts it), "missing" (not installed) or "" (not
+    /// known yet), and an error from adding.
     add-open: bool,
     add-searching: bool,
     add-avahi: string,
@@ -334,7 +335,7 @@ export component AddPrinterDialog inherits Modal {
             Spinner { y: (parent.height - 12px) / 2; }
             Text { text: "Looking for printers…"; color: Theme.muted; font-size: Type.body; vertical-alignment: center; }
         }
-        if PrintersRows.found.length == 0 && !root.page.add-searching && root.page.add-avahi != "off": Text {
+        if PrintersRows.found.length == 0 && !root.page.add-searching && root.page.add-avahi != "off" && root.page.add-avahi != "missing": Text {
             text: "None found. A printer that's switched on shows up here within a few seconds; or add it by its address.";
             color: Theme.faint;
             font-size: Type.body;
@@ -353,6 +354,13 @@ export component AddPrinterDialog inherits Modal {
                 dismissible: false;
             }
             HorizontalLayout { alignment: start; CommandBox { command: root.page.avahi-command; copied => { root.act("copied", 0, ""); } } }
+        }
+        // Not installed: what's missing, and no command, as for CUPS (D-84, R1-4).
+        if root.page.add-avahi == "missing": Notice {
+            tone: "warn";
+            title: "Avahi isn't installed";
+            text: "Printers on the network are found through Avahi. Without it, a printer can still be added by its address.";
+            dismissible: false;
         }
     }
     VerticalLayout {
@@ -436,14 +444,16 @@ export component PrintersPage inherits VerticalLayout {
         if root.page.error != "": Notice { vertical-stretch: 0; tone: "danger"; text: root.page.error; dismissed => { root.act("dismiss", 0, ""); } }
         if root.page.elsewhere != "": Notice { vertical-stretch: 0; text: root.page.elsewhere; dismissible: false; }
         // D-68: not one of CUPS's admins, and no cups-pk-helper.
-        if root.page.state == "list" && root.page.access == "none": Notice {
+        // With no printers yet too: there the greyed-out "Add a printer…" is all the page has,
+        // and nothing else says why (R1-3).
+        if (root.page.state == "list" || root.page.state == "empty") && root.page.access == "none": Notice {
             vertical-stretch: 0;
             tone: "warn";
             title: "You can't change printers";
             text: "Only CUPS's administrators (the wheel or lpadmin group) can. cups-pk-helper lets you, with your password. You can still print, make a printer your default, and cancel your own jobs.";
             dismissible: false;
         }
-        if root.page.state == "list" && root.page.access == "no-agent": Notice {
+        if (root.page.state == "list" || root.page.state == "empty") && root.page.access == "no-agent": Notice {
             vertical-stretch: 0;
             tone: "warn";
             title: "No password prompt is running";

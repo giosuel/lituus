@@ -61,6 +61,8 @@ fn head(buf: &[u8]) -> Option<Result<Head, Error>> {
 
 /// The largest chunk read: cupsd's answers (lists, PPDs) are far smaller.
 const MAX_CHUNK: usize = 64 << 20;
+/// The most that's read of one response before it's given up.
+const MAX_RESPONSE: usize = 2 * MAX_CHUNK;
 
 /// A chunked body, when it's complete in `buf`.
 fn dechunk(buf: &[u8]) -> Option<Result<Vec<u8>, Error>> {
@@ -91,17 +93,21 @@ fn dechunk(buf: &[u8]) -> Option<Result<Vec<u8>, Error>> {
 }
 
 /// Reads a whole response from what arrives in `buf` as it grows; `eof` when the peer closed.
-pub(crate) fn parse(buf: &[u8], eof: bool) -> Option<Result<Response, Error>> {
-    let (status, headers, len) = match head(buf) {
-        None if eof => return Some(Err(Error::Parse("the connection closed before a response".into()))),
-        None => return None,
-        Some(Err(e)) => return Some(Err(e)),
-        Some(Ok(h)) => h,
+pub(crate) fn parse(mut buf: &[u8], eof: bool) -> Option<Result<Response, Error>> {
+    let (status, headers, len) = loop {
+        let (status, headers, len) = match head(buf) {
+            None if eof => return Some(Err(Error::Parse("the connection closed before a response".into()))),
+            None => return None,
+            Some(Err(e)) => return Some(Err(e)),
+            Some(Ok(h)) => h,
+        };
+        // An interim 100 Continue: the real response follows. (A loop, not a call of itself: a
+        // peer that sends nothing but interim responses would otherwise use up the stack.)
+        if !(100..200).contains(&status) {
+            break (status, headers, len);
+        }
+        buf = &buf[len..];
     };
-    // An interim 100 Continue: the real response follows.
-    if (100..200).contains(&status) {
-        return parse(&buf[len..], eof);
-    }
     let get = |name: &str| headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone());
     let rest = &buf[len..];
     let body = if get("Transfer-Encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
@@ -148,12 +154,17 @@ pub(crate) async fn send(socket: &Path, request: &[u8], limit: Duration) -> Resu
                 Err(e) => return Err(Error::Io(e)),
             };
             buf.extend_from_slice(&chunk[..n]);
+            // At the end of the stream there's always an answer.
             if let Some(done) = parse(&buf, n == 0) {
-                return done;
+                // Closed with no response after a write that failed: the write's error says why.
+                return match wrote {
+                    Err(e) if n == 0 && done.is_err() => Err(Error::Io(e)),
+                    _ => done,
+                };
             }
-            if n == 0 {
-                wrote.map_err(Error::Io)?;
-                return Err(Error::Parse("no response".into()));
+            // Never more than any answer of cupsd's, whatever the peer goes on sending.
+            if buf.len() > MAX_RESPONSE {
+                return Err(Error::Parse("the response is too large".into()));
             }
         }
     };
@@ -202,6 +213,34 @@ mod tests {
         let got = parse(r, false).unwrap().unwrap();
         assert_eq!((got.status, got.body), (200, b"abcde".to_vec()));
         assert!(parse(&r[..r.len() - 8], false).is_none());
+    }
+
+    /// A peer that closes without reading the request or answering: the failed write is what's
+    /// said, not that no response came (old R1-13: that branch couldn't be reached).
+    #[tokio::test]
+    async fn a_write_that_fails_says_why() {
+        let dir = std::env::temp_dir().join(format!("lituus-http-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("closes.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            drop(s);
+        });
+        let got = send(&path, &vec![b'x'; 8 << 20], Duration::from_secs(5)).await;
+        assert!(matches!(got, Err(Error::Io(_))), "{got:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Interim responses without end are read through, not nested call by call: 200,000 of them
+    /// overflowed the stack.
+    #[test]
+    fn many_interim_responses_dont_use_up_the_stack() {
+        let mut r = b"HTTP/1.1 100 Continue\r\n\r\n".repeat(200_000);
+        assert!(parse(&r, false).is_none());
+        r.extend_from_slice(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        assert_eq!(parse(&r, false).unwrap().unwrap().body, b"ok");
     }
 
     #[test]

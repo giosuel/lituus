@@ -162,6 +162,9 @@ fn flag(v: &OwnedValue) -> Option<bool> {
 
 /// The way changes are made, through cups-pk-helper: with no cupsd to read from (the new
 /// queue's paper is skipped).
+/// The helper behind [`Admin`], as the app has it. (Adds go to [`PkHelper`] itself here:
+/// [`Admin::add`] asks cupsd for the names first, and there's no cupsd; tests/cups.rs adds
+/// through both against a real one.)
 async fn helper(b: &Bus) -> Admin {
     let admin = Admin::helper(Client::new("/nonexistent/cups.sock", "anna"), PkHelper::new(b.connect().await));
     assert_eq!(admin.access(), Access::PkHelper);
@@ -175,7 +178,7 @@ async fn helper(b: &Bus) -> Admin {
 #[tokio::test]
 async fn a_printer_added_through_cups_pk_helper_is_ready_to_print() {
     let Some(b) = bus(true).await else { return };
-    helper(&b).await.add(&new(), "iso_a4_210x297mm").await.unwrap();
+    PkHelper::new(b.connect().await).add(&new()).await.unwrap();
     for (method, want) in [("PrinterSetEnabled", true), ("PrinterSetAcceptJobs", true), ("PrinterSetShared", false)] {
         let calls = b.calls(method).await;
         let got: Vec<(String, Option<bool>)> = calls.iter().map(|a| (text(&a[0]), flag(&a[1]))).collect();
@@ -190,7 +193,7 @@ async fn a_printer_added_through_cups_pk_helper_is_ready_to_print() {
 async fn a_refused_step_takes_the_half_added_printer_away() {
     let Some(b) = bus(true).await else { return };
     b.answer("PrinterSetAcceptJobs", "sbs", "'Not authorized'").await;
-    let got = helper(&b).await.add(&new(), "iso_a4_210x297mm").await;
+    let got = PkHelper::new(b.connect().await).add(&new()).await;
     assert!(matches!(got, Err(Error::NotAllowed(_))), "{got:?}");
     assert_eq!(b.calls("PrinterSetEnabled").await.len(), 1);
     assert!(b.calls("PrinterSetShared").await.is_empty());
@@ -203,11 +206,24 @@ async fn a_refused_step_takes_the_half_added_printer_away() {
 async fn a_refused_add_asks_nothing_more() {
     let Some(b) = bus(true).await else { return };
     b.answer("PrinterAdd", "sssss", "'Not authorized'").await;
-    let got = helper(&b).await.add(&new(), "iso_a4_210x297mm").await;
+    let got = PkHelper::new(b.connect().await).add(&new()).await;
     assert!(matches!(got, Err(Error::NotAllowed(_))), "{got:?}");
     for method in ["PrinterSetEnabled", "PrinterSetAcceptJobs", "PrinterSetShared", "PrinterDelete"] {
         assert!(b.calls(method).await.is_empty(), "{method}");
     }
+}
+
+/// A change refused after its first step went through says so (R1-6): "nothing changed" would
+/// be untrue. Refused at the first, nothing did.
+#[tokio::test]
+async fn a_change_refused_half_way_says_part_was_made() {
+    let Some(b) = bus(true).await else { return };
+    b.answer("PrinterSetAcceptJobs", "sbs", "'Not authorized'").await;
+    let got = helper(&b).await.resume("Office").await;
+    assert!(matches!(&got, Err(Error::Partly(e)) if matches!(**e, Error::NotAllowed(_))), "{got:?}");
+    b.answer("PrinterSetEnabled", "sb", "'server-error-device-error'").await;
+    let got = helper(&b).await.resume("Office").await;
+    assert!(matches!(&got, Err(Error::Ipp { status: 0x0504, .. })), "{got:?}");
 }
 
 /// Resume, through cups-pk-helper: enabled, then taking jobs (D-114).

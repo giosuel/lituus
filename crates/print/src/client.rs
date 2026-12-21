@@ -41,6 +41,22 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     DBus(#[from] zbus::Error),
+    /// An add under a name a printer has already: it would have changed that printer (R4-14).
+    #[error("there's a printer named {0} already")]
+    Exists(String),
+    /// A change made in steps failed after its first one went through: part of it was made.
+    #[error("{0} (after part of the change was made)")]
+    Partly(Box<Error>),
+}
+
+impl Error {
+    /// This error, after part of the change went through ([`Error::Partly`]).
+    pub(crate) fn partly(self) -> Error {
+        match self {
+            Error::Partly(_) => self,
+            e => Error::Partly(Box::new(e)),
+        }
+    }
 }
 
 /// What printers' attributes are read for the list.
@@ -264,7 +280,7 @@ impl Client {
     }
 
     /// The printers, the names of cupsd's temporary queues, and the server's name.
-    async fn printers_and_server(&self) -> Result<(Vec<Printer>, Vec<String>, String), Error> {
+    pub(crate) async fn printers_and_server(&self) -> Result<(Vec<Printer>, Vec<String>, String), Error> {
         let req = Request::new(Operation::CupsGetPrinters, None, &self.user).wanted(PRINTER_ATTRS);
         let (a, server) = self.answer("/", &req, b"", READ).await?;
         // With no printers, cupsd answers "not found" ("No destinations added.") rather than with
@@ -434,9 +450,9 @@ impl Client {
     /// Starts a paused printer again and lets it take jobs (admins only), as `cupsenable` and
     /// `cupsaccept` do: Resume-Printer, then CUPS-Accept-Jobs. Jobs waiting in its queue print.
     pub(crate) async fn resume(&self, name: &str) -> Result<(), Error> {
-        for op in [Operation::ResumePrinter, Operation::CupsAcceptJobs] {
+        for (i, op) in [Operation::ResumePrinter, Operation::CupsAcceptJobs].into_iter().enumerate() {
             let req = Request::new(op, Some(&printer_uri(name)), &self.user);
-            self.call("/admin/", &req, b"", READ).await?;
+            self.call("/admin/", &req, b"", READ).await.map_err(|e| if i > 0 { e.partly() } else { e })?;
         }
         Ok(())
     }

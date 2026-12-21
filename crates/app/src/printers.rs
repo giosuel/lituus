@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
-use lituus_print::avahi::{self, Event as AvahiEvent, Found, Link, Service};
+use lituus_print::avahi::{self, Event as AvahiEvent, Found, Link, Presence, Service};
 use lituus_print::{
     Access, Admin, Client, Defaults, Device, Driver, Error, Job, JobState, NewPrinter, Options, Printer, Snapshot,
     State as PrinterState,
@@ -51,8 +51,9 @@ pub struct Add {
     pub open: bool,
     /// Which opening of the dialog this is: what the worker found for an earlier one is dropped.
     pub generation: u64,
-    /// Avahi answers on the bus; None until it's known.
-    pub avahi: Option<bool>,
+    /// Whether Avahi looks for printers, could be started, or isn't installed; None until it's
+    /// known.
+    pub avahi: Option<Presence>,
     pub services: Vec<Service>,
     /// USB printers that need a driver (admins only): the device, an installed driver for it,
     /// else the package that has one.
@@ -478,9 +479,19 @@ async fn missing(printers: &[Printer]) -> HashSet<String> {
 
 fn problem(e: &Error, through_helper: bool) -> String {
     match e {
+        // A change made in steps, refused or failed after the first: "nothing changed" would be
+        // untrue (R1-6).
+        Error::Partly(e) => match &**e {
+            Error::NotAllowed(why) if through_helper => {
+                crate::polkit::refusal(why, PARTLY).unwrap_or_else(|| crate::polkit::not_given(PARTLY))
+            }
+            e => format!("{} Only part of the change was made.", problem(e, through_helper)),
+        },
         // cups-pk-helper's refusal: polkit's error name, or its own text.
         Error::NotAllowed(why) if through_helper => crate::polkit::refusal(why, "nothing changed")
             .unwrap_or_else(|| crate::polkit::not_given("nothing changed")),
+        // The page's list was older than cupsd's (R4-14).
+        Error::Exists(name) => format!("There's a printer named {name} already, so nothing was added."),
         Error::NotAllowed(_) => {
             "Only CUPS's administrators can change printers. With cups-pk-helper you can, with your password.".into()
         }
@@ -490,6 +501,9 @@ fn problem(e: &Error, through_helper: bool) -> String {
         other => format!("That didn't work: {other}."),
     }
 }
+
+/// What a refusal says of a change made in part.
+const PARTLY: &str = "only part of the change was made";
 
 /// A change, the way this user may make it (`admin`); what's wrong in words.
 async fn run_change(client: &Client, admin: Option<&Admin>, change: &Change) -> Result<(), String> {
@@ -674,13 +688,17 @@ async fn look(weak: slint::Weak<MainWindow>, generation: u64, client: Client, us
     }
     // A bus connection of its own: Avahi frees the browsers when it closes, with the dialog.
     let Ok(conn) = zbus::Connection::system().await else {
-        post(Box::new(|a: &mut Add| (a.avahi, a.searching) = (Some(false), false)));
+        let presence = avahi::presence(None).await;
+        post(Box::new(move |a: &mut Add| (a.avahi, a.searching) = (Some(presence), false)));
         return;
     };
     // "On" only once it's being browsed: an Avahi that can't be, finds nothing (R1-3).
-    let events = if avahi::running(&conn).await { avahi::browse(&conn).await.ok() } else { None };
-    let on = events.is_some();
-    post(Box::new(move |a: &mut Add| a.avahi = Some(on)));
+    let mut presence = avahi::presence(Some(&conn)).await;
+    let events = if presence == Presence::Running { avahi::browse(&conn).await.ok() } else { None };
+    if events.is_none() && presence == Presence::Running {
+        presence = Presence::NotRunning;
+    }
+    post(Box::new(move |a: &mut Add| a.avahi = Some(presence)));
     let Some(mut events) = events else {
         post(Box::new(|a: &mut Add| a.searching = false));
         return;
@@ -1135,11 +1153,15 @@ fn add_view(state: &State, v: &mut PrintersView, out: &mut Vec<FoundRow>) {
         .collect();
     v.add_searching = a.searching;
     v.add_avahi = s(match a.avahi {
-        Some(false) => "off",
-        Some(true) => "on",
+        Some(Presence::NotInstalled) => "missing",
+        Some(Presence::NotRunning) => "off",
+        Some(Presence::Running) => "on",
         None => "",
     });
-    v.avahi_command = s("sudo systemctl enable --now avahi-daemon");
+    // Only where there's something to start. Not installed: what's missing, and no install
+    // command, as for CUPS (D-84); `systemctl enable` would answer "Unit not found" (R1-4).
+    v.avahi_command =
+        s(if a.avahi == Some(Presence::NotRunning) { "sudo systemctl enable --now avahi-daemon" } else { "" });
     v.add_error = s(a.error.clone().unwrap_or_default());
     v.add_busy = a.adding.is_some();
     v.add_address_busy = a.adding.as_deref() == Some("address");
@@ -1490,7 +1512,7 @@ pub(crate) mod tests {
     fn the_add_dialog_lists_what_it_found_once_each() {
         let mut state = sample();
         state.add.open = true;
-        state.add.avahi = Some(true);
+        state.add.avahi = Some(Presence::Running);
         let svc = |name: &str, kind: &str, txt: &[(&str, &str)]| Service {
             name: name.into(),
             kind: kind.into(),
@@ -1536,6 +1558,41 @@ pub(crate) mod tests {
         );
         assert_eq!(rows.found[2].note, "Install splix first");
         assert_eq!(v.driver_link, lituus_print::drivers::OPENPRINTING);
+    }
+
+    /// A change refused or failed after its first step says only part was made, and an add
+    /// under a name cupsd has already says why nothing was added (R1-6, R4-14).
+    #[test]
+    fn half_done_changes_and_taken_names_are_said() {
+        let refused =
+            Error::Partly(Box::new(Error::NotAllowed("org.freedesktop.PolicyKit1.Error.NotAuthorized".into())));
+        assert_eq!(problem(&refused, true), "The password wasn't given, so only part of the change was made.");
+        let failed =
+            Error::Partly(Box::new(Error::Ipp { status: 0x0504, message: "the printer didn't answer".into() }));
+        assert_eq!(problem(&failed, true), "CUPS said: the printer didn't answer. Only part of the change was made.");
+        assert_eq!(
+            problem(&Error::Exists("Office".into()), false),
+            "There's a printer named Office already, so nothing was added."
+        );
+    }
+
+    /// Avahi installed and not started has a command that starts it; Avahi that isn't installed
+    /// has none, and says so (R1-4).
+    #[test]
+    fn the_add_dialog_tells_avahi_not_running_from_not_installed() {
+        let mut state = sample();
+        state.add.open = true;
+        state.add.avahi = Some(Presence::NotRunning);
+        let v = view(&state);
+        assert_eq!(
+            (v.add_avahi.as_str(), v.avahi_command.as_str()),
+            ("off", "sudo systemctl enable --now avahi-daemon")
+        );
+        state.add.avahi = Some(Presence::NotInstalled);
+        let v = view(&state);
+        assert_eq!((v.add_avahi.as_str(), v.avahi_command.as_str()), ("missing", ""));
+        state.add.avahi = Some(Presence::Running);
+        assert_eq!(view(&state).add_avahi, "on");
     }
 
     /// A new printer isn't named as one of cupsd's temporary queues, which would stay temporary

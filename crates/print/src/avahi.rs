@@ -52,6 +52,34 @@ pub async fn running(conn: &Connection) -> bool {
     conn.call_method(Some(NAME), "/", Some("org.freedesktop.DBus.Peer"), "Ping", &()).await.is_ok()
 }
 
+/// Whether Avahi can look for printers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presence {
+    /// It answers ([`running`]).
+    Running,
+    /// Installed, and not started (as on Arch, where it comes with CUPS): starting it is what's
+    /// to do.
+    NotRunning,
+    /// Not installed: there's nothing to start.
+    NotInstalled,
+}
+
+/// Whether Avahi runs on `conn` (None: no system bus), or else is installed.
+pub async fn presence(conn: Option<&Connection>) -> Presence {
+    match conn {
+        Some(c) if running(c).await => Presence::Running,
+        _ if installed() => Presence::NotRunning,
+        _ => Presence::NotInstalled,
+    }
+}
+
+/// avahi-daemon is installed, by the file on disk as for CUPS ([`crate::installed`]). Not by what
+/// the system bus can start: a bus that can't start it (without systemd, or in a sandbox)
+/// doesn't mean it isn't there.
+pub fn installed() -> bool {
+    ["/usr/bin/avahi-daemon", "/usr/sbin/avahi-daemon"].iter().any(|p| std::path::Path::new(p).exists())
+}
+
 fn txt(records: Vec<Vec<u8>>) -> HashMap<String, String> {
     records
         .into_iter()
@@ -232,7 +260,7 @@ fn has_queue(s: &Service, queues: &[Printer]) -> bool {
     })
 }
 
-/// The services as one row per printer (by UUID and host, else by name; `_ipps` preferred),
+/// The services as one row per printer (by UUID and host, else by name and host; `_ipps` preferred),
 /// without this computer's own shared queues. `loopback` is the loopback interface's index. A
 /// service on another host that repeats a printer's UUID gets its own row rather than taking
 /// over that printer's (the Fable review's S1-10, S2-7).
@@ -243,9 +271,12 @@ pub fn printers(services: &[Service], queues: &[Printer], loopback: i32) -> Vec<
         if s.txt.contains_key("printer-type") {
             continue;
         }
+        // Always with the host: by its name alone, a printer without a UUID lost its row to
+        // another host's `_ipps` service of the same name.
+        let host = s.host.trim_end_matches('.');
         let id = match s.txt.get("uuid").filter(|u| !u.is_empty()) {
-            Some(uuid) => format!("{uuid}@{}", s.host.trim_end_matches('.')),
-            None => s.name.clone(),
+            Some(uuid) => format!("{uuid}@{host}"),
+            None => format!("{}@{host}", s.name),
         };
         match by_id.iter_mut().find(|(i, _)| *i == id) {
             Some(slot) if s.kind.starts_with("_ipps") => slot.1 = s,
@@ -268,7 +299,7 @@ pub fn printers(services: &[Service], queues: &[Printer], loopback: i32) -> Vec<
             host: if s.interface == loopback { String::new() } else { s.host.trim_end_matches('.').to_owned() },
         })
         .collect();
-    out.sort_by_key(|f| (f.added, f.name.to_lowercase()));
+    out.sort_by_key(|f| (f.added, f.name.to_lowercase(), f.host.clone()));
     out
 }
 
@@ -347,6 +378,24 @@ mod tests {
         let found = printers(&[real, other], &[], 1);
         let hosts: Vec<&str> = found.iter().map(|f| f.uri.as_str()).collect();
         assert_eq!(found.len(), 2, "{hosts:?}");
+    }
+
+    /// A printer without a UUID (older ones announce none) keeps its row when another host
+    /// announces `_ipps` under its name: the rows merged by name alone, `_ipps` won, and the one
+    /// row left was the other host's, under the printer's name.
+    #[test]
+    fn a_service_on_another_host_doesnt_take_over_a_printer_without_a_uuid() {
+        let real = svc("Office", "_ipp._tcp", &[("pdl", "image/urf")], 2);
+        let mut other = svc("Office", "_ipps._tcp", &[("pdl", "image/urf")], 2);
+        other.host = "elsewhere.local.".into();
+        let found = printers(&[real.clone(), other], &[], 1);
+        let hosts: Vec<&str> = found.iter().map(|f| f.host.as_str()).collect();
+        assert_eq!(hosts, ["elsewhere.local", "office.local"], "one row per host");
+        // The printer's own two services are still one row, `_ipps` preferred.
+        let own = svc("Office", "_ipps._tcp", &[("pdl", "image/urf")], 2);
+        let found = printers(&[real, own], &[], 1);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].uri, "ipps://Office._ipps._tcp.local/");
     }
 
     #[test]
