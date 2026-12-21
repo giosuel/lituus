@@ -1631,6 +1631,21 @@ fn connection_details(snap: &Snapshot, state: &UiState, uuid: &str) -> Option<De
     })
 }
 
+/// A connection the editor saves (its Apply).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Save {
+    /// The saved connection's; none for a new one.
+    pub path: Option<String>,
+    pub settings: crate::editing::Shared,
+    pub keyring: crate::secrets::KeyringChanges,
+    /// A new connection's imported certificates, written right before it's added.
+    pub files: crate::openvpn::PendingFiles,
+    /// The device it's active on, to apply the change there too.
+    pub reapply: Option<(String, Option<String>)>,
+    /// A bridge's or bond's ports to add or let go.
+    pub ports: Option<crate::virt::PortPlan>,
+}
+
 /// A change asked of NetworkManager.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -1674,14 +1689,8 @@ pub enum Command {
     },
     /// Save the editor's settings: update (or add, without a path), with the keyring's secrets
     /// stored first and stale ones deleted after, then reapply to the active connection.
-    SaveConnection {
-        path: Option<String>,
-        settings: crate::editing::Shared,
-        keyring: crate::secrets::KeyringChanges,
-        reapply: Option<(String, Option<String>)>,
-        /// A bridge's or bond's ports to add or let go.
-        ports: Option<crate::virt::PortPlan>,
-    },
+    /// Boxed: by far the largest command.
+    SaveConnection(Box<Save>),
     /// One key of a saved connection, from the details pane's switches.
     SetSetting {
         connection: String,

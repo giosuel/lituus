@@ -3386,10 +3386,9 @@ async fn run(
             }
             return Ok(None);
         }
-        SaveConnection { path, settings, keyring, reapply, ports } => {
-            let result =
-                save_connection(client, keyrings, weak, path.as_deref(), &settings.0, keyring, reapply.as_ref()).await;
-            let result = match (result, ports) {
+        SaveConnection(save) => {
+            let result = save_connection(client, keyrings, weak, save).await;
+            let result = match (result, &save.ports) {
                 (Ok((path, saved)), Some(plan)) => {
                     save_ports(client, &saved, plan).await.map(|added| (path, saved, added))
                 }
@@ -3768,13 +3767,14 @@ async fn import_file(client: &lituus_nm::Client, weak: &slint::Weak<MainWindow>)
     let owner = secrets::username();
     let uuid = secrets::new_uuid();
     let looks_wireguard = text.lines().any(|l| l.trim().eq_ignore_ascii_case("[interface]"));
-    let (settings, banner) = if looks_wireguard {
+    let (settings, banner, files) = if looks_wireguard {
         match wireguard::parse(&text) {
             Ok(conf) => {
                 let name = file.trim_end_matches(".conf");
                 let peers =
                     if conf.peers.len() == 1 { "1 peer".to_owned() } else { format!("{} peers", conf.peers.len()) };
-                (wireguard::settings(&conf, name, &uuid, owner.as_deref()), format!("Imported from {file} · {peers}"))
+                let settings = wireguard::settings(&conf, name, &uuid, owner.as_deref());
+                (settings, format!("Imported from {file} · {peers}"), openvpn::PendingFiles::default())
             }
             Err(e) => return notice(weak, &format!("{file} isn't a WireGuard file Lituus can read: {e}")),
         }
@@ -3788,32 +3788,25 @@ async fn import_file(client: &lituus_nm::Client, weak: &slint::Weak<MainWindow>)
             Ok(imported) => imported,
             Err(e) => return notice(weak, &format!("{file} isn't an OpenVPN file Lituus can read: {e}")),
         };
-        for (path, contents) in &imported.files {
-            if let Err(e) = lituus_fs::write_private(path, contents) {
-                openvpn::remove_files(&home(), &uuid);
-                return notice(weak, &format!("Couldn't save {}: {e}.", path.display()));
-            }
-        }
         let mut settings = imported_settings(editor::Kind::OpenVpn, &uuid, &imported.name, owner.as_deref());
         openvpn::write(&mut settings, None, &imported.form);
         let mut banner = format!("Imported from {file}");
         if !imported.files.is_empty() {
-            let n = imported.files.len();
+            let n = imported.files.0.len();
             let files = if n == 1 { "1 certificate".to_owned() } else { format!("{n} certificates") };
             banner += &format!(
-                " · {files} saved to {}",
+                " · {files} go to {} when it's saved",
                 dir.display().to_string().replacen(&std::env::var("HOME").unwrap_or_default(), "~", 1)
             );
         }
         if !imported.ignored.is_empty() {
             banner += &format!(" · not used: {}", imported.ignored.join(", "));
         }
-        (settings, banner)
+        (settings, banner, imported.files)
     };
     let zones = client.firewall_zones().await;
     let _ = weak.upgrade_in_event_loop(move |window| {
-        // An OpenVPN file's certificates are on disk already: they go if it isn't saved.
-        let extras = editing::Extras { banner, import: (!looks_wireguard).then_some(uuid), ..Default::default() };
+        let extras = editing::Extras { banner, files, ..Default::default() };
         open_editor(&window, |app| editing::open(app, None, settings, zones, None, extras));
     });
 }
@@ -3895,11 +3888,10 @@ async fn save_connection(
     client: &lituus_nm::Client,
     keyrings: &secrets::Keyrings,
     weak: &slint::Weak<MainWindow>,
-    path: Option<&str>,
-    settings: &lituus_nm::Settings,
-    keyring: &secrets::KeyringChanges,
-    reapply: Option<&(String, Option<String>)>,
+    save: &view::Save,
 ) -> Result<(String, lituus_nm::Settings), String> {
+    let view::Save { path, settings, keyring, files, reapply, .. } = save;
+    let (path, settings, reapply) = (path.as_deref(), &*settings.0, reapply.as_ref());
     let explain = |e: lituus_nm::Error| {
         match e {
         lituus_nm::Error::Denied(_) => {
@@ -3917,9 +3909,31 @@ async fn save_connection(
     let (uuid, name) = (text("uuid").unwrap_or_default(), text("id").unwrap_or_default());
     let touched = !changes.store.is_empty() || !changes.handed_over.is_empty() || !changes.stale.is_empty();
     let keyring = if touched { keyrings.get().await } else { None };
-    // What an agent keeps from now on goes to the keyring first, where NetworkManager asks for it
-    // when it connects, right after the save.
+    // What the keyring held before this save, for the secrets it stores: put back if
+    // NetworkManager refuses the update, so a refused password isn't the one answered next.
+    let mut before: Vec<(String, String, Option<String>)> = Vec::new();
     if let Some(keyring) = &keyring {
+        let mut held: std::collections::HashMap<String, std::collections::HashMap<String, String>> =
+            std::collections::HashMap::new();
+        for (setting, key, _) in &changes.store {
+            if !held.contains_key(setting) {
+                held.insert(setting.clone(), keyring.find(&uuid, setting).await.unwrap_or_default());
+            }
+            before.push((setting.clone(), key.clone(), held[setting].get(key).cloned()));
+        }
+        // A secret that leaves the keyring for NetworkManager without being typed again goes with
+        // the update: NetworkManager has it only in memory, if at all (R5-3).
+        for (setting, key) in &changes.carried {
+            let held = held.entry(setting.clone()).or_default();
+            if held.is_empty() {
+                *held = keyring.find(&uuid, setting).await.unwrap_or_default();
+            }
+            if let Some(value) = held.get(key) {
+                lituus_nm::agent::put_secret(&mut settings, setting, key, value);
+            }
+        }
+        // What an agent keeps from now on goes to the keyring first, where NetworkManager asks
+        // for it when it connects, right after the save.
         for (setting, key, value) in &changes.store {
             let entry = lituus_keyring::Entry { uuid: &uuid, setting, key };
             keyring
@@ -3952,10 +3966,37 @@ async fn save_connection(
             {
                 openvpn::keep_secrets(&mut settings, &saved);
             }
-            client.update(path, &settings).await.map_err(explain)?;
-            path.to_owned()
+            client.update(path, &settings).await.map(|()| path.to_owned()).map_err(explain)
         }
-        None => client.add(&settings).await.map_err(explain)?,
+        // An import's certificates are written now, and go again if NetworkManager refuses it.
+        None => match files.write(&home(), &uuid) {
+            Ok(()) => {
+                let added = client.add(&settings).await.map_err(explain);
+                if added.is_err() && !files.is_empty() {
+                    openvpn::remove_files(&home(), &uuid);
+                }
+                added
+            }
+            Err(e) => Err(e),
+        },
+    };
+    let path = match path {
+        Ok(path) => path,
+        Err(error) => {
+            if let Some(keyring) = &keyring {
+                for (setting, key, value) in &before {
+                    let entry = lituus_keyring::Entry { uuid: &uuid, setting, key };
+                    let put_back = match value {
+                        Some(value) => keyring.store(entry, &name, value).await,
+                        None => keyring.forget(entry).await,
+                    };
+                    if let Err(e) = put_back {
+                        eprintln!("lituus: couldn't put back the keyring's password of {name}: {e}");
+                    }
+                }
+            }
+            return Err(error);
+        }
     };
     // What an agent kept before and doesn't now ("Ask each time", or NetworkManager keeps it)
     // mustn't stay behind in the keyring, where it would still be found.
@@ -4029,7 +4070,7 @@ fn report(weak: &slint::Weak<MainWindow>, command: &view::Command, error: &lituu
         Activate { .. } | ConnectOpen { .. } | Join { .. } => "Couldn't connect",
         CancelSignIn { .. } => "Couldn't close the sign-in window",
         OpenEditor { .. } | NewEnterprise { .. } => "Couldn't read the connection",
-        SaveConnection { .. } => "Couldn't save the connection",
+        SaveConnection(_) => "Couldn't save the connection",
         SetSetting { .. } => "Couldn't change the connection",
         SaveNames { .. } => "Couldn't rename the computer",
         ChooseFile { .. } => "Couldn't open the file dialog",
@@ -6935,9 +6976,7 @@ mod tests {
         let import = |text: &str, path: &str| {
             let uuid = super::secrets::new_uuid();
             let imported = super::openvpn::import(text, path, &super::openvpn::cert_dir(&home, &uuid)).unwrap();
-            for (path, contents) in &imported.files {
-                lituus_fs::write_private(path, contents).unwrap();
-            }
+            imported.files.write(&home, &uuid).unwrap();
             (uuid, std::path::PathBuf::from(imported.form.key))
         };
         let (first_uuid, first) = import(&file("KEY-A"), "/home/u/a/client.ovpn");

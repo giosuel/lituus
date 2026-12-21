@@ -116,16 +116,24 @@ pub fn parse(text: &str) -> Result<Conf, String> {
     Ok(conf)
 }
 
+/// A value on its own line of a `.conf` file: control characters become spaces. The values come
+/// from NetworkManager, which takes an endpoint's host or a search domain as any text: a line
+/// break in one would add a line of its own, such as `PostUp = …`, which wg-quick runs as root.
+fn one_line(value: &str) -> String {
+    value.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
 /// Writes a wg-quick `.conf` file.
 pub fn export(conf: &Conf) -> String {
+    let list = |values: &[String]| values.iter().map(|v| one_line(v)).collect::<Vec<_>>().join(", ");
     let mut out = String::from("[Interface]\n");
-    out += &format!("PrivateKey = {}\n", conf.private_key);
+    out += &format!("PrivateKey = {}\n", one_line(&conf.private_key));
     if !conf.addresses.is_empty() {
-        out += &format!("Address = {}\n", conf.addresses.join(", "));
+        out += &format!("Address = {}\n", list(&conf.addresses));
     }
-    let dns: Vec<&str> = conf.dns.iter().chain(&conf.search).map(String::as_str).collect();
+    let dns: Vec<String> = conf.dns.iter().chain(&conf.search).cloned().collect();
     if !dns.is_empty() {
-        out += &format!("DNS = {}\n", dns.join(", "));
+        out += &format!("DNS = {}\n", list(&dns));
     }
     if conf.listen_port > 0 {
         out += &format!("ListenPort = {}\n", conf.listen_port);
@@ -137,15 +145,15 @@ pub fn export(conf: &Conf) -> String {
         out += &format!("FwMark = {:#x}\n", conf.fwmark);
     }
     for p in &conf.peers {
-        out += &format!("\n[Peer]\nPublicKey = {}\n", p.public_key);
+        out += &format!("\n[Peer]\nPublicKey = {}\n", one_line(&p.public_key));
         if !p.preshared_key.is_empty() {
-            out += &format!("PresharedKey = {}\n", p.preshared_key);
+            out += &format!("PresharedKey = {}\n", one_line(&p.preshared_key));
         }
         if !p.endpoint.is_empty() {
-            out += &format!("Endpoint = {}\n", p.endpoint);
+            out += &format!("Endpoint = {}\n", one_line(&p.endpoint));
         }
         if !p.allowed_ips.is_empty() {
-            out += &format!("AllowedIPs = {}\n", p.allowed_ips.join(", "));
+            out += &format!("AllowedIPs = {}\n", list(&p.allowed_ips));
         }
         if p.keepalive > 0 {
             out += &format!("PersistentKeepalive = {}\n", p.keepalive);
@@ -433,6 +441,21 @@ PersistentKeepalive = 25
         assert_eq!(parse(&export(&conf)).unwrap(), conf);
         assert!(parse("[Interface]\nAddress = 10.0.0.1/24\n").unwrap_err().contains("PrivateKey"));
         assert!(parse("[Interface]\nPrivateKey = nope\n").is_err());
+    }
+
+    /// An endpoint or a search domain with a line break in it (NetworkManager takes them) stays
+    /// on its line: wg-quick would run a `PostUp` line of its own as root.
+    #[test]
+    fn an_exported_value_stays_on_its_line() {
+        let mut conf = parse(FILE).unwrap();
+        conf.peers[0].endpoint = "vpn.example.org\nPostUp = touch /tmp/owned\n#:51820".into();
+        conf.search = vec!["home.arpa\nPreDown = id".into()];
+        let text = export(&conf);
+        assert!(
+            !text.lines().any(|l| l.starts_with("PostUp") || l.starts_with("PreDown")),
+            "a value made a line of its own:\n{text}"
+        );
+        assert_eq!(text.lines().filter(|l| l.starts_with("Endpoint = ")).count(), 1);
     }
 
     #[test]
