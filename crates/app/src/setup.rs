@@ -313,6 +313,9 @@ const PARTS: [(&str, &str); 6] = [
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Carried {
     pub done: Vec<String>,
+    /// Parts that came over without some of their lines, which Lua has no form for: the page,
+    /// and what was left out (a shortcut's keys and dispatcher). Also in `done`.
+    pub without: Vec<(String, Vec<String>)>,
     pub kept: Vec<String>,
     pub backup: Option<PathBuf>,
     pub error: Option<String>,
@@ -368,10 +371,13 @@ fn carry_over_in(dir: &Path, lituus: &str) -> Option<Carried> {
             continue;
         }
         match part_to_lua(&page, &part, &conf, lituus) {
-            Some(lua_part) => {
+            Some((lua_part, left)) => {
                 if let Err(e) = lua.write_section(&page, &lua_part) {
                     carried.error = Some(format!("Couldn't write lituus.lua: {e}."));
                     return Some(carried);
+                }
+                if !left.is_empty() {
+                    carried.without.push((page.clone(), left));
                 }
                 carried.done.push(page);
             }
@@ -394,16 +400,18 @@ pub(crate) fn left_in_conf(dir: &Path, page: &str) -> bool {
     ConfigFile::new(dir, false).read_section(page).is_some() && ConfigFile::new(dir, true).read_section(page).is_none()
 }
 
-/// One page's part of lituus.conf as Lua, by that page's writers, its binds calling `lituus`;
-/// None when Lituus can't tell all it does.
-fn part_to_lua(page: &str, text: &str, conf: &Path, lituus: &str) -> Option<String> {
-    match page {
+/// One page's part of lituus.conf as Lua, by that page's writers, its binds calling `lituus`, and
+/// the lines Lua has no form for, left out (Shortcuts'); None when Lituus can't tell all it does.
+fn part_to_lua(page: &str, text: &str, conf: &Path, lituus: &str) -> Option<(String, Vec<String>)> {
+    if page == "Shortcuts" {
+        return crate::shortcut_edit::conf_to_lua(text, conf);
+    }
+    let lua = match page {
         "Displays" => lituus_hypr::conf_to_lua(text),
         "Input" => {
             let settings = lituus_hypr::InputSettings::parse(text, false);
             same_lines(text, &settings.file(false)).then(|| settings.file(true))
         }
-        "Shortcuts" => crate::shortcut_edit::conf_to_lua(text, conf),
         "Power" => crate::power::conf_to_lua(text, lituus),
         "Appearance" => crate::appearance::conf_to_lua(text),
         "Accessibility" => crate::accessibility::conf_to_lua(text, lituus),
@@ -411,7 +419,8 @@ fn part_to_lua(page: &str, text: &str, conf: &Path, lituus: &str) -> Option<Stri
         // stays in lituus.conf like any other.
         lituus_hypr::START_SECTION => lituus_hypr::start_conf_to_lua(text, lituus),
         _ => None,
-    }
+    };
+    lua.map(|lua| (lua, Vec::new()))
 }
 
 /// What each page says about it, on the page whose part it was.
@@ -431,6 +440,19 @@ fn notes(carried: &Carried) -> CarriedNotes {
                 tone: "warn".into(),
                 text: "Hyprland now reads hyprland.lua, so this page's settings in lituus.conf no longer apply, and Lituus couldn't carry them over to lituus.lua: lituus.conf has lines in them Lituus didn't write. They stay in lituus.conf; set them again here."
                     .into(),
+            }
+        } else if let Some((_, left)) = carried.without.iter().find(|(p, _)| p == page) {
+            let kept = match &carried.backup {
+                Some(b) => format!(" lituus.conf is kept as {}.", b.file_name().unwrap_or_default().to_string_lossy()),
+                None => String::new(),
+            };
+            CarriedNote {
+                tone: "warn".into(),
+                text: format!(
+                    "Hyprland now reads hyprland.lua: this page's settings came over from lituus.conf to lituus.lua, except what Hyprland's Lua has no form for, so your config's own shortcuts on those keys apply again: {}. Set them again here.{kept}",
+                    left.join("; ")
+                )
+                .into(),
             }
         } else if carried.done.iter().any(|d| d == page) {
             let kept = match &carried.backup {
@@ -684,7 +706,10 @@ bind = SUPER ALT, S, exec, lituus --screen-reader
         let shortcuts = file.read_section("Shortcuts").unwrap();
         let mine = crate::shortcut_edit::parse(&shortcuts, &file.path(), true);
         assert_eq!(mine.len(), 5, "{mine:?}");
-        assert!(lua.contains("hl.bind(\"escape\", hl.dsp.submap(\"reset\"), { submap = \"resize\" })"), "{lua}");
+        assert!(
+            lua.contains("hl.define_submap(\"resize\", function() hl.bind(\"escape\", hl.dsp.submap(\"reset\")) end)"),
+            "{lua}"
+        );
         // Once: there's no lituus.conf now.
         assert_eq!(carry_over_in(&d, "lituus"), None);
         let n = notes(&carried);
