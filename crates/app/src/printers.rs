@@ -1786,6 +1786,7 @@ pub(crate) mod tests {
         state.read.snapshot.printers[0].state_since = now - 180;
         assert_eq!(view(&state).0.paused_title, "CUPS paused it after a job failed");
         state.resumed = None;
+        state.read.snapshot.printers[0].state_since = 0;
 
         // On USB: connected rather than on the network.
         state.read.snapshot.printers[0].device_uri = "usb://Brother/HL-L2350DW".into();

@@ -96,7 +96,9 @@ RULE
 
 # The printers the tests expect: Virtual (driverless, the default), Held (jobs wait), PDF (cups-pdf),
 # Spare (to remove), Toner (paused with a reason and refusing jobs, to resume), Failing (a job that
-# can't be sent: nothing listens on port 9, so CUPS stops the printer after a second).
+# can't be sent: nothing listens on port 9, so CUPS stops the printer after a second), and two whose
+# PPDs name the defaults as vendors do: Canon (Ghostscript's BJC-600: OutputMode, ColorModel
+# DeviceGray) and Vendor (pxlmono's PPD with its Duplex named JCLDuplex, and its duplexer installed).
 reset_printers() {
   inside '
     for p in $(lpstat -e 2>/dev/null); do lpadmin -x "$p"; done
@@ -110,6 +112,9 @@ reset_printers() {
     cupsreject Toner
     cupsdisable -r "Swapping the toner" Toner
     lpadmin -p Failing -E -v "socket://127.0.0.1:9/?contimeout=1" -o printer-error-policy=stop-printer 2>/dev/null
+    lpadmin -p Canon -E -v ipp://localhost:8631/ipp/print -P /usr/share/ghostscript/lib/cbjc600.ppd -D "Canon BJC-600" 2>/dev/null
+    sed -E "s/\*(Default)?Duplex/*\1JCLDuplex/g" /usr/share/ppd/cupsfilters/pxlmono.ppd >/tmp/vendor.ppd
+    lpadmin -p Vendor -E -v ipp://localhost:8631/ipp/print -P /tmp/vendor.ppd -D "Vendor duplex" -o OptionDuplex=True 2>/dev/null
     lpadmin -d Virtual
     cancel -a -x 2>/dev/null || true
     echo "Invoice" | lp -d Failing -t invoice.txt >/dev/null

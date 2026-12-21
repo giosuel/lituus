@@ -253,6 +253,32 @@ async fn new_defaults_reach_both_ipp_and_the_ppd() {
     assert_eq!(ppd::default(&file, "cupsPrintQuality").as_deref(), Some("High"));
 }
 
+/// Vendors' names for the defaults reach the PPD too (old R1-9): OutputMode and ColorModel's
+/// DeviceGray (Ghostscript's PPD for a Canon BJC-600), and JCLDuplex (pxlmono's PPD with its Duplex
+/// renamed). Before, only the IPP default changed there, and cupsd went on reporting the PPD's
+/// two-sided setting after it: the page showed the old value again.
+#[tokio::test]
+async fn new_defaults_reach_a_vendors_ppd_options() {
+    let Some(c) = client() else { return };
+    if empty() || !may_change() {
+        return;
+    }
+    let d = Defaults { color: Some("monochrome".into()), quality: Some("draft".into()), ..Defaults::default() };
+    way(&c).await.set_options("Canon", &d).await.unwrap();
+    let file = c.ppd("Canon").await.unwrap().expect("its PPD");
+    assert_eq!(
+        (ppd::default(&file, "ColorModel").as_deref(), ppd::default(&file, "OutputMode").as_deref()),
+        (Some("DeviceGray"), Some("Draft"))
+    );
+    for sides in ["two-sided-short-edge", "one-sided", "two-sided-long-edge"] {
+        let d = Defaults { sides: Some(sides.into()), ..Defaults::default() };
+        way(&c).await.set_options("Vendor", &d).await.unwrap();
+        assert_eq!(c.options("Vendor").await.unwrap().sides.default, sides);
+    }
+    let file = c.ppd("Vendor").await.unwrap().expect("its PPD");
+    assert_eq!(ppd::default(&file, "JCLDuplex").as_deref(), Some("DuplexNoTumble"));
+}
+
 #[tokio::test]
 async fn a_raw_queue_has_no_ppd() {
     let Some(c) = client() else { return };

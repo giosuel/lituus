@@ -39,7 +39,32 @@ pub fn page_size(ppd: &str, media: &str) -> Option<String> {
     found.into_iter().next()
 }
 
-/// The PPD's (option, choice) pairs for new IPP defaults, where the PPD has that choice.
+/// The first of `wanted` that `have` has, in the PPD's own spelling: CUPS doesn't tell case apart
+/// in choices.
+fn pick(have: &[String], wanted: &[&str]) -> Option<String> {
+    wanted.iter().find_map(|w| have.iter().find(|h| h.eq_ignore_ascii_case(w)).cloned())
+}
+
+/// The options CUPS reads two-sided printing from, in cupsd's order (scheduler/printers.c), and
+/// the choices it takes for each side (cups/ppd-cache.c).
+const SIDES: [&str; 5] = ["Duplex", "EFDuplex", "EFDuplexing", "KD03Duplex", "JCLDuplex"];
+/// The options CUPS turns grey with, and the choice that does, in its order (cups/ppd-cache.c).
+/// ColorModel's grey also goes by these names (cups/ppd-cache.c's _cupsConvertOptions, and
+/// Ghostscript's and Gutenprint's PPDs).
+const GREY: [(&str, &[&str]); 5] = [
+    ("ColorModel", &["Gray", "Grayscale", "KGray", "FastGray", "DeviceGray"]),
+    ("HPColorMode", &["grayscale"]),
+    ("BRMonoColor", &["Mono"]),
+    ("CNIJSGrayScale", &["1"]),
+    ("HPColorAsGray", &["True"]),
+];
+/// The options cupsd reads print quality from, in its order (scheduler/printers.c).
+const QUALITY: [&str; 2] = ["OutputMode", "cupsPrintQuality"];
+
+/// The PPD's (option, choice) pairs for new IPP defaults, where the PPD has that choice: under
+/// every name CUPS knows for the setting, not only its standard one (the third review's old R1-9:
+/// with JCLDuplex or OutputMode, only the IPP default changed, and cupsd still reported the
+/// PPD's, so the row showed the old value again).
 pub fn choices_for(
     ppd: &str,
     media: Option<&str>,
@@ -48,44 +73,56 @@ pub fn choices_for(
     quality: Option<&str>,
 ) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let mut add = |key: &str, choice: Option<&str>| {
-        if let Some(c) = choice
-            && choices(ppd, key).iter().any(|have| have == c)
-        {
-            out.push((key.to_string(), c.to_string()));
+    if let Some(size) = media.and_then(|m| page_size(ppd, m)) {
+        out.push(("PageSize".to_string(), size));
+    }
+    let side: Option<&[&str]> = sides.and_then(|s| match s {
+        "one-sided" => Some(&["None", "False"][..]),
+        "two-sided-long-edge" => Some(&["DuplexNoTumble", "LongEdge", "Top"][..]),
+        "two-sided-short-edge" => Some(&["DuplexTumble", "ShortEdge", "Bottom"][..]),
+        _ => None,
+    });
+    // Each that the PPD has: a PPD with Duplex and JCLDuplex keeps them alike.
+    if let Some(side) = side {
+        for key in SIDES {
+            if let Some(c) = pick(&choices(ppd, key), side) {
+                out.push((key.to_string(), c));
+            }
         }
-    };
-    if let Some(m) = media {
-        let size = page_size(ppd, m);
-        add("PageSize", size.as_deref());
     }
-    add(
-        "Duplex",
-        sides.and_then(|s| match s {
-            "one-sided" => Some("None"),
-            "two-sided-long-edge" => Some("DuplexNoTumble"),
-            "two-sided-short-edge" => Some("DuplexTumble"),
+    // The first option CUPS turns grey with: grey for monochrome; for colour the choice that isn't
+    // grey, the PPD's own default if it's one (RGB or CMYK as the driver chose).
+    let grey = GREY.iter().find_map(|(key, names)| {
+        let have = choices(ppd, key);
+        pick(&have, names).map(|g| (*key, have, g))
+    });
+    if let (Some(c), Some((key, have, g))) = (color, grey) {
+        let choice = match c {
+            "monochrome" | "process-monochrome" | "auto-monochrome" => Some(g),
+            "color" | "auto" => default(ppd, key)
+                .filter(|d| !d.eq_ignore_ascii_case(&g) && have.iter().any(|h| h == d))
+                .or_else(|| pick(&have, &["RGB", "CMYK", "Color", "DeviceRGB", "DeviceCMYK"]))
+                .or_else(|| match &have[..] {
+                    [a, b] => Some(if a.eq_ignore_ascii_case(&g) { b.clone() } else { a.clone() }),
+                    _ => None,
+                }),
             _ => None,
-        }),
-    );
-    if let Some(c) = color {
-        let wanted: &[&str] = match c {
-            "monochrome" | "process-monochrome" | "auto-monochrome" => &["Gray", "Grayscale", "KGray"],
-            "color" | "auto" => &["RGB", "CMYK", "Color"],
-            _ => &[],
         };
-        let have = choices(ppd, "ColorModel");
-        add("ColorModel", wanted.iter().find(|w| have.iter().any(|h| h == *w)).copied());
+        if let Some(choice) = choice {
+            out.push((key.to_string(), choice));
+        }
     }
-    add(
-        "cupsPrintQuality",
-        quality.and_then(|q| match q {
-            "draft" => Some("Draft"),
-            "normal" => Some("Normal"),
-            "high" => Some("High"),
-            _ => None,
-        }),
-    );
+    let level: Option<&[&str]> = quality.and_then(|q| match q {
+        "draft" => Some(&["Draft", "Fast"][..]),
+        "normal" => Some(&["Normal"][..]),
+        "high" => Some(&["High", "Best"][..]),
+        _ => None,
+    });
+    if let Some(level) = level
+        && let Some((key, c)) = QUALITY.iter().find_map(|key| pick(&choices(ppd, key), level).map(|c| (*key, c)))
+    {
+        out.push((key.to_string(), c));
+    }
     out
 }
 
@@ -168,6 +205,39 @@ mod tests {
                 .collect();
         assert_eq!(set, want);
         assert!(choices_for(PPD, Some("na_legal_8.5x14in"), None, Some("auto-monochrome-x"), None).is_empty());
+    }
+
+    /// The names CUPS knows besides the standard ones: two-sided as JCLDuplex (and Duplex beside
+    /// it alike), quality as OutputMode, grey as DeviceGray, HPColorMode or BRMonoColor; colour
+    /// keeps the driver's own colour default (old R1-9).
+    #[test]
+    fn a_vendors_names_for_the_defaults_are_written_too() {
+        let canon = "*OpenUI *OutputMode/Print Quality: PickOne\n*DefaultOutputMode: Normal\n\
+*OutputMode Draft/Draft: \"\"\n*OutputMode Normal/Normal: \"\"\n*OutputMode High/High: \"\"\n\
+*OpenUI *ColorModel/Color Processing: PickOne\n*DefaultColorModel: DeviceCMYK\n\
+*ColorModel DeviceGray/Gray: \"\"\n*ColorModel DeviceRGB/RGB: \"\"\n*ColorModel DeviceCMYK/CMYK: \"\"\n";
+        let pairs = |v: &[(&str, &str)]| -> Vec<(String, String)> {
+            v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+        };
+        assert_eq!(
+            choices_for(canon, None, None, Some("monochrome"), Some("draft")),
+            pairs(&[("ColorModel", "DeviceGray"), ("OutputMode", "Draft")])
+        );
+        assert_eq!(choices_for(canon, None, None, Some("color"), None), pairs(&[("ColorModel", "DeviceCMYK")]));
+        let jcl = "*JCLOpenUI *JCLDuplex/Duplex: PickOne\n*DefaultJCLDuplex: False\n\
+*JCLDuplex False/Off: \"\"\n*JCLDuplex LongEdge/Long edge: \"\"\n*JCLDuplex ShortEdge/Short edge: \"\"\n\
+*Duplex None/Off: \"\"\n*Duplex DuplexNoTumble/Long: \"\"\n\
+*HPColorMode colorsmart/Color: \"\"\n*HPColorMode grayscale/Grayscale: \"\"\n";
+        assert_eq!(
+            choices_for(jcl, None, Some("two-sided-long-edge"), Some("color"), None),
+            pairs(&[("Duplex", "DuplexNoTumble"), ("JCLDuplex", "LongEdge"), ("HPColorMode", "colorsmart")])
+        );
+        assert_eq!(
+            choices_for(jcl, None, Some("one-sided"), Some("monochrome"), Some("high")),
+            pairs(&[("Duplex", "None"), ("JCLDuplex", "False"), ("HPColorMode", "grayscale")])
+        );
+        let brother = "*BRMonoColor FullColor/Color: \"\"\n*BRMonoColor Mono/Mono: \"\"\n";
+        assert_eq!(choices_for(brother, None, None, Some("color"), None), pairs(&[("BRMonoColor", "FullColor")]));
     }
 
     #[test]
