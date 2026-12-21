@@ -2,10 +2,12 @@
 //! in words ("Close window", "Go to workspace 3"), with the keys and the file and line each comes
 //! from. Hyprland's own list (`hyprctl binds`) says which are in effect, and has the binds made
 //! while it runs. A shortcut is changed in a dialog, or turned off with its switch: Lituus writes
-//! that to its own file (shortcut_edit.rs) and applies it at once with `hyprctl eval`.
+//! that to its own file (`lituus_hypr::parts::shortcuts`) and applies it at once with `hyprctl eval`.
 
 use std::path::{Path, PathBuf};
 
+use lituus_hypr::parts::access::KEYS;
+use lituus_hypr::parts::shortcuts::{self as part, Mine, SECTION};
 use lituus_hypr::{
     Action, Bind, BindConfig, ConfigFile, Hyprland, LiveBind, LuaValue as Value, config_dir, lua_string, modifier_bit,
     normalized_keys, read_binds, reads_lua,
@@ -13,7 +15,7 @@ use lituus_hypr::{
 use slint::{ModelRc, SharedString, VecModel};
 
 use crate::keymap::Keymap;
-use crate::shortcut_edit::{self, DIRECTIONS, Field, Form, KINDS, Mine, SECTION};
+use crate::shortcut_edit::{self, DIRECTIONS, Field, Form, KINDS};
 use crate::{HeroInfo, Hint, MainWindow, ShortcutDialog, ShortcutRow, ShortcutsRows, ShortcutsView, rows, update};
 
 #[derive(Default)]
@@ -200,7 +202,7 @@ pub fn loaded(state: &mut State, read: Read) {
             // Where the config loads Lituus's file, as every page asks it (`loaded_at`).
             state.loads = state.file().loaded_in(&config);
             state.late = state.file().later_in(&config).binds.iter().map(|b| (b.file.clone(), b.line)).collect();
-            state.mine = section.map(|t| shortcut_edit::parse(&t, &own, lua)).unwrap_or_default();
+            state.mine = section.map(|t| part::parse(&t, &own, lua)).unwrap_or_default();
             state.config = config;
             state.live = live;
             state.hypr = Some(hypr);
@@ -213,18 +215,18 @@ pub fn loaded(state: &mut State, read: Read) {
 }
 
 /// Lituus's part of lituus.lua has a submap's bind as Lituus 0.6.0 and before wrote it, with an
-/// option `hl.bind` doesn't have (`shortcut_edit::stale`), so the bind took its keys everywhere:
+/// option `hl.bind` doesn't have (`part::stale`), so the bind took its keys everywhere:
 /// the part is written again, the bind inside its submap, as Power's lid bind is when it calls
 /// another Lituus (`power::rewrite_stale_binds`). Whether it was written.
 pub(crate) fn rewrite_stale(file: &ConfigFile) -> bool {
     if !file.lua {
         return false;
     }
-    let Some(old) = file.read_section(SECTION).filter(|old| shortcut_edit::stale(old, &file.path())) else {
+    let Some(old) = file.read_section(SECTION).filter(|old| part::stale(old, &file.path())) else {
         return false;
     };
-    let mine = in_file_order(shortcut_edit::parse(&old, &file.path(), true));
-    file.write_section(SECTION, &shortcut_edit::text(&mine, true)).is_ok()
+    let mine = in_file_order(part::parse(&old, &file.path(), true));
+    file.write_section(SECTION, &part::text(&mine, true)).is_ok()
 }
 
 /// Lituus's part becomes `mine`: written to its file and applied with `lua` (none: Hyprland
@@ -233,7 +235,7 @@ fn change(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, mine: Vec<M
     state.mine = in_file_order(mine);
     state.message = None;
     let lua_config = state.lua();
-    let text = shortcut_edit::text(&state.mine, lua_config);
+    let text = part::text(&state.mine, lua_config);
     let file = state.file();
     let hypr = state.hypr.clone();
     let Some(weak) = weak.cloned() else {
@@ -265,7 +267,7 @@ fn change(weak: Option<&slint::Weak<MainWindow>>, state: &mut State, mine: Vec<M
     });
 }
 
-/// Lituus's part in the order it reads back from its file (`shortcut_edit::parse`): the
+/// Lituus's part in the order it reads back from its file (`part::parse`): the
 /// overrides, then its own that are on, then those that are off. Rows, the dialog and Delete
 /// point at its own by their place here, which mustn't change when the file is read again.
 fn in_file_order(mut mine: Vec<Mine>) -> Vec<Mine> {
@@ -838,7 +840,7 @@ struct Entry {
     target: Option<Target>,
     /// One of Lituus's, set on this page ("Accessibility"): a click opens it.
     page: Option<String>,
-    /// One of Accessibility's keys (`accessibility::KEYS`): its switch works as there.
+    /// One of Accessibility's keys (`parts::access::KEYS`): its switch works as there.
     key: Option<usize>,
     group: String,
     caps: Vec<String>,
@@ -956,7 +958,7 @@ fn entries(state: &State) -> Vec<Entry> {
     }
     // Accessibility's keys turned off aren't in Lituus's file: listed off, to be turned on here
     // (when the config loads the file; otherwise none of them is listed).
-    for (k, key) in crate::accessibility::KEYS.iter().enumerate() {
+    for (k, key) in KEYS.iter().enumerate() {
         if state.loads.is_none() || !state.access_off[k] || state.lituus.iter().any(|(b, _)| access_key(b) == Some(k)) {
             continue;
         }
@@ -1020,7 +1022,7 @@ fn entries(state: &State) -> Vec<Entry> {
 /// Which of Accessibility's keys a bind of Lituus's file is, by what it runs.
 fn access_key(bind: &Bind) -> Option<usize> {
     let text = bind.action.text()?;
-    crate::accessibility::KEYS.iter().position(|k| text.trim_end().ends_with(&format!(" {}", k.args)))
+    KEYS.iter().position(|k| text.trim_end().ends_with(&format!(" {}", k.args)))
 }
 
 /// A page's sidebar id, from its name in Lituus's file ("Accessibility", "Date & language").
@@ -2369,11 +2371,11 @@ mod tests {
     #[test]
     fn rows_of_lituus_own_stay_put_when_read_back() {
         let (mut state, d) = state_with("order", "require(\"lituus\")\n", None);
-        let firefox = shortcut_edit::Mine::Added {
+        let firefox = Mine::Added {
             bind: lituus_hypr::parse_lua(r#"hl.bind("SUPER + B", hl.dsp.exec_cmd("firefox"))"#, &d).binds.remove(0),
             on: true,
         };
-        let foot = shortcut_edit::Mine::Added {
+        let foot = Mine::Added {
             bind: lituus_hypr::parse_lua(r#"hl.bind("SUPER + T", hl.dsp.exec_cmd("foot"))"#, &d).binds.remove(0),
             on: true,
         };

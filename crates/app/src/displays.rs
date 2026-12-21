@@ -25,7 +25,7 @@ const WORKSPACES: usize = 10;
 pub const KEEP_FOR: Duration = Duration::from_secs(15);
 
 /// The name of the Displays part of Lituus's file.
-const SECTION: &str = "Displays";
+const SECTION: &str = lituus_hypr::parts::DISPLAYS;
 
 #[derive(Default)]
 pub struct State {
@@ -315,7 +315,7 @@ fn auto_switch(weak: &slint::Weak<MainWindow>, state: &mut State) {
     // Not over a Displays part still in lituus.conf that couldn't be carried over to lituus.lua
     // (R2-4): only the user resolves that, or its lines would go to .bak behind their back.
     if let Some(file) = &state.file
-        && !(file.lua && crate::setup::left_in_conf(&file.dir, SECTION))
+        && !(file.lua && lituus_hypr::parts::left_in_conf(&file.dir, SECTION))
     {
         // The monitors the profile has off are off by choice.
         let off: Vec<String> = rules.iter().filter(|r| r.disabled).map(|r| r.output.clone()).collect();
@@ -2662,7 +2662,7 @@ mod tests {
         assert_eq!(file.read_section(SECTION), None);
         assert_eq!(file.read_section("Input").as_deref(), Some(input.as_str()));
         assert_eq!(std::fs::read_to_string(dir.join("lituus.conf")).unwrap(), conf);
-        assert!(crate::setup::left_in_conf(&dir, SECTION));
+        assert!(lituus_hypr::parts::left_in_conf(&dir, SECTION));
         // With nothing left in lituus.conf, it's written as before.
         std::fs::remove_file(dir.join("lituus.conf")).unwrap();
         reread(&mut st, &moved);

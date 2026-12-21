@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
+use lituus_hypr::parts::cursor::{self, SECTION};
 use lituus_xdg::Dirs;
 use slint::SharedString;
 
@@ -18,8 +19,6 @@ const CURSOR_SIZES: [u32; 6] = [16, 24, 32, 48, 64, 96];
 /// The themes GTK 3 has built in (in its resources, not in a themes folder).
 const GTK_BUILT_IN: [&str; 2] = ["Adwaita", "HighContrast"];
 const FONT_SIZES: [u32; 9] = [8, 9, 10, 11, 12, 13, 14, 16, 18];
-/// Lituus's section of its Hyprland file.
-const SECTION: &str = "Appearance";
 
 /// What the apps look like now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -438,7 +437,7 @@ fn apply(w: &Write, home: &Path, set: impl Fn(&str, &str) -> bool) -> Result<(),
             let _ = lituus_fs::write_atomic(&path, inherits(&text, &look.cursor));
         }
         let file = crate::setup::file();
-        if let Err(e) = file.write_section(SECTION, &cursor_part(look, file.lua)) {
+        if let Err(e) = file.write_section(SECTION, &cursor::part(&look.cursor, look.cursor_size, file.lua)) {
             errors.push(format!("Couldn't save the cursor for Hyprland: {e}."));
         }
         if let Ok(hypr) = lituus_hypr::Hyprland::from_env() {
@@ -470,41 +469,6 @@ fn inherits(text: &str, theme: &str) -> String {
         out.push(format!("Inherits={theme}"));
     }
     out.join("\n") + "\n"
-}
-
-/// The cursor for Hyprland and the apps it starts, in Lituus's file.
-pub fn cursor_part(look: &Look, lua: bool) -> String {
-    let vars = [
-        ("XCURSOR_THEME", look.cursor.clone()),
-        ("XCURSOR_SIZE", look.cursor_size.to_string()),
-        ("HYPRCURSOR_THEME", look.cursor.clone()),
-        ("HYPRCURSOR_SIZE", look.cursor_size.to_string()),
-    ];
-    let comment = if lua { "--" } else { "#" };
-    let mut lines = vec![format!("{comment} Written by Lituus ({SECTION}). Change it in Lituus: the cursor.")];
-    for (k, v) in vars {
-        lines.push(if lua {
-            format!("hl.env({}, {})", lituus_hypr::lua_string(k), lituus_hypr::lua_string(&v))
-        } else {
-            format!("env = {k},{}", lituus_hypr::hyprlang_text(&v))
-        });
-    }
-    lines.join("\n") + "\n"
-}
-
-/// The page's part of lituus.conf as Lua, for when Hyprland moves to hyprland.lua (R2-4): the
-/// cursor it names, written again. None for a part `cursor_part` didn't write.
-pub fn conf_to_lua(text: &str) -> Option<String> {
-    let env = |name: &str| {
-        text.lines()
-            .find_map(|l| l.trim().strip_prefix("env = ")?.strip_prefix(name)?.strip_prefix(',').map(str::to_owned))
-    };
-    let look = Look {
-        cursor: env("XCURSOR_THEME")?.replace("##", "#"),
-        cursor_size: env("XCURSOR_SIZE")?.parse().ok()?,
-        ..Look::default()
-    };
-    lituus_hypr::same_lines(text, &cursor_part(&look, false)).then(|| cursor_part(&look, true))
 }
 
 /// The cursor sizes to choose from ("24") and the one in use, for Accessibility, which shares it.
@@ -633,31 +597,12 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_cursor_goes_to_hyprland_in_its_language() {
-        let look = Look { cursor: "Bibata-Modern-Ice".into(), cursor_size: 32, ..Look::default() };
-        let lua = cursor_part(&look, true);
-        assert!(lua.starts_with("-- Written by Lituus (Appearance)."), "{lua}");
-        assert!(
-            lua.contains(r#"hl.env("XCURSOR_THEME", "Bibata-Modern-Ice")"#)
-                && lua.contains(r#"hl.env("HYPRCURSOR_SIZE", "32")"#),
-            "{lua}"
-        );
-        let conf = cursor_part(&look, false);
-        assert!(
-            conf.contains("env = XCURSOR_THEME,Bibata-Modern-Ice") && conf.contains("env = HYPRCURSOR_SIZE,32"),
-            "{conf}"
-        );
-    }
-
     /// A theme's name from outside stays on its line in every file it goes to (the Fable
     /// review's S2-1).
     #[test]
     fn a_theme_name_stays_on_its_line() {
         let look = Look { cursor: "Evil #1\nexec = touch /tmp/pwned".into(), cursor_size: 24, ..Look::default() };
-        let conf = cursor_part(&look, false);
-        assert!(!conf.lines().any(|l| l.starts_with("exec")), "{conf}");
-        assert!(conf.contains("env = XCURSOR_THEME,Evil ##1 exec = touch /tmp/pwned"), "{conf}");
+        // Lituus's Hyprland file: lituus_hypr's parts::cursor.
         assert_eq!(inherits("", &look.cursor).lines().count(), 2);
         let ini = ini_set("[Settings]\n", &[("gtk-cursor-theme-name", look.cursor.clone())]);
         assert_eq!(ini.lines().count(), 2, "{ini}");

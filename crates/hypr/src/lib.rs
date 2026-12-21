@@ -1,7 +1,7 @@
 //! Hyprland over its sockets, in pure Rust: the monitors and workspaces, keyboards and pointers,
 //! live events, the monitor, workspace and input settings Lituus writes to its own config file
 //! and applies live, the keyboard shortcuts in the user's config, and the line that starts Lituus
-//! at login.
+//! at login. Every part Lituus writes to its own file is written here (`parts`).
 
 mod autostart;
 mod binds;
@@ -9,6 +9,7 @@ mod config;
 mod input;
 mod ipc;
 mod model;
+pub mod parts;
 mod popup;
 mod rules;
 

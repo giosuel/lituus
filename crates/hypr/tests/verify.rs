@@ -4,9 +4,12 @@
 
 use std::process::Command;
 
+use std::path::Path;
+
+use lituus_hypr::parts::{self, access, cursor, power, shortcuts, shortcuts::Mine};
 use lituus_hypr::{
-    Device, DeviceSettings, InputSettings, KeyboardSettings, Layout, Monitor, MonitorRule, MouseSettings,
-    TouchpadSettings, WorkspaceRule, file, with_section,
+    ConfigFile, Device, DeviceSettings, InputSettings, KeyboardSettings, Layout, Monitor, MonitorRule, MouseSettings,
+    TouchpadSettings, WorkspaceRule, file, parse_lua, with_section,
 };
 
 /// Input settings with every field Lituus writes, none at its default.
@@ -96,20 +99,57 @@ fn hyprland(dir: &std::path::Path) -> Option<Command> {
     })
 }
 
-#[test]
-fn hyprland_accepts_the_lua_file() {
-    let dir = std::env::temp_dir().join(format!("lituus-verify-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let Some(mut verify) = hyprland(&dir) else {
-        // CI's hyprland job installs it, so skipping there would pass without checking anything.
-        // Other runs (the test job, the AUR package's check()) have none.
+/// The check in the config folder `dir`; None: there's no Hyprland to check with, and the test
+/// is skipped. CI's hyprland job installs it, so skipping there would pass without checking
+/// anything; other runs (the test job, the AUR package's check()) have none.
+fn checker(dir: &Path) -> Option<Command> {
+    let verify = hyprland(dir);
+    if verify.is_none() {
         assert!(
             std::env::var_os("LITUUS_REQUIRE_HYPRLAND").is_none(),
             "LITUUS_REQUIRE_HYPRLAND is set, but there's no Hyprland to check with"
         );
         eprintln!("no Hyprland to check with: skipped");
-        return;
-    };
+    }
+    verify
+}
+
+/// Hyprland reads the config in `dir` (its hyprland.lua loads lituus.lua) without an error in
+/// lituus.lua.
+fn assert_config_ok(mut verify: Command, dir: &Path) {
+    let out = verify.output().expect("Hyprland --verify-config");
+    let report = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    let errors: Vec<&str> = report.lines().filter(|l| l.contains("lituus.lua")).collect();
+    // Hyprland 0.57 run as root (as in CI's container) prints its verdict, then crashes on the way
+    // out; the verdict is what counts.
+    let text = std::fs::read_to_string(dir.join("lituus.lua")).unwrap_or_default();
+    assert!(
+        errors.is_empty() && report.contains("config ok"),
+        "Hyprland found problems ({}):\n{report}\n{text}",
+        out.status
+    );
+}
+
+/// Lituus's part of Shortcuts with each kind of thing in it: a change, a bind turned off, a
+/// change to a submap's bind, and binds of its own, on and off.
+fn shortcuts() -> Vec<Mine> {
+    let bind = |lua: &str| parse_lua(lua, Path::new("hyprland.lua")).binds.remove(0);
+    let mut escape = bind(r#"hl.bind("escape", hl.dsp.submap("reset"))"#);
+    escape.submap = "resize".into();
+    vec![
+        Mine::Over { keys: "SUPER + Q".into(), bind: Some(bind(r#"hl.bind("SUPER + Q", hl.dsp.exec_cmd("kitty"))"#)) },
+        Mine::Over { keys: "SUPER + J".into(), bind: None },
+        Mine::Over { keys: "escape".into(), bind: Some(escape) },
+        Mine::Added { bind: bind(r#"hl.bind("SUPER + ALT + T", hl.dsp.exec_cmd("foot"))"#), on: true },
+        Mine::Added { bind: bind(r#"hl.bind("SUPER + B", hl.dsp.window.close())"#), on: false },
+    ]
+}
+
+#[test]
+fn hyprland_accepts_the_lua_file() {
+    let dir = std::env::temp_dir().join(format!("lituus-verify-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let Some(verify) = checker(&dir) else { return };
     let all: Vec<Monitor> = serde_json::from_str(include_str!("fixtures/monitors.json")).unwrap();
     let mut rules: Vec<MonitorRule> = all.iter().map(|m| MonitorRule::from_monitor(m, &all)).collect();
     // Every kind of field Lituus writes.
@@ -127,39 +167,17 @@ fn hyprland_accepts_the_lua_file() {
         WorkspaceRule { workspace: "4".into(), monitor: rules[0].output.clone(), default: false, persistent: false },
     ];
     let mut text = file(true, Some("Desk + TV"), &rules, &workspaces);
-    // The Input part, after the Displays part.
-    text = with_section(&text, "Input", &input().file(true));
-    // The Power page's binds, as crates/app/src/power.rs writes them: the lid switch (it runs
-    // `lituus --lid`) and the power key, locked so they work on the lock screen too.
-    text = with_section(
-        &text,
-        "Power",
-        "-- Written by Lituus (Power). Change it in Lituus: the lid and the power button.\n\
-         hl.bind(\"switch:on:Lid Switch\", hl.dsp.exec_cmd(\"lituus --lid\"), { locked = true })\n\
-         hl.bind(\"XF86PowerOff\", hl.dsp.exec_cmd(\"systemctl suspend\"), { locked = true })\n",
-    );
-    // The Appearance page's cursor, as crates/app/src/appearance.rs writes it.
-    text = with_section(
-        &text,
-        "Appearance",
-        "-- Written by Lituus (Appearance). Change it in Lituus: the cursor.\n\
-         hl.env(\"XCURSOR_THEME\", \"Bibata-Modern-Ice\")\n\
-         hl.env(\"XCURSOR_SIZE\", \"24\")\n\
-         hl.env(\"HYPRCURSOR_THEME\", \"Bibata-Modern-Ice\")\n\
-         hl.env(\"HYPRCURSOR_SIZE\", \"24\")\n",
-    );
-    // The Accessibility page's part, as crates/app/src/accessibility.rs writes it.
-    text = with_section(
-        &text,
-        "Accessibility",
-        "-- Written by Lituus (Accessibility). Change it in Lituus: text size, motion, zoom and the screen reader.\n\
-         hl.env(\"QT_FONT_DPI\", \"120\")\n\
-         hl.config({ animations = { enabled = false } })\n\
-         hl.config({ cursor = { zoom_factor = 1.5 } })\n\
-         hl.bind(\"SUPER + equal\", hl.dsp.exec_cmd(\"lituus --zoom in\"))\n\
-         hl.bind(\"SUPER + minus\", hl.dsp.exec_cmd(\"lituus --zoom out\"))\n\
-         hl.bind(\"SUPER + ALT + S\", hl.dsp.exec_cmd(\"lituus --screen-reader\"))\n",
-    );
+    // Every other page's part, as its writer writes it (lituus_hypr::parts).
+    text = with_section(&text, parts::INPUT, &input().file(true));
+    text = with_section(&text, shortcuts::SECTION, &shortcuts::text(&shortcuts(), true));
+    text = with_section(&text, power::SECTION, &power::part(true, "suspend", true, "lituus"));
+    text = with_section(&text, cursor::SECTION, &cursor::part("Bibata-Modern-Ice", 24, true));
+    let a11y = access::Settings { text: 125, reduce_motion: true, zoom: 1.5, keys: [true; 3] };
+    text = with_section(&text, access::SECTION, &access::part(&a11y, true, "lituus"));
+    let lituus = ConfigFile::new(&dir, true);
+    std::fs::write(lituus.path(), &text).unwrap();
+    lituus.set_start_at_login("lituus", true).unwrap();
+    let mut text = std::fs::read_to_string(lituus.path()).unwrap();
     // The live forms too: they're what `hyprctl eval` runs.
     for r in &rules {
         text += &r.lua_live(Some(-1));
@@ -177,16 +195,7 @@ fn hyprland_accepts_the_lua_file() {
     }
     std::fs::write(dir.join("lituus.lua"), &text).unwrap();
     std::fs::write(dir.join("hyprland.lua"), "require(\"lituus\")\n").unwrap();
-    let out = verify.output().expect("Hyprland --verify-config");
-    let report = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
-    let errors: Vec<&str> = report.lines().filter(|l| l.contains("lituus.lua")).collect();
-    // Hyprland 0.57 run as root (as in CI's container) prints its verdict, then crashes on the way
-    // out; the verdict is what counts.
-    assert!(
-        errors.is_empty() && report.contains("config ok"),
-        "Hyprland found problems ({}):\n{report}\n{text}",
-        out.status
-    );
+    assert_config_ok(verify, &dir);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -199,14 +208,7 @@ fn hyprland_accepts_the_lua_file() {
 fn hyprland_puts_a_submaps_bind_in_its_submap() {
     let dir = std::env::temp_dir().join(format!("lituus-verify-submap-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let Some(mut verify) = hyprland(&dir) else {
-        assert!(
-            std::env::var_os("LITUUS_REQUIRE_HYPRLAND").is_none(),
-            "LITUUS_REQUIRE_HYPRLAND is set, but there's no Hyprland to check with"
-        );
-        eprintln!("no Hyprland to check with: skipped");
-        return;
-    };
+    let Some(mut verify) = checker(&dir) else { return };
     // The user's resize submap, and Lituus's change to its Right key, as Shortcuts writes it.
     let conf = "submap = resize\nbinde = , right, exec, notify-send wider\nsubmap = reset\n";
     let changed = lituus_hypr::parse_conf(conf, std::path::Path::new("x.conf")).binds.remove(0);
@@ -256,14 +258,7 @@ fn hyprland_puts_a_submaps_bind_in_its_submap() {
 fn hyprland_takes_the_binds_carried_over_from_hyprlang() {
     let dir = std::env::temp_dir().join(format!("lituus-verify-carried-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let Some(mut verify) = hyprland(&dir) else {
-        assert!(
-            std::env::var_os("LITUUS_REQUIRE_HYPRLAND").is_none(),
-            "LITUUS_REQUIRE_HYPRLAND is set, but there's no Hyprland to check with"
-        );
-        eprintln!("no Hyprland to check with: skipped");
-        return;
-    };
+    let Some(verify) = checker(&dir) else { return };
     let conf = "bind = SUPER, X, closewindow, class:mpv\n\
                 bind = SUPER, K, killwindow, title:^(Firefox)$\n\
                 bind = SUPER, V, togglefloating, class:mpv\n\
@@ -288,13 +283,25 @@ fn hyprland_takes_the_binds_carried_over_from_hyprlang() {
     let text = format!("-- Written by Lituus (Shortcuts). Change it in Lituus.\n{}\n", lines.join("\n"));
     std::fs::write(dir.join("lituus.lua"), &text).unwrap();
     std::fs::write(dir.join("hyprland.lua"), "require(\"lituus\")\n").unwrap();
-    let out = verify.output().expect("Hyprland --verify-config");
-    let report = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
-    let errors: Vec<&str> = report.lines().filter(|l| l.contains("lituus.lua")).collect();
-    assert!(
-        errors.is_empty() && report.contains("config ok"),
-        "Hyprland found problems ({}):\n{report}\n{text}",
-        out.status
-    );
+    assert_config_ok(verify, &dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Moving to hyprland.lua (R2-4) as a whole: a lituus.conf with a part from every page (and Start
+/// at login's, starting a Lituus since moved) comes over to lituus.lua by `parts::carry_over`, and
+/// Hyprland reads what it wrote without an error. An error would stop the rest of lituus.lua.
+#[test]
+fn hyprland_accepts_what_the_carry_over_writes() {
+    let dir = std::env::temp_dir().join(format!("lituus-verify-carry-over-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let Some(verify) = checker(&dir) else { return };
+    let conf = ConfigFile::new(&dir, false);
+    std::fs::write(conf.path(), include_str!("fixtures/lituus.conf")).unwrap();
+    conf.set_start_at_login("/old/Lituus.AppImage", true).unwrap();
+    let carried = parts::carry_over(&dir, "lituus").unwrap();
+    assert_eq!((carried.kept.len(), carried.error.as_deref(), carried.done.len()), (0, None, 7), "{carried:?}");
+    std::fs::write(dir.join("hyprland.lua"), "require(\"lituus\")\n").unwrap();
+    assert_config_ok(verify, &dir);
     std::fs::remove_dir_all(&dir).unwrap();
 }

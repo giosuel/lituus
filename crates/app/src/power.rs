@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use futures_util::{FutureExt, StreamExt};
 use lituus_fs::Owner;
+use lituus_hypr::parts::{self, power::SECTION};
 use lituus_power::hypridle::{self, Idle};
 use lituus_power::{BatteryState, Client, DeviceKind, Snapshot};
 use slint::SharedString;
@@ -88,8 +89,6 @@ const MINUTES: [u32; 12] = [1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120];
 const LID: [&str; 3] = ["suspend", "lock", "nothing"];
 const LID_WITHOUT_LOCK: [&str; 2] = ["suspend", "nothing"];
 const KEY: [&str; 3] = ["suspend", "poweroff", "nothing"];
-/// Lituus's section of its Hyprland file.
-const SECTION: &str = "Power";
 
 pub fn idle_path() -> PathBuf {
     lituus_hypr::config_dir().join("hypridle.conf")
@@ -482,60 +481,17 @@ pub(crate) fn pids(name: &str) -> Vec<u32> {
 /// choices in config.toml. Whether it was written.
 pub fn rewrite_stale_binds(state: &State, file: &lituus_hypr::ConfigFile, lituus: &str) -> bool {
     let Some(old) = file.read_section(SECTION) else { return false };
-    old.contains(" --lid")
-        && !old.contains(&crate::setup::exec_text(file.lua, lituus, "--lid"))
+    parts::calls_another(&old, file.lua, lituus, parts::power::LID_ARGS)
         && file.write_section(SECTION, &binds(state, file.lua, lituus)).is_ok()
 }
 
-/// The lid's and the power button's binds, for Lituus's file; `lituus` is how they start
-/// Lituus (setup::command).
+/// The lid's and the power button's binds, for Lituus's file (`parts::power`); `lituus` is how
+/// they start Lituus (setup::command).
 pub fn binds(state: &State, lua: bool, lituus: &str) -> String {
     let lid = [&state.lid_battery, &state.lid_plugged, &state.lid_external]
         .iter()
         .any(|c| !c.is_empty() && c.as_str() != "nothing");
-    binds_for(lid, &state.power_key, lua, lituus)
-}
-
-/// The page's part of lituus.conf as Lua, for when Hyprland moves to hyprland.lua (R2-4): the
-/// choices whose hyprlang part it is, written again. Its lid bind may call another Lituus than
-/// this one (`lituus`), as `rewrite_stale_binds` finds: the part is told by that one, and calls
-/// this one in Lua (T-195). None for a part `binds` didn't write.
-pub fn conf_to_lua(text: &str, lituus: &str) -> Option<String> {
-    let called = crate::setup::called_in_conf(text, "--lid");
-    let was = called.as_deref().unwrap_or(lituus);
-    [false, true]
-        .into_iter()
-        .flat_map(|lid| ["", "suspend", "poweroff"].map(|key| (lid, key)))
-        .find(|(lid, key)| lituus_hypr::same_lines(text, &binds_for(*lid, key, false, was)))
-        .map(|(lid, key)| binds_for(lid, key, true, lituus))
-}
-
-/// The binds: the lid's (`lid`: some lid choice does something), and the power key's.
-fn binds_for(lid: bool, power_key: &str, lua: bool, lituus: &str) -> String {
-    // The header names the part, so the next write replaces it (lituus_hypr::with_section).
-    let comment = if lua { "--" } else { "#" };
-    let mut lines =
-        vec![format!("{comment} Written by Lituus ({SECTION}). Change it in Lituus: the lid and the power button.")];
-    let mut bind = |keys: &str, command: &str| {
-        lines.push(if lua {
-            format!(
-                "hl.bind({}, hl.dsp.exec_cmd({}), {{ locked = true }})",
-                lituus_hypr::lua_string(keys),
-                lituus_hypr::lua_string(command)
-            )
-        } else {
-            format!("bindl = , {keys}, exec, {}", lituus_hypr::hyprlang_text(command))
-        });
-    };
-    if lid {
-        bind("switch:on:Lid Switch", &format!("{lituus} --lid"));
-    }
-    match power_key {
-        "suspend" => bind("XF86PowerOff", "systemctl suspend"),
-        "poweroff" => bind("XF86PowerOff", "systemctl poweroff"),
-        _ => {}
-    }
-    lines.join("\n") + "\n"
+    parts::power::part(lid, &state.power_key, lua, lituus)
 }
 
 fn lid_choice(logind: &str) -> &'static str {
@@ -1246,8 +1202,7 @@ mod tests {
             assert!(!rewrite_stale_binds(&state, &file, "/old/place/lituus"), "already this one");
             assert!(rewrite_stale_binds(&state, &file, "lituus"));
             let part = file.read_section(SECTION).unwrap();
-            assert!(part.contains(&crate::setup::exec_text(lua, "lituus", "--lid")), "{part}");
-            assert!(!part.contains("/old/place"), "{part}");
+            assert_eq!(part, binds(&state, lua, "lituus"));
             assert!(!rewrite_stale_binds(&state, &file, "lituus"), "written once");
         }
         std::fs::remove_dir_all(&dir).unwrap();

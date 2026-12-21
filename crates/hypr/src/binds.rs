@@ -1437,7 +1437,7 @@ impl Chunk<'_> {
         };
         let flag = |name: &str| opts.and_then(|o| o.field(name)).is_some_and(Value::truthy);
         // Any other is kept as written, `{ submap = "resize" }` too: Hyprland has no such option,
-        // and its bind is a global one (Lituus 0.6.0 wrote it so, see `shortcut_edit::unstale`).
+        // and its bind is a global one (Lituus 0.6.0 wrote it so, see `parts::shortcuts::unstale`).
         const KNOWN: [&str; 8] =
             ["repeating", "locked", "release", "long_press", "mouse", "non_consuming", "description", "desc"];
         let options = match opts {
@@ -2259,7 +2259,7 @@ end)
         assert_eq!(again[0].to_lua().unwrap(), lua);
         // As Lituus 0.6.0 and before wrote it: Hyprland has no such option, and makes a global
         // bind of it. So does Lituus, and it keeps the option as written (Lituus's own part reads
-        // it as it was meant: `shortcut_edit::unstale`).
+        // it as it was meant: `parts::shortcuts::unstale`).
         let old = r#"hl.bind("escape", hl.dsp.submap("reset"), { submap = "resize" })"#;
         let read = parse_lua(old, Path::new("x.lua")).binds;
         assert_eq!(read[0].submap, "");

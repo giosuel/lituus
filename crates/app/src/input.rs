@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// The name of the Input part of Lituus's file.
-const SECTION: &str = "Input";
+const SECTION: &str = lituus_hypr::parts::INPUT;
 /// xkb switches between at most four layouts.
 pub const MAX_LAYOUTS: usize = 4;
 /// The most layouts the add dialog lists at once.
